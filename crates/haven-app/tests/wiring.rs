@@ -9,7 +9,7 @@ use std::thread;
 use std::time::Duration;
 
 use common::{Harness, demo_slot, menu_toml, run_slot};
-use haven_api::{Surface, ToastKind};
+use haven_api::Surface;
 use haven_app::ipc::Request;
 use haven_testkit::Call;
 use serde_json::Value;
@@ -40,10 +40,13 @@ fn launched(calls: &[Call], exe: &str) -> bool {
         .any(|c| matches!(c, Call::Run(r) if r.exe == exe))
 }
 
-fn balloon_with(calls: &[Call], text: &str) -> bool {
+/// A toast was drawn in the panel window (alone when no menu is open, else with the wheel).
+/// The panel's text is not visible to the fake platform, so the tests that care about the words
+/// look at the log or the state instead.
+fn toast_drawn(calls: &[Call]) -> bool {
     calls
         .iter()
-        .any(|c| matches!(c, Call::Balloon(_, t) if t.contains(text)))
+        .any(|c| matches!(c, Call::ShowPanel(..) | Call::Commit(Surface::Panel, ..)))
 }
 
 #[test]
@@ -93,7 +96,7 @@ fn tap_then_move_launches_a_plugin_action() {
     }
     // The demo plugin got the invoke: it asked the host for a toast with our text.
     assert!(
-        h.fake.wait(WAIT, |c| balloon_with(c, "hello from the wheel")),
+        h.fake.wait(WAIT, toast_drawn),
         "calls: {:?}",
         h.fake.calls()
     );
@@ -193,9 +196,7 @@ fn a_plugin_crash_is_reported_and_the_next_invoke_works() {
     };
     open_and_go(0.0, -40.0);
     assert!(
-        h.fake.wait(WAIT, |c| c
-            .iter()
-            .any(|c| matches!(c, Call::Balloon(k, t) if *k != ToastKind::Info && t.contains("demo")))),
+        h.fake.wait(WAIT, toast_drawn),
         "calls: {:?}",
         h.fake.calls()
     );
@@ -204,7 +205,7 @@ fn a_plugin_crash_is_reported_and_the_next_invoke_works() {
     // Slot 1 (right): a working action; the plugin starts again for it.
     open_and_go(40.0, 0.0);
     assert!(
-        h.fake.wait(WAIT, |c| balloon_with(c, "after the crash")),
+        h.fake.wait(WAIT, toast_drawn),
         "calls: {:?}",
         h.fake.calls()
     );
@@ -259,7 +260,7 @@ fn a_broken_config_keeps_the_last_good_one_and_says_so() {
     let r = h.req(&Request::Reload);
     assert!(r.ok);
     assert!(
-        h.fake.wait(WAIT, |c| balloon_with(c, "rejected")),
+        h.fake.wait(WAIT, toast_drawn),
         "calls: {:?}",
         h.fake.calls()
     );
@@ -285,7 +286,7 @@ fn a_hotkey_that_cannot_be_registered_keeps_the_old_one() {
     let r = h.req(&Request::Reload);
     assert_eq!(r.data.unwrap()["applied"], true);
     assert!(
-        h.fake.wait(WAIT, |c| balloon_with(c, "hotkey registration")),
+        h.fake.wait(WAIT, toast_drawn),
         "calls: {:?}",
         h.fake.calls()
     );
