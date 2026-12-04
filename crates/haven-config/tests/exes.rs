@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write;
 
 use haven_api::{Config, ExecutableFinder, IssueKind, Os, Severity};
-use haven_config::io::{ConfigDirs, load_with};
+use haven_config::io::{ConfigDirs, Loaded, load_with};
 use haven_config::{dim_missing_executables, parse};
 
 /// A machine where only the listed programs exist.
@@ -127,4 +127,37 @@ fn loading_a_file_dims_through_the_finder() {
     let loaded = load_with(&dirs, Os::Windows, &Machine(["a.exe"].into()));
     assert_eq!(reasons(&loaded.config)[0].as_deref(), Some("not found: wt.exe"));
     assert!(loaded.issues.iter().any(|i| i.kind == IssueKind::MissingProgram));
+}
+
+#[allow(clippy::unwrap_used)]
+fn first_run_terminal(machine: &Machine) -> (String, Loaded) {
+    let dir = tempfile::tempdir().unwrap();
+    let dirs = ConfigDirs::new(dir.path());
+    let loaded = load_with(&dirs, Os::Windows, machine);
+    (std::fs::read_to_string(dirs.config_file()).unwrap(), loaded)
+}
+
+#[allow(clippy::unwrap_used)]
+fn terminal_exe(c: &Config) -> String {
+    let slot = c.menus["main"].slots.iter().find(|s| s.id == "terminal").unwrap();
+    match &slot.action {
+        Some(haven_api::ActionSpec::Run(r)) => r.exe.clone(),
+        other => panic!("unexpected action {other:?}"),
+    }
+}
+
+#[test]
+fn first_run_terminal_is_windows_terminal_when_found() {
+    let (text, loaded) = first_run_terminal(&Machine(["wt.exe", "powershell.exe"].into()));
+    assert!(text.contains("exe = \"wt.exe\""));
+    assert_eq!(terminal_exe(&loaded.config), "wt.exe");
+}
+
+#[test]
+fn first_run_terminal_falls_back_to_powershell() {
+    let (text, loaded) = first_run_terminal(&Machine(["powershell.exe"].into()));
+    assert!(!text.contains("wt.exe"));
+    assert_eq!(terminal_exe(&loaded.config), "powershell.exe");
+    let slot = loaded.config.menus["main"].slots.iter().find(|s| s.id == "terminal").unwrap();
+    assert!(slot.disabled.is_none());
 }

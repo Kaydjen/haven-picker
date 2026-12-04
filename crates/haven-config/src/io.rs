@@ -181,6 +181,18 @@ impl ExecutableFinder for AllPresent {
     }
 }
 
+/// The commented default written on first run. On Windows the terminal slot starts Windows
+/// Terminal when `wt.exe` is found and plain PowerShell otherwise.
+pub fn first_run_config(os: Os, finder: &dyn ExecutableFinder) -> String {
+    const WT: &str = r#"action = { type = "run", exe = "wt.exe" }"#;
+    const PS: &str = r#"action = { type = "run", exe = "powershell.exe" }"#;
+    if os == Os::Windows && !finder.exists("wt.exe") {
+        DEFAULT_CONFIG_TOML.replacen(WT, PS, 1)
+    } else {
+        DEFAULT_CONFIG_TOML.to_owned()
+    }
+}
+
 /// [`load_with`] without a lookup of programs: no slot is dimmed for a missing program.
 pub fn load(dirs: &ConfigDirs, os: Os) -> Loaded {
     load_with(dirs, os, &AllPresent)
@@ -190,18 +202,19 @@ pub fn load(dirs: &ConfigDirs, os: Os) -> Loaded {
 /// A missing `config.toml` is created from the commented default. Slots whose program `finder`
 /// does not find come out dim. Never fails.
 pub fn load_with(dirs: &ConfigDirs, os: Os, finder: &dyn ExecutableFinder) -> Loaded {
-    let mut loaded = load_file(dirs, os);
+    let mut loaded = load_file(dirs, os, finder);
     let missing = dim_missing_executables(&mut loaded.config, finder);
     loaded.issues.extend(missing);
     loaded
 }
 
-fn load_file(dirs: &ConfigDirs, os: Os) -> Loaded {
+fn load_file(dirs: &ConfigDirs, os: Os, finder: &dyn ExecutableFinder) -> Loaded {
     let mut issues = Vec::new();
     let file = dirs.config_file();
 
     if !file.exists() {
-        match atomic_write(&file, DEFAULT_CONFIG_TOML.as_bytes()) {
+        let text = first_run_config(os, finder);
+        match atomic_write(&file, text.as_bytes()) {
             Ok(()) => {}
             Err(e) => issues.push(io_issue(
                 IssueKind::Io,
