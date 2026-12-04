@@ -355,8 +355,16 @@ fn draw_slot(
     let px = t.label_font_size * s;
     let span = (g.a1 - g.a0).min(180.0);
     let chord = 2.0 * r_c * (span.to_radians() / 2.0).sin() - gap - 8.0 * s;
-    let max_w = chord.clamp(24.0 * s, 130.0 * s);
     let avail = (r_n - r_in) - 10.0 * s;
+    // A label is horizontal: in a top or bottom sector it runs across the sector (chord), in a
+    // side sector along it (ring depth). Width of a horizontal line through the centre of a
+    // depth x chord box turned by `mid`.
+    let (sin, cos) = (mid.to_radians().sin().abs(), mid.to_radians().cos().abs());
+    let across = |len: f32, part: f32| if part > 1e-3 { len / part } else { f32::INFINITY };
+    // Keep clear of the hub dot at the inner edge and of the outer arc.
+    let max_w = across((r_n - r_in) - 24.0 * s, sin)
+        .min(across(chord, cos))
+        .clamp(24.0 * s, 130.0 * s);
     let line_h = px * 1.15;
     let label = (t.label_mode == LabelMode::Always)
         .then_some(content.label.as_deref())
