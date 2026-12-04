@@ -137,6 +137,16 @@ impl Ctx {
         self.call(&HostRequest::Toast { text: text.to_owned(), kind }).map(drop)
     }
 
+    /// Shows a toast without waiting for the host: returns at once, so it never delays the
+    /// answer of an `action.invoke`. The host cannot report a failure of a toast sent this way.
+    pub fn toast_nowait(&self, text: &str) {
+        self.toast_kind_nowait(text, ToastKind::Info);
+    }
+
+    pub fn toast_kind_nowait(&self, text: &str, kind: ToastKind) {
+        send(&toast_notification(text, kind));
+    }
+
     pub fn open(&self, target: &str) -> Result<(), RpcError> {
         self.call(&HostRequest::Open { target: target.to_owned() }).map(drop)
     }
@@ -195,6 +205,12 @@ impl Ctx {
             send(&Message::Notification(Notification::new(req.method(), req.params())));
         }
     }
+}
+
+/// A toast as a notification: no id, so the host sends no answer.
+fn toast_notification(text: &str, kind: ToastKind) -> Message {
+    let req = HostRequest::Toast { text: text.to_owned(), kind };
+    Message::Notification(Notification::new(req.method(), req.params()))
 }
 
 /// Logs one line to stderr without a [`Ctx`].
@@ -488,6 +504,8 @@ fn guarded<T>(f: impl FnOnce() -> Result<T, RpcError>) -> Result<T, RpcError> {
 mod tests {
     use std::time::Instant;
 
+    use haven_protocol::parse_host_request;
+
     use super::*;
 
     #[test]
@@ -508,6 +526,15 @@ mod tests {
     fn token_sleep_times_out() {
         let t = CancelToken::default();
         assert!(!t.sleep(Duration::from_millis(10)));
+    }
+
+    #[test]
+    fn a_nowait_toast_is_a_notification_the_host_understands() {
+        let Message::Notification(n) = toast_notification("hi", ToastKind::Warn) else {
+            panic!("a toast without wait must have no id");
+        };
+        let parsed = parse_host_request(&n.method, &n.params).expect("parses");
+        assert_eq!(parsed, HostRequest::Toast { text: "hi".into(), kind: ToastKind::Warn });
     }
 
     #[test]
