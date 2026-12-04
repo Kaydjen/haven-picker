@@ -95,6 +95,10 @@ pub struct Owner {
     /// Plugin revision the last prewarm was made for.
     prewarm_rev: u64,
     toast: Option<(u64, ToastView)>,
+    /// The mouse cursor is hidden by us right now.
+    cursor_hidden: bool,
+    /// The menu that is open reads the pointer from Raw Input only (a game owns the cursor).
+    raw_pointer: bool,
     next_id: u64,
     was_open: bool,
     prestart_delay: Duration,
@@ -175,6 +179,8 @@ impl Owner {
             card_hook: false,
             prewarm_rev: 0,
             toast: None,
+            cursor_hidden: false,
+            raw_pointer: false,
             next_id: OWN_IDS,
             was_open: false,
             prestart_delay,
@@ -199,6 +205,8 @@ impl Owner {
     pub fn boot(&mut self, loaded: Loaded) {
         let b = self.backend.get();
         b.attach_all(&self.sink);
+        // whatever a run that died left behind
+        b.cursor.show();
         if let Err(e) = b.env.start() {
             tracing::warn!(target: "effect", "environment watch not started: {e}");
         }
@@ -251,6 +259,7 @@ impl Owner {
             let outcome = catch_unwind(AssertUnwindSafe(|| self.handle(item)));
             if outcome.is_err() {
                 tracing::error!(target: "owner", "a message made the owner thread panic; carrying on");
+                self.show_cursor();
                 self.queue.clear();
             }
         }
@@ -260,6 +269,7 @@ impl Owner {
     fn shutdown(&mut self) {
         tracing::info!("haven stopping");
         let b = self.backend.get();
+        self.show_cursor();
         b.keys.disarm();
         b.pointer.stop();
         let _ = b.hotkeys.set(&[]);
@@ -292,6 +302,7 @@ impl Owner {
                 self.apply_loaded(*loaded);
             }
             Inbound::App(t, at) => self.app_timer(t, at),
+            Inbound::FirstFrame => self.first_frame(),
             Inbound::Stop => self.stopping = true,
         }
         self.drain();
@@ -309,6 +320,7 @@ impl Owner {
             }
         }
         self.sync_card_hook();
+        self.sync_cursor();
         if self.prewarm_rev != self.state.plugin_rev() && self.state.mode() == MenuMode::Closed {
             // a plugin changed state: its slots look different now
             self.refresh_prewarm();
@@ -391,6 +403,7 @@ impl Owner {
             }
             Effect::Pointer(cmd) => match cmd {
                 haven_api::PointerCmd::Start(mode) => {
+                    self.raw_pointer = mode == haven_api::PointerMode::Raw;
                     if let Err(err) = b.pointer.start(mode) {
                         self.effect_failed(Component::Pointer, "pointer", err);
                     }
@@ -400,12 +413,33 @@ impl Owner {
             Effect::SetHotkeys(set) => self.set_hotkeys(&b, set),
             Effect::SetTimer(t) => self.scheduler.set(t.id, t.after_ms),
             Effect::CancelTimer(id) => self.scheduler.cancel(id),
-            Effect::Plugin(p) => self.plugin_effect(p),
-            Effect::Run(a) => self.workers.submit(Job::Run(a)),
-            Effect::Open(t) => self.workers.submit(Job::Open(t)),
-            Effect::Inject(r) => self.workers.submit(Job::Inject(r)),
-            Effect::ReadSelection(r) => self.workers.submit(Job::ReadSelection(r)),
-            Effect::Builtin(name) => self.builtin(name),
+            Effect::Plugin(p) => {
+                if matches!(p, PluginEffectPlaceholder::Call { .. }) {
+                    // an action of a plugin may show a window of its own
+                    self.show_cursor();
+                }
+                self.plugin_effect(p);
+            }
+            Effect::Run(a) => {
+                self.show_cursor();
+                self.workers.submit(Job::Run(a));
+            }
+            Effect::Open(t) => {
+                self.show_cursor();
+                self.workers.submit(Job::Open(t));
+            }
+            Effect::Inject(r) => {
+                self.show_cursor();
+                self.workers.submit(Job::Inject(r));
+            }
+            Effect::ReadSelection(r) => {
+                self.show_cursor();
+                self.workers.submit(Job::ReadSelection(r));
+            }
+            Effect::Builtin(name) => {
+                self.show_cursor();
+                self.builtin(name);
+            }
             Effect::Toast(t) => {
                 // An open menu shows the toast itself; otherwise the app draws it alone.
                 if self.state.mode() == MenuMode::Closed {
@@ -482,6 +516,44 @@ impl Owner {
             menus: self.state.all_views(),
             dpis,
         });
+    }
+
+    // ---- cursor ----
+
+    /// The wheel is on screen: hide the cursor (the hub dot shows the direction). Not when the
+    /// pointer comes from Raw Input only: a game that does that hides its own cursor.
+    fn first_frame(&mut self) {
+        if self.cursor_hidden
+            || self.raw_pointer
+            || !self.state.config().tuning.hide_cursor
+            || !matches!(
+                self.state.mode(),
+                MenuMode::Hold | MenuMode::Sticky | MenuMode::Search
+            )
+        {
+            return;
+        }
+        self.backend.get().cursor.hide();
+        self.cursor_hidden = true;
+    }
+
+    fn show_cursor(&mut self) {
+        if self.cursor_hidden {
+            self.cursor_hidden = false;
+            self.backend.get().cursor.show();
+        }
+    }
+
+    /// Gives the cursor back as soon as no menu is open any more (every way out of a menu).
+    fn sync_cursor(&mut self) {
+        if self.cursor_hidden
+            && !matches!(
+                self.state.mode(),
+                MenuMode::Hold | MenuMode::Sticky | MenuMode::Search
+            )
+        {
+            self.show_cursor();
+        }
     }
 
     // ---- views ----

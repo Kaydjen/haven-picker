@@ -16,6 +16,8 @@ version = 1
 # pointer_source = "auto" # auto | cursor | raw
 # raw_scale = 1.0 # pixels per raw mouse count (Raw Input source only)
 # reduce_motion = false
+# hide_cursor = true      # hide the mouse cursor while a menu is open; the hub dot shows the
+#                         # direction instead. Skipped when a game owns the pointer (raw source)
 
 # Look of the menus. Individual tokens can be overridden in sub-tables such as [theme.color].
 [theme]

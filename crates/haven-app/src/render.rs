@@ -18,7 +18,7 @@ use haven_ui::panel::PanelRenderer;
 use haven_ui::{DirFontSource, FsIcons, Fonts, Theme, WheelRenderer};
 
 use crate::backend::{Backend, SharedBackend};
-use crate::inbox::{Inbox, Trace};
+use crate::inbox::{Inbound, Inbox, Trace};
 
 /// Wheel windows of the platform (levels 0..=3).
 const LEVELS: usize = 4;
@@ -585,11 +585,11 @@ impl Render {
                 log(r, "commit wheel");
                 self.last_alpha[level] = Some(o.alpha);
                 committed = true;
-                if first
-                    && level == 0
-                    && let Some(us) = self.trace.finish()
-                {
-                    tracing::info!(target: "latency", "hotkey_to_first_frame_us={us}");
+                if first && level == 0 {
+                    if let Some(us) = self.trace.finish() {
+                        tracing::info!(target: "latency", "hotkey_to_first_frame_us={us}");
+                    }
+                    self.inbox.post(Inbound::FirstFrame);
                 }
             }
         }

@@ -19,6 +19,8 @@ pub mod keymap;
 #[cfg(windows)]
 mod clock;
 #[cfg(windows)]
+mod cursor;
+#[cfg(windows)]
 mod displays;
 #[cfg(windows)]
 mod env;
@@ -57,6 +59,8 @@ mod vsync;
 
 #[cfg(windows)]
 pub use clock::{QpcClock, qpc_to_ms};
+#[cfg(windows)]
+pub use cursor::WinCursor;
 #[cfg(windows)]
 pub use displays::WinDisplays;
 #[cfg(windows)]

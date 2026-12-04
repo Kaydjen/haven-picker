@@ -132,6 +132,14 @@ pub trait Overlay: Send + Sync {
     fn set_card_regions(&self, card: RequestId, buttons: &[(String, Rect)]);
 }
 
+/// Shows and hides the mouse cursor system-wide while a menu is open. The hide must end by itself
+/// when the process dies (the Windows adapter relies on the OS for that). Both calls are
+/// idempotent and cheap; `show` is also called at start to undo anything a dead run left.
+pub trait CursorVisibility: Send + Sync {
+    fn hide(&self);
+    fn show(&self);
+}
+
 /// Reads and writes the clipboard text. Blocking; worker thread. Writes are tagged so clipboard
 /// history and cloud sync skip them.
 pub trait Clipboard: Send + Sync {

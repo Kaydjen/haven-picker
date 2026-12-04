@@ -72,6 +72,18 @@ fn defaults_match_the_design() {
 }
 
 #[test]
+fn hide_cursor_defaults_on_and_can_be_turned_off() {
+    let (cfg, issues) = ok(&menu_with(4, ""));
+    assert!(issues.is_empty(), "{issues:?}");
+    assert!(cfg.tuning.hide_cursor);
+    let (cfg, issues) = ok(&format!("[tuning]
+hide_cursor = false
+{}", menu_with(4, "")));
+    assert!(issues.is_empty(), "{issues:?}");
+    assert!(!cfg.tuning.hide_cursor);
+}
+
+#[test]
 fn syntax_error_rejects_the_file_with_a_line() {
     let issues = rejected("version = 1\n[menus.main\nhotkey = 1\n");
     assert_eq!(issues.len(), 1);

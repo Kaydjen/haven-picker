@@ -7,7 +7,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use haven_api::{
-    BindingFailure, Capabilities, Clipboard, Clock, Displays, EnvWatch, FilterMode, Foreground,
+    BindingFailure, Capabilities, Clipboard, Clock, CursorVisibility, Displays, EnvWatch, FilterMode, Foreground,
     ForegroundInfo, HotkeyBinding, HotkeyEdge, HotkeyEvent, HotkeyHost, Inject, Injector,
     Key, KeyCapture, KeyCode, KeyEvent, KeyFilter, KeyName, Launcher, Mods, MonitorInfo, Overlay,
     PixelBuffer, Placement, PlatformError, PlatformEvent, PlatformInfo, PlatformResult, Point,
@@ -40,6 +40,8 @@ pub enum Call {
     TrayStatus(TrayStatus),
     Balloon(ToastKind, String),
     ClipboardSet(String),
+    CursorHide,
+    CursorShow,
     EnvStart,
 }
 
@@ -471,6 +473,16 @@ impl EnvWatch for FakePlatform {
     }
 
     fn stop(&self) {}
+}
+
+impl CursorVisibility for FakePlatform {
+    fn hide(&self) {
+        self.record(Call::CursorHide);
+    }
+
+    fn show(&self) {
+        self.record(Call::CursorShow);
+    }
 }
 
 impl Clipboard for FakePlatform {

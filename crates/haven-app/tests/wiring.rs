@@ -298,3 +298,90 @@ fn a_hotkey_that_cannot_be_registered_keeps_the_old_one() {
     h.until("open", || h.state()["open_menu"] == "main");
     h.quit();
 }
+
+fn cursor_calls(calls: &[Call]) -> Vec<&Call> {
+    calls
+        .iter()
+        .filter(|c| matches!(c, Call::CursorHide | Call::CursorShow))
+        .collect()
+}
+
+#[test]
+fn the_cursor_hides_with_the_first_frame_and_returns_before_the_action_runs() {
+    let h = Harness::start(&plain());
+    h.fake.press("main");
+    h.until("the menu is open", || h.state()["open_menu"] == "main");
+    assert!(
+        h.fake.wait(WAIT, |c| c.iter().any(|c| matches!(c, Call::CursorHide))),
+        "calls: {:?}",
+        h.fake.calls()
+    );
+    let calls = h.fake.calls();
+    let frame = calls
+        .iter()
+        .position(|c| matches!(c, Call::Commit(Surface::Wheel(0), ..)))
+        .unwrap();
+    let hide = calls.iter().position(|c| matches!(c, Call::CursorHide)).unwrap();
+    assert!(frame < hide, "hidden only after the first frame: {calls:?}");
+
+    for _ in 0..4 {
+        h.fake.pointer(40.0, 0.0);
+        thread::sleep(Duration::from_millis(20));
+    }
+    thread::sleep(Duration::from_millis(350));
+    h.fake.release("main");
+    assert!(h.fake.wait(WAIT, |c| launched(c, "right.exe")));
+    let calls = h.fake.calls();
+    let show = calls.iter().rposition(|c| matches!(c, Call::CursorShow)).unwrap();
+    let run = calls.iter().position(|c| matches!(c, Call::Run(_))).unwrap();
+    assert!(show < run, "shown before the launch: {calls:?}");
+    h.quit();
+}
+
+#[test]
+fn the_cursor_returns_when_the_menu_is_cancelled_or_the_app_quits() {
+    let h = Harness::start(&plain());
+    h.fake.press("main");
+    h.until("the menu is open", || h.state()["open_menu"] == "main");
+    assert!(h.fake.wait(WAIT, |c| c.iter().any(|c| matches!(c, Call::CursorHide))));
+    thread::sleep(Duration::from_millis(450));
+    h.fake.release("main");
+    h.until("closed", || h.state()["open_menu"] == Value::Null);
+    assert!(h.fake.wait(WAIT, |c| matches!(cursor_calls(c).last(), Some(Call::CursorShow))));
+    // Quit with a menu open: shown again on the way out.
+    h.fake.press("main");
+    h.until("open again", || h.state()["open_menu"] == "main");
+    assert!(h.fake.wait(WAIT, |c| cursor_calls(c).len() >= 4 && matches!(cursor_calls(c).last(), Some(Call::CursorHide))));
+    let fake = h.fake.clone();
+    h.quit();
+    let calls = fake.calls();
+    assert!(
+        matches!(cursor_calls(&calls).last(), Some(Call::CursorShow)),
+        "calls: {calls:?}"
+    );
+}
+
+#[test]
+fn the_cursor_stays_when_the_option_is_off_or_the_pointer_is_raw() {
+    for tuning in ["hide_cursor = false", "pointer_source = \"raw\""] {
+        let cfg = format!("[tuning]\nflash_ms = 0\n{tuning}\n{}", menu_toml(
+            "main",
+            "Ctrl+Alt+Space",
+            &[&run_slot("up.exe"), &run_slot("right.exe"), &run_slot("down.exe"), &run_slot("left.exe")],
+        ));
+        let h = Harness::start(&cfg);
+        h.fake.press("main");
+        h.until("the menu is open", || h.state()["open_menu"] == "main");
+        assert!(h.fake.wait(WAIT, |c| c
+            .iter()
+            .any(|c| matches!(c, Call::Commit(Surface::Wheel(0), ..)))));
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(
+            h.fake.count(|c| matches!(c, Call::CursorHide)),
+            0,
+            "{tuning}: {:?}",
+            h.fake.calls()
+        );
+        h.quit();
+    }
+}

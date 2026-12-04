@@ -50,6 +50,7 @@ pub fn backend(f: &FakePlatform) -> Backend {
         tray: Arc::new(f.clone()),
         env: Arc::new(f.clone()),
         clipboard: Arc::new(f.clone()),
+        cursor: Arc::new(f.clone()),
         vsync: Arc::new(|| thread::sleep(Duration::from_millis(8))),
         set_raw_factor: Arc::new(|_| {}),
         fonts_dir: windir.join("Fonts"),

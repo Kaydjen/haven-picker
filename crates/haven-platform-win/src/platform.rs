@@ -7,6 +7,7 @@ use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 
+use crate::cursor::WinCursor;
 use crate::displays::WinDisplays;
 use crate::env::WinEnvWatch;
 use crate::foreground::WinForeground;
@@ -60,6 +61,7 @@ pub struct WinPlatform {
     pub launcher: Arc<WinLauncher>,
     pub tray: Arc<WinTray>,
     pub env: Arc<WinEnvWatch>,
+    pub cursor: Arc<WinCursor>,
 }
 
 impl WinPlatform {
@@ -84,6 +86,7 @@ impl WinPlatform {
             launcher: Arc::new(WinLauncher),
             tray: Arc::new(WinTray::new(&shared)?),
             env: Arc::new(WinEnvWatch::new(&shared)),
+            cursor: Arc::new(WinCursor::new()),
         })
     }
 }

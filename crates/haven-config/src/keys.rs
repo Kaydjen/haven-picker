@@ -16,6 +16,7 @@ const TUNING: &[&str] = &[
     "raw_scale",
     "reduce_motion",
     "same_hotkey",
+    "hide_cursor",
 ];
 const MENU: &[&str] = &[
     "hotkey",

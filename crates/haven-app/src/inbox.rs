@@ -42,6 +42,8 @@ pub enum Inbound {
     Config(Box<Loaded>),
     Timer(TimerFired),
     App(AppTimer, Stamp),
+    /// The render thread handed the first frame of a freshly opened wheel to the OS.
+    FirstFrame,
     /// Ends the loop (quit from the tray, the pipe or a test).
     Stop,
 }

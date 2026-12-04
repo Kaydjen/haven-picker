@@ -70,6 +70,8 @@ pub struct Tuning {
     pub raw_scale: f32,
     pub reduce_motion: bool,
     pub same_hotkey: SameHotkey,
+    /// Hide the mouse cursor while a menu is open (the hub dot shows the direction).
+    pub hide_cursor: bool,
 }
 
 impl Default for Tuning {
@@ -86,6 +88,7 @@ impl Default for Tuning {
             raw_scale: 1.0,
             reduce_motion: false,
             same_hotkey: SameHotkey::Close,
+            hide_cursor: true,
         }
     }
 }
