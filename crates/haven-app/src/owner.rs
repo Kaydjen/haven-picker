@@ -250,7 +250,7 @@ impl Owner {
         let b = self.backend.get();
         b.attach_all(&self.sink);
         // whatever a run that died left behind
-        b.cursor.show();
+        b.cursor.show_now();
         if let Some(s) = &self.supervision {
             s.beat();
             self.scheduler.after(AppTimer::Heartbeat, HEARTBEAT);
@@ -318,6 +318,8 @@ impl Owner {
         tracing::info!("haven stopping");
         let b = self.backend.get();
         self.show_cursor();
+        // the process is about to end: wait until the cursor thread has put it back
+        b.cursor.show_now();
         b.keys.disarm();
         b.pointer.stop();
         let _ = b.hotkeys.set(&[]);

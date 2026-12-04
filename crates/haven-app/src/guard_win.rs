@@ -167,6 +167,12 @@ impl GuardOs for WinGuardOs {
     fn tell_user(&mut self, text: &str) {
         haven_platform_win::message_box("haven", text);
     }
+
+    fn restore_cursor(&mut self) {
+        if !haven_platform_win::restore_system_cursors() {
+            self.log("the mouse cursors could not be reloaded");
+        }
+    }
 }
 
 /// haven's side: makes the heartbeat block and starts the guard once the instance is up.

@@ -10,6 +10,10 @@
 //! counter that stopped: the owner thread raises it once a second, the guard looks at it every
 //! few seconds, and a process whose counter did not change for several looks in a row is ended
 //! and started again. A counter, not a time stamp, so a sleeping computer is not a hang.
+//!
+//! haven hides the mouse cursor by swapping the system cursors, which nothing undoes when the
+//! process dies. So whenever haven ends in any way but a normal quit (also an end from outside,
+//! which is not restarted), the guard reloads the cursor scheme before it does anything else.
 
 use std::time::Duration;
 
@@ -70,6 +74,12 @@ impl Exit {
     /// access violation (NTSTATUS codes) and a hang are restarted.
     pub fn needs_restart(self) -> bool {
         !matches!(self, Self::Code(CLEAN_EXIT | ENDED_EXIT))
+    }
+
+    /// Every end but a normal quit may have left the cursor blank (a crash, an end from
+    /// outside, a hang).
+    pub fn leaves_cursor_hidden(self) -> bool {
+        self != Self::Code(CLEAN_EXIT)
     }
 
     fn describe(self) -> String {
@@ -158,6 +168,8 @@ pub trait GuardOs {
     fn log(&mut self, line: &str);
     /// The guard gives up: tell the user.
     fn tell_user(&mut self, text: &str);
+    /// Gives the mouse cursor back (haven swaps it for a blank one while a menu is open).
+    fn restore_cursor(&mut self);
 }
 
 /// Why the guard ended.
@@ -181,6 +193,10 @@ pub fn watch(os: &mut dyn GuardOs, first_pid: u32, t: &Timings) -> End {
     let mut restarts = Restarts::default();
     loop {
         let exit = watch_run(os, pid, t);
+        if exit.leaves_cursor_hidden() {
+            // before anything else: the user must not be left without a cursor
+            os.restore_cursor();
+        }
         if !exit.needs_restart() {
             os.log(&format!("haven (pid {pid}) quit normally; the guard ends"));
             return End::Quit;
@@ -282,6 +298,7 @@ mod tests {
         spawn_fails: bool,
         log: Vec<String>,
         told: Vec<String>,
+        cursor_restores: usize,
         sleeps: Vec<Duration>,
     }
 
@@ -306,6 +323,7 @@ mod tests {
                 spawn_fails: false,
                 log: Vec::new(),
                 told: Vec::new(),
+                cursor_restores: 0,
                 sleeps: Vec::new(),
             }
         }
@@ -379,6 +397,10 @@ mod tests {
 
         fn tell_user(&mut self, text: &str) {
             self.told.push(text.to_owned());
+        }
+
+        fn restore_cursor(&mut self) {
+            self.cursor_restores += 1;
         }
     }
 
@@ -504,6 +526,26 @@ mod tests {
         assert_eq!(os.sleeps, vec![secs(0), secs(1), secs(3), secs(10), secs(10)]);
         assert_eq!(os.told.len(), 1);
         assert!(os.log.iter().any(|l| l.contains("gives up")));
+    }
+
+    #[test]
+    fn the_cursor_is_restored_after_every_end_but_a_normal_quit() {
+        let mut os = Fake::new(vec![Run::Dies(5, 101), Run::Dies(100, 0)]);
+        watch(&mut os, 100, &Timings::default());
+        assert_eq!(os.cursor_restores, 1, "the crash; the quit needs none");
+
+        let mut os = Fake::new(vec![Run::Dies(5, 0)]);
+        watch(&mut os, 100, &Timings::default());
+        assert_eq!(os.cursor_restores, 0);
+
+        let mut os = Fake::new(vec![Run::Dies(5, ENDED_EXIT)]);
+        assert_eq!(watch(&mut os, 100, &Timings::default()), End::Quit);
+        assert_eq!(os.spawns, 0, "an end from outside is not restarted");
+        assert_eq!(os.cursor_restores, 1, "but the cursor comes back");
+
+        let mut os = Fake::new(vec![Run::Hangs(20), Run::Dies(100, 0)]);
+        watch(&mut os, 100, &Timings::default());
+        assert_eq!(os.cursor_restores, 1, "a hang");
     }
 
     #[test]

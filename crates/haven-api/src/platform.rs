@@ -141,7 +141,12 @@ pub trait Overlay: Send + Sync {
 /// would not do it). `refresh` must return at once and never wait for the adapter.
 pub trait CursorVisibility: Send + Sync {
     fn hide(&self);
+    /// Gives the cursor back; may return before it is done (an action is about to launch).
     fn show(&self);
+    /// Gives the cursor back and waits until it is done: start and stop of the app.
+    fn show_now(&self) {
+        self.show();
+    }
     /// "I am still alive": the cursor may stay hidden for a few seconds more.
     fn refresh(&self) {}
 }
