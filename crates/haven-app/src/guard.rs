@@ -5,7 +5,8 @@
 //! in `guard_win.rs`.
 //!
 //! A normal end (tray Quit, `haven quit`, a second instance that finds the first one running)
-//! exits with code 0 and is never restarted. Any other end is a crash. A hang is a heartbeat
+//! exits with code 0 and is never restarted, nor is an end from outside (exit code 1: Task
+//! Manager, `taskkill /F`). A panic, an abort or an access violation is a crash. A hang is a heartbeat
 //! counter that stopped: the owner thread raises it once a second, the guard looks at it every
 //! few seconds, and a process whose counter did not change for several looks in a row is ended
 //! and started again. A counter, not a time stamp, so a sleeping computer is not a hang.
@@ -60,10 +61,15 @@ pub enum Exit {
     Hung,
 }
 
+/// Exit code of a process ended from outside (Task Manager "End task", `taskkill /F`), and of a
+/// `main` that returned an error: the user meant it, or a restart would fail the same way.
+pub const ENDED_EXIT: u32 = 1;
+
 impl Exit {
-    /// Only a normal quit is left alone.
+    /// A normal quit and an end from outside are left alone; a panic (101), an abort or an
+    /// access violation (NTSTATUS codes) and a hang are restarted.
     pub fn needs_restart(self) -> bool {
-        self != Self::Code(CLEAN_EXIT)
+        !matches!(self, Self::Code(CLEAN_EXIT | ENDED_EXIT))
     }
 
     fn describe(self) -> String {
@@ -381,9 +387,9 @@ mod tests {
     }
 
     #[test]
-    fn only_a_normal_quit_is_left_alone() {
+    fn a_normal_quit_and_an_end_from_outside_are_left_alone() {
         assert!(!Exit::Code(0).needs_restart());
-        assert!(Exit::Code(1).needs_restart());
+        assert!(!Exit::Code(1).needs_restart());
         assert!(Exit::Code(101).needs_restart());
         assert!(Exit::Code(0xC000_0005).needs_restart());
         assert!(Exit::Hung.needs_restart());
@@ -492,7 +498,7 @@ mod tests {
 
     #[test]
     fn six_quick_crashes_end_with_a_message_to_the_user() {
-        let mut os = Fake::new(vec![Run::Dies(1, 1)]);
+        let mut os = Fake::new(vec![Run::Dies(1, 101)]);
         assert_eq!(watch(&mut os, 100, &Timings::default()), End::GaveUp);
         assert_eq!(os.spawns, 5);
         assert_eq!(os.sleeps, vec![secs(0), secs(1), secs(3), secs(10), secs(10)]);
@@ -502,7 +508,7 @@ mod tests {
 
     #[test]
     fn a_session_that_is_ending_is_not_restarted() {
-        let mut os = Fake::new(vec![Run::Dies(10, 1), Run::Dies(100, 0)]);
+        let mut os = Fake::new(vec![Run::Dies(10, 101), Run::Dies(100, 0)]);
         os.ending_from = Some(secs(5));
         assert_eq!(watch(&mut os, 100, &Timings::default()), End::SessionEnding);
         assert_eq!(os.spawns, 0);
@@ -511,7 +517,7 @@ mod tests {
 
     #[test]
     fn a_haven_that_cannot_be_started_ends_the_guard_with_a_message() {
-        let mut os = Fake::new(vec![Run::Dies(10, 1)]);
+        let mut os = Fake::new(vec![Run::Dies(10, 101)]);
         os.spawn_fails = true;
         assert_eq!(watch(&mut os, 100, &Timings::default()), End::GaveUp);
         assert_eq!(os.told.len(), 1);
