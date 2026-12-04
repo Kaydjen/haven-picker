@@ -1,0 +1,19 @@
+//! `config.toml` handling: pure parsing and validation (`parse`), built-in defaults, and file IO
+//! (`io`: directory resolution, load with fallback, last-good copy, directory watcher).
+//!
+//! Error classes:
+//! - file level (syntax, type, unsupported version): `parse` returns `Err(issues)`, the file is
+//!   rejected;
+//! - menu / slot level (ranges, semantics, `.bat` placeholders, missing OS variant): the file
+//!   loads and the affected menu or slot carries `disabled = Some(reason)`;
+//! - unknown keys: warnings that name the key path.
+
+pub mod defaults;
+pub mod io;
+mod keys;
+mod merge;
+mod parse;
+mod validate;
+
+pub use defaults::{DEFAULT_CONFIG_TOML, builtin_default};
+pub use parse::{Parsed, parse};

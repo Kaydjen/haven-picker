@@ -1,0 +1,73 @@
+//! Single-instance detection and the names shared by the lock and the pipe.
+
+use crate::error::AppError;
+
+/// Identity of one running instance: per user, optionally suffixed (tests, side-by-side runs).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstanceId(String);
+
+impl InstanceId {
+    pub fn new(suffix: Option<&str>) -> Self {
+        let user = std::env::var("USERNAME")
+            .or_else(|_| std::env::var("USER"))
+            .unwrap_or_else(|_| "user".into());
+        let mut id = format!("haven-{}", sanitize(&user));
+        if let Some(s) = suffix.filter(|s| !s.is_empty()) {
+            id.push('-');
+            id.push_str(&sanitize(s));
+        }
+        Self(id)
+    }
+
+    /// Name of the local socket (a named pipe `\\.\pipe\<name>` on Windows).
+    pub fn pipe_name(&self) -> &str {
+        &self.0
+    }
+
+    /// Name of the lock object.
+    pub fn lock_name(&self) -> String {
+        format!("Local\\{}", self.0)
+    }
+}
+
+fn sanitize(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// A held claim on being the only instance. Released on drop.
+pub trait InstanceLock: Sized {
+    /// `Ok(None)` when another instance holds the lock.
+    fn acquire(id: &InstanceId) -> Result<Option<Self>, AppError>;
+}
+
+#[cfg(target_os = "windows")]
+impl InstanceLock for haven_platform_win::NamedMutex {
+    fn acquire(id: &InstanceId) -> Result<Option<Self>, AppError> {
+        haven_platform_win::NamedMutex::acquire(&id.lock_name())
+            .map_err(|e| AppError::Instance(e.to_string()))
+    }
+}
+
+/// Lock used by the platform build: a named mutex on Windows.
+#[cfg(target_os = "windows")]
+pub type PlatformLock = haven_platform_win::NamedMutex;
+
+/// Elsewhere the exclusive bind of the socket decides; no separate lock yet.
+#[cfg(not(target_os = "windows"))]
+#[derive(Debug)]
+pub struct PlatformLock;
+
+#[cfg(not(target_os = "windows"))]
+impl InstanceLock for PlatformLock {
+    fn acquire(_: &InstanceId) -> Result<Option<Self>, AppError> {
+        Ok(Some(Self))
+    }
+}

@@ -1,0 +1,238 @@
+//! Configuration model (`config.toml`). Parsing and validation live in `haven-config`.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::action::ActionSpec;
+use crate::theme::ThemeConfig;
+use crate::value::Value;
+
+pub const CONFIG_VERSION: u32 = 1;
+pub const MIN_SLOTS: usize = 4;
+pub const MAX_SLOTS: usize = 12;
+/// Deepest allowed nesting of wheels, the top-level menu counting as 1.
+pub const MAX_SUBMENU_DEPTH: usize = 3;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub version: u32,
+    pub tuning: Tuning,
+    pub theme: ThemeConfig,
+    pub menus: BTreeMap<String, Menu>,
+    /// Per-app opt-ins keyed by executable name.
+    pub apps: BTreeMap<String, AppRule>,
+    pub plugins: PluginsConfig,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            version: CONFIG_VERSION,
+            tuning: Tuning::default(),
+            theme: ThemeConfig::default(),
+            menus: BTreeMap::new(),
+            apps: BTreeMap::new(),
+            plugins: PluginsConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PointerSource {
+    Auto,
+    Cursor,
+    Raw,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SameHotkey {
+    Close,
+    Ignore,
+}
+
+/// Menu machine constants. Distances are logical pixels, times are milliseconds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tuning {
+    pub dead_zone: f32,
+    pub launch_distance: f32,
+    pub tap_ms: u32,
+    pub move_threshold: f32,
+    pub settle_ms: u32,
+    pub flash_ms: u32,
+    pub max_open_ms: u32,
+    pub pointer_source: PointerSource,
+    pub reduce_motion: bool,
+    pub same_hotkey: SameHotkey,
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        Self {
+            dead_zone: 25.0,
+            launch_distance: 70.0,
+            tap_ms: 250,
+            move_threshold: 6.0,
+            settle_ms: 80,
+            flash_ms: 110,
+            max_open_ms: 120_000,
+            pointer_source: PointerSource::Auto,
+            reduce_motion: false,
+            same_hotkey: SameHotkey::Close,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Position {
+    #[serde(alias = "center")]
+    Centre,
+    #[default]
+    Cursor,
+    Fixed,
+}
+
+/// Percent of the monitor.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct FixedPosition {
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Menu {
+    /// Hotkey as written, e.g. `Ctrl+Alt+Space`; parse with `Hotkey::from_str`.
+    pub hotkey: Option<String>,
+    pub position: Position,
+    pub fixed: Option<FixedPosition>,
+    pub scale: f32,
+    pub start_angle: f32,
+    /// Degrees covered by the slots, `(0, 360]`.
+    pub sweep: f32,
+    pub inner: Option<f32>,
+    pub outer: Option<f32>,
+    pub theme: ThemeConfig,
+    pub slots: Vec<Slot>,
+    /// Set by validation: the menu is shown dimmed with this reason and cannot be opened.
+    #[serde(skip_deserializing)]
+    pub disabled: Option<String>,
+}
+
+impl Default for Menu {
+    fn default() -> Self {
+        Self {
+            hotkey: None,
+            position: Position::default(),
+            fixed: None,
+            scale: 1.0,
+            start_angle: 0.0,
+            sweep: 360.0,
+            inner: None,
+            outer: None,
+            theme: ThemeConfig::default(),
+            slots: Vec::new(),
+            disabled: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Slot {
+    pub id: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub quick_key: Option<String>,
+    #[serde(default)]
+    pub color: Option<String>,
+    /// Angular weight, relative to the other slots.
+    #[serde(default = "one")]
+    pub weight: f32,
+    /// Radial depth factor (visual only), `0.5..=1.2`.
+    #[serde(default = "one")]
+    pub height: f32,
+    /// `None` only when the slot has no action for this OS (then it is also disabled).
+    #[serde(default)]
+    pub action: Option<ActionSpec>,
+    /// Set by validation: dimmed with this reason, never hidden.
+    #[serde(skip_deserializing)]
+    pub disabled: Option<String>,
+}
+
+fn one() -> f32 {
+    1.0
+}
+
+impl Slot {
+    pub fn display_label(&self) -> &str {
+        self.label.as_deref().unwrap_or(&self.id)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExclusiveMode {
+    Blind,
+    Show,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PointerMode {
+    Cursor,
+    Raw,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TypingMode {
+    On,
+    Off,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppRule {
+    pub exclusive: Option<ExclusiveMode>,
+    pub pointer: Option<PointerMode>,
+    pub typing: Option<TypingMode>,
+}
+
+/// `[plugins]`: the plugin directory plus one table per plugin id.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PluginsConfig {
+    pub dir: Option<String>,
+    #[serde(flatten)]
+    pub entries: BTreeMap<String, PluginEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginEntry {
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    /// Values for the settings schema of the plugin manifest.
+    #[serde(flatten)]
+    pub settings: BTreeMap<String, Value>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for PluginEntry {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            settings: BTreeMap::new(),
+        }
+    }
+}

@@ -1,0 +1,15 @@
+[package]
+name = "haven-testkit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+haven-api.workspace = true
+haven-core.workspace = true
+haven-host.workspace = true
+haven-ui.workspace = true
