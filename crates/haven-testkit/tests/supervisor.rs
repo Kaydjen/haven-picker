@@ -187,6 +187,26 @@ fn failed_plugin_dims_slots_with_reason_refuses_and_shows_in_the_tray() {
 }
 
 #[test]
+fn reload_gives_a_failed_plugin_a_fresh_start() {
+    let mut s = ready_sim();
+    for _ in 0..4 {
+        s.plugin_exit("demo");
+        s.advance(3_000);
+    }
+    s.plugin_exit("demo");
+    assert_eq!(state(&s), PluginState::Failed);
+    let at = s.stamp();
+    let fx = s.send(Msg::Command {
+        command: haven_api::CliCommand::ResetFailedPlugins,
+        at,
+    });
+    assert_eq!(spawns(&fx), vec![true]);
+    assert_eq!(state(&s), PluginState::Restarting(0));
+    s.plugin_ready("demo");
+    assert_eq!(state(&s), PluginState::Ready);
+}
+
+#[test]
 fn manual_restart_resets_the_counter() {
     let mut s = ready_sim();
     for _ in 0..4 {

@@ -368,6 +368,7 @@ impl State {
             }
             CliCommand::Reload => self.emit(Effect::Builtin(haven_api::Builtin::Reload)),
             CliCommand::Quit => self.emit(Effect::Builtin(haven_api::Builtin::Quit)),
+            CliCommand::ResetFailedPlugins => self.reset_failed_plugins(),
             CliCommand::State => {}
         }
     }

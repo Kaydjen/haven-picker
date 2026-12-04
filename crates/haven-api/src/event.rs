@@ -80,6 +80,8 @@ pub enum CliCommand {
     Close,
     Reload,
     Quit,
+    /// A reload was done: plugins that gave up (`Failed`) are started again.
+    ResetFailedPlugins,
     /// Print the diagnostics JSON (answered by the app, ignored by the menu machine).
     State,
 }

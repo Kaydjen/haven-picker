@@ -871,6 +871,13 @@ impl Owner {
     fn reload_now(&mut self) -> bool {
         let loaded = load(&self.dirs, self.os);
         self.apply_loaded(loaded);
+        // a reload also gives plugins that gave up a fresh start
+        let at = self.now();
+        self.queue.push_back(Msg::Command {
+            command: CliCommand::ResetFailedPlugins,
+            at,
+        });
+        self.drain();
         !self.state.reload_pending()
     }
 

@@ -704,6 +704,20 @@ impl State {
         }
     }
 
+    /// A configuration reload gives plugins that crashed too often a fresh start.
+    pub(crate) fn reset_failed_plugins(&mut self) {
+        let failed: Vec<PluginId> = self
+            .plugins
+            .map
+            .iter()
+            .filter(|(_, s)| s.state == PluginState::Failed)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in failed {
+            self.restart_plugin(&id);
+        }
+    }
+
     /// Tray "Restart plugin": resets the crash counter and starts again with the full handshake.
     pub(crate) fn restart_plugin(&mut self, id: &PluginId) {
         let usable = self
