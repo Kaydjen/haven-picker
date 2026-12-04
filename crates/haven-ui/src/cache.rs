@@ -98,35 +98,42 @@ impl IRect {
 }
 
 /// A premultiplied BGRA bitmap packed as little-endian `u32` (`A<<24 | R<<16 | G<<8 | B`),
-/// positioned by `(x, y)` relative to the wheel centre.
+/// positioned by `(x, y)` relative to the wheel centre. Only the part of each row that holds
+/// non-zero pixels is stored (a ring or a sector fills a fraction of its bounding box).
 #[derive(Debug, Clone)]
 pub struct Layer {
     pub x: i32,
     pub y: i32,
     pub w: u32,
     pub h: u32,
-    pub px: Vec<u32>,
+    /// The stored pixels of all rows, one after the other.
+    px: Vec<u32>,
     /// Per row: the `x` range (relative to the layer) holding every non-zero pixel; empty rows
     /// are `(0, 0)`. The compositor skips the rest.
     pub spans: Vec<(u32, u32)>,
+    /// Per row: where its span starts inside `px`.
+    offs: Vec<u32>,
 }
 
 impl Layer {
-    pub fn new(x: i32, y: i32, w: u32, h: u32, px: Vec<u32>) -> Self {
-        let spans = if w == 0 {
-            Vec::new()
-        } else {
-            px.chunks_exact(w as usize)
-                .map(|row| {
-                    let first = row.iter().position(|&p| p != 0);
-                    let last = row.iter().rposition(|&p| p != 0);
-                    match (first, last) {
-                        (Some(a), Some(b)) => (a as u32, b as u32 + 1),
-                        _ => (0, 0),
+    /// `full` holds `w * h` pixels; the empty margins of every row are dropped.
+    pub fn new(x: i32, y: i32, w: u32, h: u32, full: Vec<u32>) -> Self {
+        let (mut spans, mut offs, mut px) = (Vec::new(), Vec::new(), Vec::new());
+        if w != 0 {
+            for row in full.chunks_exact(w as usize) {
+                let first = row.iter().position(|&p| p != 0);
+                let last = row.iter().rposition(|&p| p != 0);
+                offs.push(px.len() as u32);
+                match (first, last) {
+                    (Some(a), Some(b)) => {
+                        spans.push((a as u32, b as u32 + 1));
+                        px.extend_from_slice(&row[a..=b]);
                     }
-                })
-                .collect()
-        };
+                    _ => spans.push((0, 0)),
+                }
+            }
+        }
+        px.shrink_to_fit();
         Self {
             x,
             y,
@@ -134,7 +141,14 @@ impl Layer {
             h,
             px,
             spans,
+            offs,
         }
+    }
+
+    /// The stored pixels of `row` from layer column `from` (inside its span) for `n` pixels.
+    pub fn row_pixels(&self, row: usize, from: u32, n: usize) -> &[u32] {
+        let start = self.offs[row] as usize + (from - self.spans[row].0) as usize;
+        &self.px[start..start + n]
     }
 
     /// Takes a premultiplied RGBA pixmap, swaps it to BGRA.
@@ -162,7 +176,7 @@ impl Layer {
     }
 
     pub fn bytes(&self) -> usize {
-        self.px.len() * 4 + self.spans.len() * 8
+        self.px.len() * 4 + self.spans.len() * 8 + self.offs.len() * 4
     }
 }
 
@@ -338,6 +352,20 @@ mod tests {
         // a new theme revision drops them all
         c.get_or_build(&key("a", 1.0, 2, 7 << 32), || dummy(10));
         assert_eq!(c.stats().entries, 1);
+    }
+
+    #[test]
+    fn layers_keep_only_the_used_part_of_each_row() {
+        // 4 x 3 bitmap: row 0 empty, row 1 one pixel in the middle, row 2 two apart
+        let mut px = vec![0u32; 12];
+        px[5] = 7;
+        px[8] = 1;
+        px[10] = 2;
+        let l = Layer::new(0, 0, 4, 3, px);
+        assert_eq!(l.spans, vec![(0, 0), (1, 2), (0, 3)]);
+        assert_eq!(l.row_pixels(1, 1, 1), &[7]);
+        assert_eq!(l.row_pixels(2, 1, 2), &[0, 2]);
+        assert_eq!(l.bytes(), (1 + 3) * 4 + 3 * 8 + 3 * 4);
     }
 
     #[test]

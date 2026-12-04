@@ -727,7 +727,7 @@ fn blit_mode(
         }
         let n = (x1 - x0) as usize;
         let sx0 = (x0 - lx) as usize;
-        let src = &layer.px[row * layer.w as usize + sx0..][..n];
+        let src = layer.row_pixels(row, sx0 as u32, n);
         let drow = &mut dst.data[y as usize * dst.stride + x0 as usize * 4..][..n * 4];
         if onto_clear && op == 255 {
             for (d, &s) in drow.chunks_exact_mut(4).zip(src) {
