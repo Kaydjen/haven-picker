@@ -69,7 +69,9 @@ impl State {
     }
 
     fn on_hotkey(&mut self, id: i32) {
+        tracing::debug!(target: "hotkey", "WM_HOTKEY id={id} at={:?}", self.shared.clock.now());
         let Some(reg) = self.regs.iter().find(|r| r.id == id) else {
+            tracing::debug!(target: "hotkey", "WM_HOTKEY id={id}: no such registration");
             return;
         };
         let (menu, chord) = (reg.menu.clone(), reg.chord);

@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 haven-api.workspace = true
 thiserror = "2.0.21"
+tracing = "0.1.44"
 
 [target."cfg(windows)".dependencies]
 interprocess = "2.4.11"

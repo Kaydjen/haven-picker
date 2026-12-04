@@ -1517,6 +1517,7 @@ dependencies = [
  "haven-api",
  "interprocess",
  "thiserror 2.0.21",
+ "tracing",
  "widestring",
  "windows-sys 0.101.0",
 ]
