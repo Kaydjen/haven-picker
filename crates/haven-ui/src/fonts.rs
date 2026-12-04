@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use fontdue::{Font, FontSettings};
 use tiny_skia::Pixmap;
@@ -102,10 +102,29 @@ impl fmt::Display for FontError {
 
 impl std::error::Error for FontError {}
 
+/// A fallback font for glyphs the primary family lacks. Parsing a big symbol font costs tens of
+/// megabytes, so it is parsed on the first character that needs it, and shared by the regular
+/// and the bold chain.
+struct Fallback {
+    bytes: Vec<u8>,
+    font: OnceLock<Option<Font>>,
+}
+
+impl Fallback {
+    fn font(&self) -> Option<&Font> {
+        self.font.get_or_init(|| parse(&self.bytes).ok()).as_ref()
+    }
+}
+
+struct Chain {
+    primary: Font,
+    fallbacks: Vec<Arc<Fallback>>,
+}
+
 /// Regular and bold chains (primary family first, then fallbacks for missing glyphs).
 pub struct Fonts {
-    regular: Vec<Font>,
-    bold: Vec<Font>,
+    regular: Chain,
+    bold: Chain,
     /// Bytes of the primary family, for the panel (Slint registers its own copy).
     primary_regular: Arc<Vec<u8>>,
     primary_bold: Arc<Vec<u8>>,
@@ -131,20 +150,24 @@ impl Fonts {
             .font_bytes(family, false)
             .ok_or_else(|| FontError(format!("no font '{family}'")))?;
         let bld = src.font_bytes(family, true).unwrap_or_else(|| reg.clone());
-        let mut regular = vec![parse(&reg)?];
-        let mut bold = vec![parse(&bld)?];
-        for fb in fallbacks {
-            if let Some(b) = src.font_bytes(fb, false)
-                && let Ok(f) = parse(&b)
-            {
-                regular.push(f);
-            }
-            if let Some(b) = src.font_bytes(fb, true)
-                && let Ok(f) = parse(&b)
-            {
-                bold.push(f);
-            }
-        }
+        let fallbacks: Vec<Arc<Fallback>> = fallbacks
+            .iter()
+            .filter_map(|fb| src.font_bytes(fb, false))
+            .map(|bytes| {
+                Arc::new(Fallback {
+                    bytes,
+                    font: OnceLock::new(),
+                })
+            })
+            .collect();
+        let regular = Chain {
+            primary: parse(&reg)?,
+            fallbacks: fallbacks.clone(),
+        };
+        let bold = Chain {
+            primary: parse(&bld)?,
+            fallbacks,
+        };
         Ok(Self {
             regular,
             bold,
@@ -166,16 +189,21 @@ impl Fonts {
         }
     }
 
-    fn chain(&self, bold: bool) -> &[Font] {
+    fn chain(&self, bold: bool) -> &Chain {
         if bold { &self.bold } else { &self.regular }
     }
 
     fn face(&self, c: char, bold: bool) -> &Font {
         let chain = self.chain(bold);
+        if chain.primary.lookup_glyph_index(c) != 0 {
+            return &chain.primary;
+        }
         chain
+            .fallbacks
             .iter()
+            .filter_map(|f| f.font())
             .find(|f| f.lookup_glyph_index(c) != 0)
-            .unwrap_or(&chain[0])
+            .unwrap_or(&chain.primary)
     }
 
     pub fn advance(&self, c: char, px: f32, bold: bool) -> f32 {
@@ -208,7 +236,8 @@ impl Fonts {
 
     /// Distance from the baseline up to the visual centre of lower-case text.
     pub fn centre_shift(&self, px: f32, bold: bool) -> f32 {
-        self.chain(bold)[0]
+        self.chain(bold)
+            .primary
             .horizontal_line_metrics(px)
             .map_or(px * 0.35, |m| f32::midpoint(m.ascent, m.descent))
     }
