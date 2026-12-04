@@ -42,6 +42,15 @@ The configuration lives in `%APPDATA%\haven\config.toml` (Linux: `$XDG_CONFIG_HO
 commented default is written on first start. `--config-dir <dir>` or the `HAVEN_CONFIG`
 environment variable select another directory. The log is `state/haven.log` inside it.
 
+## Restart after a crash
+
+When haven starts it also starts a tiny helper process (`haven --guard <pid>`, about 1 MB of
+memory) that watches it. If haven crashes, or its main thread stops answering for about ten
+seconds, the helper ends it if needed and starts it again with the same options, after a short
+pause (none, 1 s, 3 s, then 10 s). After 5 restarts within a minute it gives up and shows a
+message. Quitting from the tray menu or with `haven quit` is not a crash and is never restarted;
+ending haven in Task Manager is, so use Quit. Every restart and its cause are written to the log.
+
 ## Plugins
 
 Features beyond the basic actions come from plugins: a folder with a `plugin.toml`, either

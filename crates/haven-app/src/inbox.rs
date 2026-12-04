@@ -31,6 +31,8 @@ pub enum AppTimer {
     /// While the cursor is hidden: tell the cursor thread the app is alive (the number of the
     /// hide it belongs to).
     CursorRefresh(u64),
+    /// Tell the guard process the owner thread is alive.
+    Heartbeat,
 }
 
 /// Everything the owner thread reacts to.
@@ -49,6 +51,8 @@ pub enum Inbound {
     App(AppTimer, Stamp),
     /// The render thread handed the first frame of a freshly opened wheel to the OS.
     FirstFrame,
+    /// Make the owner fail on purpose (tests of the guard).
+    Fault(crate::app::Fault),
     /// Ends the loop (quit from the tray, the pipe or a test).
     Stop,
 }

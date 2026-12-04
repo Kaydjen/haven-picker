@@ -1,9 +1,11 @@
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use haven_api::Os;
-use haven_app::app::{RunOptions, RunOutcome, run, run_with};
+use haven_app::app::{Fault, RunOptions, RunOutcome, run, run_with};
 use haven_app::backend::Backend;
 use haven_app::instance::InstanceId;
 use haven_app::ipc::{Request, send};
@@ -25,6 +27,18 @@ struct Cli {
     /// Run without windows, hotkeys or input (tests)
     #[arg(long, hide = true)]
     headless: bool,
+    /// Run under a guard process even without a desktop (tests)
+    #[arg(long, hide = true)]
+    supervised: bool,
+    /// Be the guard of this haven process (started by haven itself)
+    #[arg(long, hide = true, value_name = "PID")]
+    guard: Option<u32>,
+    /// How often the guard looks at the heartbeat, in milliseconds (tests)
+    #[arg(long, hide = true, value_name = "MS")]
+    guard_poll_ms: Option<u64>,
+    /// Fail on purpose, `crash:MS` or `hang:MS` (tests)
+    #[arg(long, hide = true, value_name = "KIND:MS")]
+    fault: Option<String>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -46,6 +60,9 @@ enum Command {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let id = InstanceId::new(cli.instance.as_deref());
+    if let Some(pid) = cli.guard {
+        return guard(&cli, id, pid);
+    }
     match cli.command {
         None => start(&cli, id),
         Some(Command::Open { menu }) => command(&id, &Request::Open { menu }),
@@ -76,6 +93,13 @@ fn start(cli: &Cli, id: InstanceId) -> ExitCode {
     }
     let mut options = RunOptions::new(config_dir, id);
     options.trace_latency = cli.trace_latency;
+    options.fault = cli.fault.as_deref().and_then(parse_fault);
+    #[cfg(windows)]
+    if !cli.headless || cli.supervised {
+        options.supervision = Some(std::sync::Arc::new(
+            haven_app::guard_win::WinSupervision::new(restart_args(cli)),
+        ));
+    }
     let result = if cli.headless {
         run_with(&options, Backend::headless())
     } else {
@@ -118,4 +142,71 @@ fn command(id: &InstanceId, request: &Request) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn parse_fault(text: &str) -> Option<(Fault, Duration)> {
+    let (kind, ms) = text.split_once(':')?;
+    let fault = match kind {
+        "crash" => Fault::Crash,
+        "hang" => Fault::Hang,
+        _ => return None,
+    };
+    Some((fault, Duration::from_millis(ms.parse().ok()?)))
+}
+
+/// The arguments a restarted haven gets: as this one was started, without test faults.
+fn restart_args(cli: &Cli) -> Vec<OsString> {
+    let mut args = Vec::new();
+    if let Some(dir) = &cli.config_dir {
+        args.extend([OsString::from("--config-dir"), dir.clone().into_os_string()]);
+    }
+    if let Some(name) = &cli.instance {
+        args.extend([OsString::from("--instance"), OsString::from(name)]);
+    }
+    if cli.trace_latency {
+        args.push("--trace-latency".into());
+    }
+    if cli.headless {
+        args.push("--headless".into());
+    }
+    if cli.supervised {
+        args.push("--supervised".into());
+    }
+    if let Some(ms) = cli.guard_poll_ms {
+        args.extend([OsString::from("--guard-poll-ms"), OsString::from(ms.to_string())]);
+    }
+    args
+}
+
+/// `haven --guard <pid>`: restarts haven after a crash or a hang. Nothing else is started here.
+#[cfg(windows)]
+fn guard(cli: &Cli, id: InstanceId, pid: u32) -> ExitCode {
+    use haven_app::guard::Timings;
+    use haven_app::guard_win::{Launch, run};
+
+    let Ok(config_dir) = resolve_config_dir(
+        cli.config_dir.as_deref(),
+        &Env::from_process(),
+        Os::current(),
+    ) else {
+        return ExitCode::FAILURE;
+    };
+    let mut timings = Timings::default();
+    if let Some(ms) = cli.guard_poll_ms {
+        timings.poll = Duration::from_millis(ms);
+        timings.kill_wait = Duration::from_millis(ms.max(1000));
+    }
+    let launch = Launch {
+        args: restart_args(cli),
+        log_file: ConfigDirs::new(&config_dir).log_file(),
+        instance: id,
+        timings,
+    };
+    run(pid, &launch);
+    ExitCode::SUCCESS
+}
+
+#[cfg(not(windows))]
+fn guard(_cli: &Cli, _id: InstanceId, _pid: u32) -> ExitCode {
+    ExitCode::SUCCESS
 }

@@ -4,6 +4,9 @@
 pub mod app;
 pub mod backend;
 pub mod error;
+pub mod guard;
+#[cfg(windows)]
+pub mod guard_win;
 pub mod inbox;
 pub mod instance;
 pub mod ipc;

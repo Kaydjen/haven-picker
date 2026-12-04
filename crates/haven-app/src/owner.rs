@@ -25,6 +25,7 @@ use haven_protocol::rpc::{Id, RpcError};
 use haven_protocol::PluginId as HostId;
 use serde_json::{Value, json};
 
+use crate::app::{Fault, Supervision};
 use crate::backend::{Backend, SharedBackend};
 use crate::inbox::{AppSink, AppTimer, ContextSource, Inbound, Inbox, Trace};
 use crate::ipc::{Request, Response};
@@ -35,6 +36,8 @@ use crate::state::{Snapshot, to_json};
 use crate::workers::{Job, Reply, Workers};
 
 /// How long a card nobody answers stays.
+/// How often the owner tells the guard process it is alive.
+const HEARTBEAT: Duration = Duration::from_secs(1);
 const CARD_MS: u64 = 30_000;
 /// How long a plugin's toast stays over an open menu.
 const TOAST_MS: u64 = 1400;
@@ -57,6 +60,7 @@ pub struct OwnerInit {
     pub prestart_delay: Duration,
     pub note_time: Duration,
     pub cursor_refresh: Duration,
+    pub supervision: Option<Arc<dyn Supervision>>,
 }
 
 /// A message about a failed action, drawn alone where the wheel was.
@@ -129,6 +133,7 @@ pub struct Owner {
     prestart_delay: Duration,
     note_time: Duration,
     cursor_refresh: Duration,
+    supervision: Option<Arc<dyn Supervision>>,
     /// Number of the last hide; a refresh timer of an older one is ignored.
     cursor_gen: u64,
     stopping: bool,
@@ -157,6 +162,7 @@ impl Owner {
             prestart_delay,
             note_time,
             cursor_refresh,
+            supervision,
         } = init;
         let clock = backend.info.clock();
         let caps = backend.info.capabilities();
@@ -220,6 +226,7 @@ impl Owner {
             prestart_delay,
             note_time,
             cursor_refresh,
+            supervision,
             cursor_gen: 0,
             stopping: false,
             last_tray: None,
@@ -244,6 +251,10 @@ impl Owner {
         b.attach_all(&self.sink);
         // whatever a run that died left behind
         b.cursor.show();
+        if let Some(s) = &self.supervision {
+            s.beat();
+            self.scheduler.after(AppTimer::Heartbeat, HEARTBEAT);
+        }
         if let Err(e) = b.env.start() {
             tracing::warn!(target: "effect", "environment watch not started: {e}");
         }
@@ -341,6 +352,7 @@ impl Owner {
             Inbound::App(t, at) => self.app_timer(t, at),
             Inbound::FirstFrame => self.first_frame(),
             Inbound::Stop => self.stopping = true,
+            Inbound::Fault(f) => fail_on_purpose(f),
         }
         self.drain();
     }
@@ -982,6 +994,12 @@ impl Owner {
                     self.resolve_card(None);
                 }
             }
+            AppTimer::Heartbeat => {
+                if let Some(s) = &self.supervision {
+                    s.beat();
+                    self.scheduler.after(AppTimer::Heartbeat, HEARTBEAT);
+                }
+            }
             AppTimer::CursorRefresh(generation) => {
                 if self.cursor_hidden && generation == self.cursor_gen {
                     self.backend.get().cursor.refresh();
@@ -1453,4 +1471,15 @@ impl Owner {
 /// Where the log of a plugin's stderr is (for the tray and the docs).
 pub fn plugin_log(dirs: &ConfigDirs, id: &str) -> PathBuf {
     dirs.state_dir().join("plugins").join(format!("{id}.log"))
+}
+
+/// Test faults of the guard: end abnormally, or stop this thread for good.
+fn fail_on_purpose(fault: Fault) {
+    tracing::warn!("failing on purpose: {fault:?}");
+    match fault {
+        Fault::Crash => std::process::abort(),
+        Fault::Hang => loop {
+            std::thread::park();
+        },
+    }
 }

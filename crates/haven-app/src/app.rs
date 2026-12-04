@@ -32,6 +32,27 @@ pub struct RunOptions {
     /// How often a hidden cursor is vouched for (the cursor comes back by itself after a few
     /// missed refreshes).
     pub cursor_refresh: Duration,
+    /// The guard process, when haven runs under one.
+    pub supervision: Option<Arc<dyn Supervision>>,
+    /// Makes this run fail on purpose after a delay (tests of the guard).
+    pub fault: Option<(Fault, Duration)>,
+}
+
+/// What haven tells the guard process that watches it.
+pub trait Supervision: Send + Sync + std::fmt::Debug {
+    /// The instance lock is held and the pipe listens: start watching.
+    fn started(&self);
+    /// "Still alive", once a second from the owner thread.
+    fn beat(&self);
+}
+
+/// A failure made on purpose, to test what happens after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fault {
+    /// The process ends abnormally.
+    Crash,
+    /// The owner thread stops for good; the process stays alive.
+    Hang,
 }
 
 impl RunOptions {
@@ -45,6 +66,8 @@ impl RunOptions {
             prestart_delay: Duration::from_secs(10),
             note_time: Duration::from_secs(5),
             cursor_refresh: Duration::from_secs(1),
+            supervision: None,
+            fault: None,
         }
     }
 }
@@ -109,10 +132,23 @@ fn serve(options: &RunOptions, backend: Backend) -> Result<RunOutcome, AppError>
         prestart_delay: options.prestart_delay,
         note_time: options.note_time,
         cursor_refresh: options.cursor_refresh,
+        supervision: options.supervision.clone(),
     })
     .map_err(AppError::Start)?;
     let server = IpcServer::start(&options.instance, inbox.clone())?;
+    if let Some(s) = &options.supervision {
+        s.started();
+    }
     owner.boot(loaded);
+    if let Some((fault, after)) = options.fault {
+        let tx = inbox.clone();
+        let _ = thread::Builder::new()
+            .name("haven-fault".into())
+            .spawn(move || {
+                thread::sleep(after);
+                tx.post(Inbound::Fault(fault));
+            });
+    }
 
     // Keep the watcher alive for the whole run. It reads and parses on its own thread; the owner
     // only applies the result.
