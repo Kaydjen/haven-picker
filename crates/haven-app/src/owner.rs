@@ -126,8 +126,6 @@ pub struct Owner {
     place: Option<(Option<haven_api::MonitorInfo>, haven_api::Point)>,
     /// The mouse cursor is hidden by us right now.
     cursor_hidden: bool,
-    /// The menu that is open reads the pointer from Raw Input only (a game owns the cursor).
-    raw_pointer: bool,
     next_id: u64,
     was_open: bool,
     prestart_delay: Duration,
@@ -220,7 +218,6 @@ impl Owner {
             pending_note: None,
             place: None,
             cursor_hidden: false,
-            raw_pointer: false,
             next_id: OWN_IDS,
             was_open: false,
             prestart_delay,
@@ -460,7 +457,6 @@ impl Owner {
             }
             Effect::Pointer(cmd) => match cmd {
                 haven_api::PointerCmd::Start(mode) => {
-                    self.raw_pointer = mode == haven_api::PointerMode::Raw;
                     if let Err(err) = b.pointer.start(mode) {
                         self.effect_failed(Component::Pointer, "pointer", err);
                     }
@@ -583,11 +579,11 @@ impl Owner {
 
     // ---- cursor ----
 
-    /// The wheel is on screen: hide the cursor (the hub dot shows the direction). Not when the
-    /// pointer comes from Raw Input only: a game that does that hides its own cursor.
+    /// The wheel is on screen: hide the cursor (the hub dot shows the direction). Also when the
+    /// pointer comes from Raw Input: a fullscreen app like a code editor keeps its cursor
+    /// visible, and in a game that hides its own cursor the hide changes nothing.
     fn first_frame(&mut self) {
         if self.cursor_hidden
-            || self.raw_pointer
             || !self.state.config().tuning.hide_cursor
             || !matches!(
                 self.state.mode(),

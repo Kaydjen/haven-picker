@@ -135,8 +135,8 @@
 
 # hide_cursor = true
 #   true = the mouse pointer is hidden while a menu is open. A small dot in the middle
-#   of the wheel shows the direction instead. (Not done in front of games that hide the
-#   mouse on their own.) false = the normal mouse pointer stays visible.
+#   of the wheel shows the direction instead. false = the normal mouse pointer stays
+#   visible.
 
 # --------------------------------------------------------------------------------------
 #  [theme]  How the menus look

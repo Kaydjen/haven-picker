@@ -381,9 +381,13 @@ fn the_cursor_returns_when_the_menu_is_cancelled_or_the_app_quits() {
 }
 
 #[test]
-fn the_cursor_stays_when_the_option_is_off_or_the_pointer_is_raw() {
-    for tuning in ["hide_cursor = false", "pointer_source = \"raw\""] {
-        let cfg = format!("[tuning]\nflash_ms = 0\n{tuning}\n{}", menu_toml(
+fn the_cursor_stays_only_when_the_option_is_off() {
+    // (setting, cursor hidden): a raw pointer (a fullscreen app) still hides it.
+    for (tuning, hidden) in [("hide_cursor = false", false), ("pointer_source = \"raw\"", true)] {
+        let cfg = format!("[tuning]
+flash_ms = 0
+{tuning}
+{}", menu_toml(
             "main",
             "Ctrl+Alt+Space",
             &[&run_slot("up.exe"), &run_slot("right.exe"), &run_slot("down.exe"), &run_slot("left.exe")],
@@ -397,7 +401,7 @@ fn the_cursor_stays_when_the_option_is_off_or_the_pointer_is_raw() {
         thread::sleep(Duration::from_millis(200));
         assert_eq!(
             h.fake.count(|c| matches!(c, Call::CursorHide)),
-            0,
+            usize::from(hidden),
             "{tuning}: {:?}",
             h.fake.calls()
         );
