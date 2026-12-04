@@ -1,0 +1,1240 @@
+//! The wheel: geometry, cached layers and the per-frame compositor.
+//!
+//! Angles follow the core (`haven_api::Vector::angle_deg`): 0 = up, clockwise. Layers are built
+//! once per `(menu, dpi, theme_rev, slot_rev)` with tiny-skia (sector fill and border, label by
+//! fontdue, icon by resvg or the png decoder); a frame is only a blit of those layers into the
+//! platform's premultiplied BGRA buffer, limited to the rectangle that changed.
+
+use std::sync::{Arc, OnceLock};
+
+use haven_api::{DimKind, DynView, MenuView, PixelBuffer, Point, Rect, SlotView, View, ViewMode};
+use tiny_skia::{
+    FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Stroke, StrokeDash,
+    Transform,
+};
+
+use crate::anim::{AnimFrame, Animator, HOT_POP_PX, OPEN_OFFSET_PX, SlotAnim};
+use crate::cache::{
+    CacheKey, CacheStats, DEFAULT_CAP_BYTES, IRect, Layer, LayerCache, SlotLayers, WheelLayers,
+};
+use crate::fonts::Fonts;
+use crate::icons::{self, IconSource};
+use crate::theme::{IconStyle, LabelMode, Rgba, Theme};
+
+// ---------------------------------------------------------------- geometry
+
+/// One slot in logical pixels and degrees.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SlotGeom {
+    pub a0: f32,
+    pub a1: f32,
+    pub r_in: f32,
+    /// Outer radius of the normal look (inner + depth x height).
+    pub r_out: f32,
+}
+
+impl SlotGeom {
+    pub fn mid(&self) -> f32 {
+        f32::midpoint(self.a0, self.a1)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Geom {
+    pub inner: f32,
+    pub outer: f32,
+    pub slots: Vec<SlotGeom>,
+}
+
+/// Clamp of the visual radial depth factor.
+pub const HEIGHT_MIN: f32 = 0.5;
+pub const HEIGHT_MAX: f32 = 1.2;
+
+pub fn geometry(menu: &MenuView, theme: &Theme) -> Geom {
+    let (inner, outer) = theme.ring_radii(menu.inner, menu.outer);
+    let depth = outer - inner;
+    let slots = menu
+        .slots
+        .iter()
+        .map(|s| SlotGeom {
+            a0: s.span.start,
+            a1: s.span.end.max(s.span.start + 0.01),
+            r_in: inner,
+            r_out: inner + depth * s.height.clamp(HEIGHT_MIN, HEIGHT_MAX),
+        })
+        .collect();
+    Geom {
+        inner,
+        outer,
+        slots,
+    }
+}
+
+/// Which slot covers `angle_deg` (0 = up, clockwise; any real number), by angular span only.
+/// Spans may start below 0 or end above 360. The first slot that covers the angle wins.
+pub fn slot_at_angle(slots: &[SlotView], angle_deg: f32) -> Option<usize> {
+    let a = angle_deg.rem_euclid(360.0);
+    slots.iter().position(|s| {
+        let len = s.span.end - s.span.start;
+        if len >= 360.0 {
+            return true;
+        }
+        let rel = (a - s.span.start).rem_euclid(360.0);
+        rel < len
+    })
+}
+
+/// Slot under `p` for a wheel centred at `centre`: angle through [`slot_at_angle`], radius
+/// between half the inner radius and the slot's own outer radius.
+pub fn slot_at_point(menu: &MenuView, theme: &Theme, centre: Point, p: Point) -> Option<usize> {
+    let v = p - centre;
+    let i = slot_at_angle(&menu.slots, v.angle_deg())?;
+    let g = geometry(menu, theme);
+    let r = v.len();
+    (r >= g.inner * 0.5 && r <= g.slots[i].r_out).then_some(i)
+}
+
+/// Half-size of the square window that holds the wheel, physical pixels.
+pub fn extent_px(menu: &MenuView, theme: &Theme, scale: f32) -> i32 {
+    let g = geometry(menu, theme);
+    ((ring_radius(&g) + theme.shadow_radius * 2.0 + 12.0) * scale).ceil() as i32
+}
+
+fn ring_radius(g: &Geom) -> f32 {
+    g.slots.iter().map(|s| s.r_out).fold(g.outer, f32::max) + HOT_POP_PX + 7.0
+}
+
+// ---------------------------------------------------------------- paths
+
+fn pt(r: f32, deg: f32) -> (f32, f32) {
+    let a = deg.to_radians();
+    (r * a.sin(), -r * a.cos())
+}
+
+/// Appends a circular arc from `from` to `to` degrees (current point must be at `from`).
+fn arc_to(pb: &mut PathBuilder, r: f32, from: f32, to: f32) {
+    let n = (((to - from).abs() / 60.0).ceil() as usize).max(1);
+    let d = (to - from) / n as f32;
+    for i in 0..n {
+        let a0 = from + d * i as f32;
+        let a1 = a0 + d;
+        let k = 4.0 / 3.0 * (d.to_radians() / 4.0).tan();
+        let (p0, p3) = (pt(r, a0), pt(r, a1));
+        let (r0, r1) = (a0.to_radians(), a1.to_radians());
+        // Tangent of P(a) = (r sin a, -r cos a) is (r cos a, r sin a).
+        pb.cubic_to(
+            p0.0 + k * r * r0.cos(),
+            p0.1 + k * r * r0.sin(),
+            p3.0 - k * r * r1.cos(),
+            p3.1 - k * r * r1.sin(),
+            p3.0,
+            p3.1,
+        );
+    }
+}
+
+/// Sector outline with parallel edges `gap` apart (physical px). Returns the path and its fill
+/// rule (a full ring is an annulus).
+fn sector_path(a0: f32, a1: f32, r_in: f32, r_out: f32, gap: f32) -> Option<(Path, FillRule)> {
+    let mut pb = PathBuilder::new();
+    if a1 - a0 >= 359.5 {
+        pb.push_circle(0.0, 0.0, r_out);
+        pb.push_circle(0.0, 0.0, r_in);
+        return pb.finish().map(|p| (p, FillRule::EvenOdd));
+    }
+    let h = gap / 2.0;
+    let d_out = (h / r_out).clamp(0.0, 1.0).asin().to_degrees();
+    let d_in = (h / r_in).clamp(0.0, 1.0).asin().to_degrees();
+    let (mut o0, mut o1) = (a0 + d_out, a1 - d_out);
+    let (mut i0, mut i1) = (a0 + d_in, a1 - d_in);
+    if o1 <= o0 {
+        let m = f32::midpoint(a0, a1);
+        (o0, o1) = (m - 0.05, m + 0.05);
+    }
+    if i1 <= i0 {
+        let m = f32::midpoint(a0, a1);
+        (i0, i1) = (m - 0.05, m + 0.05);
+    }
+    let s = pt(r_out, o0);
+    pb.move_to(s.0, s.1);
+    arc_to(&mut pb, r_out, o0, o1);
+    let l = pt(r_in, i1);
+    pb.line_to(l.0, l.1);
+    arc_to(&mut pb, r_in, i1, i0);
+    pb.close();
+    pb.finish().map(|p| (p, FillRule::Winding))
+}
+
+fn paint(c: Rgba) -> Paint<'static> {
+    let mut p = Paint::default();
+    p.set_color_rgba8(c.r, c.g, c.b, c.a);
+    p.anti_alias = true;
+    p
+}
+
+fn disc(r: f32) -> Option<Path> {
+    PathBuilder::from_circle(0.0, 0.0, r)
+}
+
+// ---------------------------------------------------------------- build
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Look {
+    Normal,
+    Hot,
+}
+
+fn dim_factor(k: DimKind) -> f32 {
+    match k {
+        DimKind::Disabled | DimKind::Failed => 0.55,
+        DimKind::Pending => 0.62,
+    }
+}
+
+struct Ctx<'a> {
+    theme: &'a Theme,
+    s: f32,
+    fonts: &'a Fonts,
+}
+
+struct SlotContent {
+    icon: Option<Pixmap>,
+    label: Option<String>,
+    quick: Option<String>,
+    colour: Option<Rgba>,
+}
+
+struct LayerBox {
+    origin: (i32, i32),
+    size: (u32, u32),
+}
+
+fn draw_slot(
+    ctx: &Ctx<'_>,
+    g: &SlotGeom,
+    slot: &SlotView,
+    content: &SlotContent,
+    dim: Option<DimKind>,
+    look: Look,
+    lb: &LayerBox,
+) -> Pixmap {
+    let Ctx { theme: t, s, fonts } = ctx;
+    let s = *s;
+    let (origin, size) = (lb.origin, lb.size);
+    let mut pm = Pixmap::new(size.0, size.1).expect("layer size is non-zero");
+    let ts = Transform::from_translate(-(origin.0 as f32), -(origin.1 as f32));
+    let hot = look == Look::Hot;
+    let r_out = g.r_out * s + if hot { HOT_POP_PX * s } else { 0.0 };
+    let r_in = g.r_in * s;
+    let gap = t.gap * s;
+    let Some((path, rule)) = sector_path(g.a0, g.a1, r_in, r_out, gap) else {
+        return pm;
+    };
+
+    // Lift of the hot sector: a short soft shadow under it. The resting wheel has one shadow
+    // for the whole ring (in the ring layer), not one per sector.
+    if hot && dim.is_none() {
+        let shift = Transform::from_translate(-(origin.0 as f32), -(origin.1 as f32) + 3.0 * s);
+        for k in 1..=2 {
+            let w = 2.0 * 2.0 * s * k as f32;
+            pm.stroke_path(
+                &path,
+                &paint(t.shadow.with_alpha_f(t.shadow_alpha * 0.28)),
+                &Stroke {
+                    width: w,
+                    line_join: LineJoin::Round,
+                    ..Stroke::default()
+                },
+                shift,
+                None,
+            );
+        }
+    }
+
+    // Flat fills only, no gradients.
+    let fill = if hot {
+        t.bg_active
+    } else if dim == Some(DimKind::Failed) {
+        t.dead
+    } else {
+        t.bg.with_alpha_f(t.fill_alpha)
+    };
+    pm.fill_path(&path, &paint(fill), rule, ts, None);
+    if t.border_width > 0.0 {
+        // A faint line on the outer edge only.
+        let (a0, a1) = (g.a0 + 0.6, g.a1 - 0.6);
+        let mut pb = PathBuilder::new();
+        let st = pt(r_out, a0);
+        pb.move_to(st.0, st.1);
+        arc_to(&mut pb, r_out, a0, a1.max(a0 + 0.1));
+        if let Some(p) = pb.finish() {
+            pm.stroke_path(
+                &p,
+                &paint(Rgba::new(255, 255, 255, 33)),
+                &Stroke {
+                    width: t.border_width * s,
+                    ..Stroke::default()
+                },
+                ts,
+                None,
+            );
+        }
+    }
+
+    // Content: icon and/or label at the middle of the sector.
+    let mid = g.mid();
+    let r_n = g.r_out * s;
+    let r_c = f32::midpoint(r_in, r_n);
+    let (cx, cy) = pt(r_c, mid);
+    let dimf = dim.map_or(1.0, dim_factor);
+    let base_col = content.colour.unwrap_or(t.fg);
+    let col = if hot {
+        base_col
+    } else {
+        base_col.with_alpha_f(0.8)
+    }
+    .with_alpha_f(dimf);
+    let px = t.label_font_size * s;
+    let span = (g.a1 - g.a0).min(180.0);
+    let chord = 2.0 * r_c * (span.to_radians() / 2.0).sin() - gap - 8.0 * s;
+    let max_w = chord.clamp(24.0 * s, 130.0 * s);
+    let avail = (r_n - r_in) - 10.0 * s;
+    let line_h = px * 1.15;
+    let label = (t.label_mode == LabelMode::Always)
+        .then_some(content.label.as_deref())
+        .flatten()
+        .filter(|l| !l.is_empty());
+    let icon_h = content.icon.as_ref().map_or(0.0, |i| i.height() as f32);
+    let (show_icon, show_label) = match (content.icon.is_some(), label.is_some()) {
+        (true, true) if icon_h + 3.0 * s + line_h > avail => (true, false),
+        (i, l) => (i, l),
+    };
+    let total = match (show_icon, show_label) {
+        (true, true) => icon_h + 3.0 * s + line_h,
+        (true, false) => icon_h,
+        (false, true) => line_h,
+        _ => 0.0,
+    };
+    let mut y = cy - total / 2.0;
+    let (ox, oy) = (origin.0 as f32, origin.1 as f32);
+    if show_icon && let Some(ic) = &content.icon {
+        let mut ic = ic.clone();
+        if t.icon_style == IconStyle::Mono {
+            icons::tint(&mut ic, col);
+        } else if dimf < 1.0 {
+            icons::fade(&mut ic, dimf);
+        }
+        let x = (cx - ic.width() as f32 / 2.0 - ox).round() as i32;
+        let yy = (y - oy).round() as i32;
+        pm.draw_pixmap(
+            x,
+            yy,
+            ic.as_ref(),
+            &PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
+        y += icon_h + 3.0 * s;
+    }
+    if show_label && let Some(l) = label {
+        let text = fonts.ellipsize(l, px, hot, max_w);
+        fonts.draw_centred(&mut pm, &text, cx - ox, y + line_h / 2.0 - oy, px, hot, col);
+    }
+    if let Some(q) = &content.quick {
+        let (qx, qy) = pt(r_in + 12.0 * s, mid);
+        fonts.draw_centred(
+            &mut pm,
+            q,
+            qx - ox,
+            qy - oy,
+            px * 0.78,
+            false,
+            t.fg_dim.with_alpha_f(dimf),
+        );
+    }
+
+    // Markers on the outer rim.
+    let rim = if hot { r_out } else { r_n };
+    let a = mid.to_radians();
+    let tang = (a.cos(), a.sin());
+    if hot && dim.is_none() {
+        // The accent: a thin red arc on the outer edge of the hot sector.
+        let inset = (gap / rim.max(1.0)).to_degrees() + 1.5;
+        let (e0, e1) = (g.a0 + inset, g.a1 - inset);
+        if e1 > e0 {
+            let r = rim - 1.5 * s;
+            let mut pb = PathBuilder::new();
+            let st = pt(r, e0);
+            pb.move_to(st.0, st.1);
+            arc_to(&mut pb, r, e0, e1);
+            if let Some(p) = pb.finish() {
+                pm.stroke_path(
+                    &p,
+                    &paint(t.accent),
+                    &Stroke {
+                        width: 2.5 * s,
+                        line_cap: LineCap::Round,
+                        ..Stroke::default()
+                    },
+                    ts,
+                    None,
+                );
+            }
+        }
+    } else if slot.has_children && dim.is_none() {
+        let (tip, base) = (pt(rim - 7.0 * s, mid), pt(rim - 11.5 * s, mid));
+        let half = 3.8 * s;
+        let mut pb = PathBuilder::new();
+        pb.move_to(base.0 + tang.0 * half, base.1 + tang.1 * half);
+        pb.line_to(tip.0, tip.1);
+        pb.line_to(base.0 - tang.0 * half, base.1 - tang.1 * half);
+        if let Some(p) = pb.finish() {
+            pm.stroke_path(
+                &p,
+                &paint(t.fg_dim),
+                &Stroke {
+                    width: 1.5 * s,
+                    line_cap: LineCap::Round,
+                    line_join: LineJoin::Round,
+                    ..Stroke::default()
+                },
+                ts,
+                None,
+            );
+        }
+    }
+    match dim {
+        Some(DimKind::Pending) => {
+            let half = ((g.a1 - g.a0) * 0.3).min(40.0);
+            let mut pb = PathBuilder::new();
+            let st = pt(rim - 5.0 * s, mid - half);
+            pb.move_to(st.0, st.1);
+            arc_to(&mut pb, rim - 5.0 * s, mid - half, mid + half);
+            if let Some(p) = pb.finish() {
+                pm.stroke_path(
+                    &p,
+                    &paint(t.fg_dim.with_alpha_f(0.8)),
+                    &Stroke {
+                        width: 1.6 * s,
+                        dash: StrokeDash::new(vec![4.0 * s, 4.0 * s], 0.0),
+                        ..Stroke::default()
+                    },
+                    ts,
+                    None,
+                );
+            }
+        }
+        Some(DimKind::Failed) => {
+            let (x, y) = pt(rim - 7.0 * s, mid);
+            if let Some(p) = PathBuilder::from_circle(x, y, 2.6 * s) {
+                pm.fill_path(&p, &paint(t.danger), FillRule::Winding, ts, None);
+            }
+        }
+        _ => {}
+    }
+    pm
+}
+
+fn bounds_of(path: &Path, pad: f32) -> IRect {
+    let b = path.bounds();
+    IRect::new(
+        (b.left() - pad).floor() as i32,
+        (b.top() - pad).floor() as i32,
+        (b.right() + pad).ceil() as i32,
+        (b.bottom() + pad).ceil() as i32,
+    )
+}
+
+fn centred_pixmap(side: i32) -> Pixmap {
+    Pixmap::new(side as u32 * 2, side as u32 * 2).expect("layer size is non-zero")
+}
+
+/// Builds every layer of a menu at `scale`.
+pub fn build_layers(
+    menu: &MenuView,
+    scale: f32,
+    fonts: &Fonts,
+    icon_src: &dyn IconSource,
+) -> WheelLayers {
+    let theme = Theme::resolve(&menu.theme);
+    let geom = geometry(menu, &theme);
+    let s = scale;
+    let ctx = Ctx {
+        theme: &theme,
+        s,
+        fonts,
+    };
+    let icon_px = (theme.icon_size * s).round().max(1.0) as u32;
+    let pad = (theme.shadow_radius + theme.border_width + 3.0) * s + 3.0;
+    let mut slots = Vec::with_capacity(menu.slots.len());
+    let mut bytes = 0;
+    let mut extent = 0;
+    for (sv, g) in menu.slots.iter().zip(&geom.slots) {
+        let content = SlotContent {
+            icon: sv
+                .icon
+                .as_deref()
+                .and_then(|k| icon_src.load(k))
+                .and_then(|b| icons::rasterize(&b, icon_px)),
+            label: Some(sv.label.clone()),
+            quick: sv.quick_key.clone(),
+            colour: sv.color.as_deref().and_then(Rgba::parse),
+        };
+        let dim = sv.dim.as_ref().or(menu.dim.as_ref()).map(|d| d.kind);
+        let hot_path = sector_path(
+            g.a0,
+            g.a1,
+            g.r_in * s,
+            g.r_out * s + HOT_POP_PX * s,
+            theme.gap * s,
+        )
+        .map(|p| p.0);
+        let b = hot_path
+            .as_ref()
+            .map_or(IRect::new(0, 0, 1, 1), |p| bounds_of(p, pad));
+        let lb = LayerBox {
+            origin: (b.x0, b.y0),
+            size: ((b.x1 - b.x0) as u32, (b.y1 - b.y0) as u32),
+        };
+        let normal = draw_slot(&ctx, g, sv, &content, dim, Look::Normal, &lb);
+        let hot = draw_slot(&ctx, g, sv, &content, dim, Look::Hot, &lb);
+        let (normal, hot) = (
+            Layer::from_pixmap(&normal, b.x0, b.y0),
+            Layer::from_pixmap(&hot, b.x0, b.y0),
+        );
+        bytes += normal.bytes() + hot.bytes();
+        extent = extent.max(b.x0.abs()).max(b.x1).max(b.y0.abs()).max(b.y1);
+        let m = g.mid().to_radians();
+        slots.push(SlotLayers {
+            normal,
+            hot,
+            flash: OnceLock::new(),
+            bounds: b,
+            dir: (m.sin(), -m.cos()),
+        });
+    }
+
+    // One soft drop shadow under the whole wheel (annulus, no gradients: stacked wide strokes).
+    let ring_r = ring_radius(&geom) * s;
+    let spread = theme.shadow_radius * 2.0 * s;
+    let down = 8.0 * s;
+    let rr = (ring_r + spread + down + 3.0 * s).ceil() as i32;
+    let mut pm = centred_pixmap(rr);
+    if theme.shadow_alpha > 0.0 {
+        let body_r = (ring_r - 7.0 * s - HOT_POP_PX * s).max(1.0);
+        if let Some(p) = disc(body_r) {
+            let tr = Transform::from_translate(rr as f32, rr as f32 + down);
+            for k in 1..=6 {
+                let w = spread * k as f32 / 3.0;
+                pm.stroke_path(
+                    &p,
+                    &paint(theme.shadow.with_alpha_f(theme.shadow_alpha / 7.0)),
+                    &Stroke {
+                        width: w,
+                        ..Stroke::default()
+                    },
+                    tr,
+                    None,
+                );
+            }
+            pm.fill_path(
+                &p,
+                &paint(theme.shadow.with_alpha_f(theme.shadow_alpha / 3.0)),
+                FillRule::Winding,
+                tr,
+                None,
+            );
+        }
+    }
+    let ring = Layer::from_pixmap(&pm, -rr, -rr);
+    bytes += ring.bytes();
+    extent = extent.max(rr);
+
+    let hr = (theme.centre_radius * s + 3.0 * s).ceil() as i32;
+    let mut pm = centred_pixmap(hr);
+    let tr = Transform::from_translate(hr as f32, hr as f32);
+    if let Some(p) = disc(theme.centre_radius * s) {
+        pm.fill_path(&p, &paint(theme.hub), FillRule::Winding, tr, None);
+    }
+    let hub = Layer::from_pixmap(&pm, -hr, -hr);
+    bytes += hub.bytes();
+
+    let dr = (6.5 * s).ceil() as i32 + 2;
+    let mut pm = centred_pixmap(dr);
+    let tr = Transform::from_translate(dr as f32, dr as f32);
+    if let Some(p) = disc(4.5 * s) {
+        pm.fill_path(
+            &p,
+            &paint(Rgba::new(0, 0, 0, 150)),
+            FillRule::Winding,
+            tr,
+            None,
+        );
+    }
+    if let Some(p) = disc(3.4 * s) {
+        pm.fill_path(&p, &paint(theme.fg), FillRule::Winding, tr, None);
+    }
+    let dot = Layer::from_pixmap(&pm, -dr, -dr);
+    bytes += dot.bytes();
+
+    WheelLayers {
+        theme,
+        geom,
+        scale,
+        ring,
+        slots,
+        hub,
+        dot,
+        extent,
+        bytes,
+    }
+}
+
+impl WheelLayers {
+    /// The accent shape of slot `i` at the hot size, built on first use.
+    pub fn flash_layer(&self, i: usize) -> &Layer {
+        let sl = &self.slots[i];
+        sl.flash.get_or_init(|| {
+            let g = &self.geom.slots[i];
+            let s = self.scale;
+            let b = sl.bounds;
+            let mut pm = Pixmap::new((b.x1 - b.x0) as u32, (b.y1 - b.y0) as u32).expect("size");
+            if let Some((p, rule)) = sector_path(
+                g.a0,
+                g.a1,
+                g.r_in * s,
+                g.r_out * s + HOT_POP_PX * s,
+                self.theme.gap * s,
+            ) {
+                pm.fill_path(
+                    &p,
+                    &paint(self.theme.accent),
+                    rule,
+                    Transform::from_translate(-(b.x0 as f32), -(b.y0 as f32)),
+                    None,
+                );
+            }
+            Layer::from_pixmap(&pm, b.x0, b.y0)
+        })
+    }
+}
+
+// ---------------------------------------------------------------- blit
+
+#[inline]
+fn mul_lanes(x: u32, a: u32) -> u32 {
+    let rb = (x & 0x00FF_00FF) * a + 0x0080_0080;
+    let rb = ((rb + ((rb >> 8) & 0x00FF_00FF)) >> 8) & 0x00FF_00FF;
+    let ag = ((x >> 8) & 0x00FF_00FF) * a + 0x0080_0080;
+    let ag = (ag + ((ag >> 8) & 0x00FF_00FF)) & 0xFF00_FF00;
+    rb | ag
+}
+
+#[inline]
+fn add_sat(a: u32, b: u32) -> u32 {
+    let rb = (a & 0x00FF_00FF) + (b & 0x00FF_00FF);
+    let ag = ((a >> 8) & 0x00FF_00FF) + ((b >> 8) & 0x00FF_00FF);
+    let rb = (rb | (((rb >> 8) & 0x0001_0001) * 0xFF)) & 0x00FF_00FF;
+    let ag = (ag | (((ag >> 8) & 0x0001_0001) * 0xFF)) & 0x00FF_00FF;
+    rb | (ag << 8)
+}
+
+/// Source-over of `layer` (opacity `op`) placed at `(ox, oy)` into the buffer, only inside `clip`.
+/// With `onto_clear` the destination is known to be zero there, so pixels are copied.
+fn blit_mode(
+    dst: &mut PixelBuffer<'_>,
+    layer: &Layer,
+    ox: i32,
+    oy: i32,
+    op: u8,
+    clip: IRect,
+    onto_clear: bool,
+) {
+    if op == 0 {
+        return;
+    }
+    let bufr = IRect::new(0, 0, dst.width as i32, dst.height as i32);
+    let r = layer
+        .rect()
+        .translate(ox, oy)
+        .intersect(clip)
+        .intersect(bufr);
+    if r.is_empty() {
+        return;
+    }
+    let (lx, ly) = (layer.x + ox, layer.y + oy);
+    let opq = u32::from(op);
+    for y in r.y0..r.y1 {
+        let row = (y - ly) as usize;
+        let (sa, sb) = layer.spans[row];
+        let x0 = r.x0.max(lx + sa as i32);
+        let x1 = r.x1.min(lx + sb as i32);
+        if x1 <= x0 {
+            continue;
+        }
+        let n = (x1 - x0) as usize;
+        let sx0 = (x0 - lx) as usize;
+        let src = &layer.px[row * layer.w as usize + sx0..][..n];
+        let drow = &mut dst.data[y as usize * dst.stride + x0 as usize * 4..][..n * 4];
+        if onto_clear && op == 255 {
+            for (d, &s) in drow.chunks_exact_mut(4).zip(src) {
+                d.copy_from_slice(&s.to_le_bytes());
+            }
+            continue;
+        }
+        for (d, &s) in drow.chunks_exact_mut(4).zip(src) {
+            if s == 0 {
+                continue;
+            }
+            let s = if op == 255 { s } else { mul_lanes(s, opq) };
+            let sa = s >> 24;
+            if sa == 255 {
+                d.copy_from_slice(&s.to_le_bytes());
+            } else if sa != 0 {
+                let dv = u32::from_le_bytes([d[0], d[1], d[2], d[3]]);
+                let out = add_sat(s, mul_lanes(dv, 255 - sa));
+                d.copy_from_slice(&out.to_le_bytes());
+            }
+        }
+    }
+}
+
+fn blit(dst: &mut PixelBuffer<'_>, layer: &Layer, ox: i32, oy: i32, op: u8, clip: IRect) {
+    blit_mode(dst, layer, ox, oy, op, clip, false);
+}
+
+fn clear(dst: &mut PixelBuffer<'_>, r: IRect) {
+    let r = r.intersect(IRect::new(0, 0, dst.width as i32, dst.height as i32));
+    if r.is_empty() {
+        return;
+    }
+    for y in r.y0..r.y1 {
+        dst.data[y as usize * dst.stride + r.x0 as usize * 4..][..(r.x1 - r.x0) as usize * 4]
+            .fill(0);
+    }
+}
+
+// ---------------------------------------------------------------- frame
+
+/// Quantised visual state of one slot; two equal values draw identical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlotVis {
+    pub alpha: u8,
+    pub dx: i32,
+    pub dy: i32,
+    pub hot: u8,
+    pub flash: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Vis {
+    pub slots: Vec<SlotVis>,
+    pub hub: u8,
+    /// Dot offset from the wheel centre and its alpha; `None` = hidden.
+    pub dot: Option<(i32, i32, u8)>,
+}
+
+fn q8(v: f32) -> u8 {
+    (v.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+/// Turns animation values into quantised pixel-level state.
+pub fn visual(layers: &WheelLayers, anim: &AnimFrame, dot: Option<(f32, f32)>) -> Vis {
+    let s = layers.scale;
+    let slots = layers
+        .slots
+        .iter()
+        .zip(&anim.slots)
+        .map(|(l, a): (&SlotLayers, &SlotAnim)| {
+            let off = OPEN_OFFSET_PX * s * a.inward;
+            SlotVis {
+                alpha: q8(a.alpha),
+                dx: (-l.dir.0 * off).round() as i32,
+                dy: (-l.dir.1 * off).round() as i32,
+                hot: q8(a.hot),
+                flash: q8(a.flash),
+            }
+        })
+        .collect();
+    let hub = q8(anim.hub_alpha);
+    Vis {
+        slots,
+        hub,
+        dot: dot.map(|(x, y)| (x.round() as i32, y.round() as i32, hub)),
+    }
+}
+
+fn slot_rect(l: &SlotLayers, v: &SlotVis) -> IRect {
+    if v.alpha == 0 {
+        IRect::default()
+    } else {
+        l.bounds.translate(v.dx, v.dy)
+    }
+}
+
+fn dot_rect(layers: &WheelLayers, d: (i32, i32, u8)) -> IRect {
+    if d.2 == 0 {
+        IRect::default()
+    } else {
+        layers.dot.rect().translate(d.0, d.1)
+    }
+}
+
+fn hub_rect(layers: &WheelLayers, a: u8) -> IRect {
+    if a == 0 {
+        IRect::default()
+    } else {
+        layers.hub.rect()
+    }
+}
+
+/// What changed between two visual states, relative to the wheel centre.
+pub fn diff_rect(layers: &WheelLayers, old: &Vis, new: &Vis) -> IRect {
+    let mut r = IRect::default();
+    for ((l, a), b) in layers.slots.iter().zip(&old.slots).zip(&new.slots) {
+        if a != b {
+            r = r.union(slot_rect(l, a)).union(slot_rect(l, b));
+        }
+    }
+    if old.hub != new.hub {
+        r = r
+            .union(hub_rect(layers, old.hub))
+            .union(hub_rect(layers, new.hub));
+    }
+    if old.dot != new.dot {
+        for d in [old.dot, new.dot].into_iter().flatten() {
+            r = r.union(dot_rect(layers, d));
+        }
+    }
+    r
+}
+
+/// Draws everything that touches `clip` (centre-relative) into the buffer.
+fn compose(
+    dst: &mut PixelBuffer<'_>,
+    layers: &WheelLayers,
+    vis: &Vis,
+    centre: (i32, i32),
+    clip: IRect,
+) {
+    let (cx, cy) = centre;
+    let clip_abs = clip.translate(cx, cy);
+    clear(dst, clip_abs);
+    blit_mode(dst, &layers.ring, cx, cy, 255, clip_abs, true);
+    for (i, (l, v)) in layers.slots.iter().zip(&vis.slots).enumerate() {
+        if v.alpha == 0
+            || slot_rect(l, v)
+                .translate(cx, cy)
+                .intersect(clip_abs)
+                .is_empty()
+        {
+            continue;
+        }
+        let (px, py) = (cx + v.dx, cy + v.dy);
+        blit(dst, &l.normal, px, py, v.alpha, clip_abs);
+        if v.hot > 0 {
+            let a = (u32::from(v.alpha) * u32::from(v.hot) / 255) as u8;
+            blit(dst, &l.hot, px, py, a, clip_abs);
+        }
+        if v.flash > 0 {
+            let a = (u32::from(v.alpha) * u32::from(v.flash) * 140 / (255 * 255)) as u8;
+            blit(dst, layers.flash_layer(i), px, py, a, clip_abs);
+        }
+    }
+    blit(dst, &layers.hub, cx, cy, vis.hub, clip_abs);
+    if let Some(d) = vis.dot {
+        blit(dst, &layers.dot, cx + d.0, cy + d.1, d.2, clip_abs);
+    }
+}
+
+// ---------------------------------------------------------------- renderer
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrameOutput {
+    /// Changed area in buffer pixels; `None` = nothing to commit.
+    pub dirty: Option<Rect>,
+    /// No animation is running: the caller may stop ticking (pointer moves still redraw).
+    pub done_animating: bool,
+    /// Whole-surface opacity for `Overlay::commit`: 255 for the active wheel, less for trail.
+    pub alpha: u8,
+}
+
+#[derive(Default)]
+struct Level {
+    anim: Animator,
+    vis: Option<Vis>,
+    key: Option<CacheKey>,
+    dims: (u32, u32),
+}
+
+/// Opacity of a parent wheel `depth` levels behind the active one (1 = direct parent).
+pub fn trail_alpha(depth: usize) -> u8 {
+    match depth {
+        0 => 255,
+        1 => 115,
+        2 => 64,
+        _ => 38,
+    }
+}
+
+pub struct WheelRenderer {
+    fonts: Arc<Fonts>,
+    icons: Box<dyn IconSource>,
+    cache: LayerCache,
+    levels: Vec<Level>,
+    reduce_motion: bool,
+    flash_ms: u32,
+}
+
+impl WheelRenderer {
+    pub fn new(fonts: Arc<Fonts>, icons: Box<dyn IconSource>) -> Self {
+        Self {
+            fonts,
+            icons,
+            cache: LayerCache::new(DEFAULT_CAP_BYTES),
+            levels: Vec::new(),
+            reduce_motion: false,
+            flash_ms: 110,
+        }
+    }
+
+    pub fn with_cache_cap(mut self, bytes: usize) -> Self {
+        self.cache = LayerCache::new(bytes);
+        self
+    }
+
+    pub fn set_reduce_motion(&mut self, on: bool) {
+        self.reduce_motion = on;
+    }
+
+    pub fn set_flash_ms(&mut self, ms: u32) {
+        self.flash_ms = ms;
+    }
+
+    pub fn cache_stats(&self) -> CacheStats {
+        self.cache.stats()
+    }
+
+    pub fn fonts(&self) -> &Arc<Fonts> {
+        &self.fonts
+    }
+
+    /// Builds (or fetches) the layers of `menu` ahead of the first frame.
+    pub fn prepare(&mut self, menu: &MenuView) -> Arc<WheelLayers> {
+        let key = CacheKey::new(&menu.id, menu.scale, menu.theme_rev, menu.slot_rev);
+        let (fonts, icons) = (&*self.fonts, &*self.icons);
+        self.cache
+            .get_or_build(&key, || build_layers(menu, menu.scale, fonts, icons))
+    }
+
+    /// Half-size of the window the menu needs, physical pixels.
+    pub fn extent(menu: &MenuView) -> i32 {
+        extent_px(menu, &Theme::resolve(&menu.theme), menu.scale)
+    }
+
+    /// Forgets what was drawn at `level`; the next frame redraws the whole buffer.
+    pub fn invalidate(&mut self, level: usize) {
+        if let Some(l) = self.levels.get_mut(level) {
+            l.vis = None;
+        }
+    }
+
+    /// Frame of the active wheel (the deepest level).
+    pub fn frame(&mut self, view: &View, now_ms: u64, buf: &mut PixelBuffer<'_>) -> FrameOutput {
+        self.frame_level(view, view.dynamic.trail.len(), now_ms, buf)
+    }
+
+    /// Frame of the wheel at `level`: the active one animates, parents (`level < trail.len()`)
+    /// are drawn at rest with their chosen slot hot, and `alpha` says how faded their window is.
+    pub fn frame_level(
+        &mut self,
+        view: &View,
+        level: usize,
+        now_ms: u64,
+        buf: &mut PixelBuffer<'_>,
+    ) -> FrameOutput {
+        let dynv: &DynView = &view.dynamic;
+        let active = dynv.trail.len();
+        while self.levels.len() <= level.max(active) {
+            self.levels.push(Level::default());
+        }
+        if level == active {
+            for l in &mut self.levels[active + 1..] {
+                *l = Level::default();
+            }
+        }
+        let (menu, chosen) = match level.cmp(&active) {
+            std::cmp::Ordering::Less => (
+                dynv.trail.get(level).map(|t| t.menu.clone()),
+                dynv.trail.get(level).map(|t| t.chosen),
+            ),
+            std::cmp::Ordering::Equal => (view.menu.clone(), None),
+            std::cmp::Ordering::Greater => (None, None),
+        };
+        let alpha = trail_alpha(active.saturating_sub(level));
+        let full = IRect::new(0, 0, buf.width as i32, buf.height as i32);
+        let closed = dynv.mode == ViewMode::Closed;
+        let Some(menu) = menu.filter(|_| !closed) else {
+            let lvl = &mut self.levels[level];
+            lvl.anim.reset();
+            let was = lvl.vis.take().is_some();
+            if was {
+                clear(buf, full);
+            }
+            return FrameOutput {
+                dirty: was.then(|| full.to_api()),
+                done_animating: true,
+                alpha,
+            };
+        };
+
+        let layers = self.prepare(&menu);
+        let key = CacheKey::new(&menu.id, menu.scale, menu.theme_rev, menu.slot_rev);
+        let lvl = &mut self.levels[level];
+        let n = menu.slots.len();
+        let (anim, dot) = if let Some(chosen) = chosen {
+            lvl.anim.settle(n, Some(chosen), now_ms);
+            (AnimFrame::rest(n, Some(chosen)), None)
+        } else {
+            lvl.anim.set_flash_ms(self.flash_ms);
+            let a = lvl
+                .anim
+                .update(dynv, n, &layers.theme, self.reduce_motion, now_ms);
+            let show_dot = matches!(dynv.mode, ViewMode::Hold | ViewMode::Sticky);
+            let v = dynv.dot - dynv.centre;
+            let max = layers.extent as f32 - 4.0;
+            let dist = v.len() * layers.scale;
+            let k = if dist > max { max / dist } else { 1.0 };
+            (
+                a,
+                show_dot.then(|| (v.dx * layers.scale * k, v.dy * layers.scale * k)),
+            )
+        };
+        let vis = visual(&layers, &anim, dot);
+        let centre = (buf.width as i32 / 2, buf.height as i32 / 2);
+        let redraw_all = lvl.vis.is_none()
+            || lvl.key.as_ref() != Some(&key)
+            || lvl.dims != (buf.width, buf.height);
+        let (clip, dirty) = if redraw_all {
+            (full.translate(-centre.0, -centre.1), Some(full))
+        } else {
+            let d = diff_rect(&layers, lvl.vis.as_ref().unwrap_or(&vis), &vis);
+            let abs = d.translate(centre.0, centre.1).intersect(full);
+            (d, (!d.is_empty() && !abs.is_empty()).then_some(abs))
+        };
+        if dirty.is_some() {
+            compose(buf, &layers, &vis, centre, clip);
+        }
+        lvl.vis = Some(vis);
+        lvl.key = Some(key);
+        lvl.dims = (buf.width, buf.height);
+        FrameOutput {
+            dirty: dirty.map(IRect::to_api),
+            done_animating: !anim.animating,
+            alpha,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use haven_api::{AngleSpan, MenuId, SlotId, Vector};
+
+    fn slot(i: usize, start: f32, end: f32) -> SlotView {
+        SlotView {
+            id: SlotId::new(format!("s{i}")),
+            label: format!("S{i}"),
+            icon: None,
+            color: None,
+            quick_key: None,
+            span: AngleSpan { start, end },
+            height: 1.0,
+            dim: None,
+            has_children: false,
+        }
+    }
+
+    fn even(n: usize, start: f32) -> Vec<SlotView> {
+        let w = 360.0 / n as f32;
+        (0..n)
+            .map(|i| slot(i, start + w * i as f32, start + w * (i + 1) as f32))
+            .collect()
+    }
+
+    #[test]
+    fn angle_convention_matches_core() {
+        // Four quadrants starting at 315 degrees so that slot 0 is centred on "up".
+        let slots = even(4, -45.0);
+        for (v, want) in [
+            (Vector::new(0.0, -1.0), 0),
+            (Vector::new(1.0, 0.0), 1),
+            (Vector::new(0.0, 1.0), 2),
+            (Vector::new(-1.0, 0.0), 3),
+        ] {
+            assert_eq!(slot_at_angle(&slots, v.angle_deg()), Some(want), "{v:?}");
+        }
+    }
+
+    #[test]
+    fn spans_wrap_and_boundaries() {
+        let slots = even(8, 0.0);
+        assert_eq!(slot_at_angle(&slots, 0.0), Some(0));
+        assert_eq!(slot_at_angle(&slots, 44.9), Some(0));
+        assert_eq!(slot_at_angle(&slots, 45.0), Some(1));
+        assert_eq!(slot_at_angle(&slots, 359.9), Some(7));
+        assert_eq!(slot_at_angle(&slots, -10.0), Some(7));
+        assert_eq!(slot_at_angle(&slots, 365.0), Some(0));
+        // A half circle leaves the other half empty.
+        let half = vec![slot(0, 0.0, 90.0), slot(1, 90.0, 180.0)];
+        assert_eq!(slot_at_angle(&half, 200.0), None);
+    }
+
+    #[test]
+    fn uneven_spans_and_heights() {
+        let slots = vec![
+            slot(0, 0.0, 180.0),
+            slot(1, 180.0, 270.0),
+            slot(2, 270.0, 360.0),
+        ];
+        assert_eq!(slot_at_angle(&slots, 100.0), Some(0));
+        assert_eq!(slot_at_angle(&slots, 200.0), Some(1));
+        assert_eq!(slot_at_angle(&slots, 300.0), Some(2));
+        let mut menu = test_menu(slots);
+        menu.slots[1].height = 0.2;
+        menu.slots[2].height = 3.0;
+        let th = Theme::default();
+        let g = geometry(&menu, &th);
+        let depth = g.outer - g.inner;
+        assert!((g.slots[0].r_out - (g.inner + depth)).abs() < 1e-3);
+        assert!((g.slots[1].r_out - (g.inner + depth * HEIGHT_MIN)).abs() < 1e-3);
+        assert!((g.slots[2].r_out - (g.inner + depth * HEIGHT_MAX)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn point_hit_uses_angle_and_radius() {
+        let menu = test_menu(even(8, -22.5));
+        let th = Theme::default();
+        let c = Point::new(500.0, 500.0);
+        // Straight up, inside the ring: slot 0. Straight right: slot 2.
+        assert_eq!(
+            slot_at_point(&menu, &th, c, Point::new(500.0, 400.0)),
+            Some(0)
+        );
+        assert_eq!(
+            slot_at_point(&menu, &th, c, Point::new(600.0, 500.0)),
+            Some(2)
+        );
+        // Beyond the outer radius or in the hub: nothing.
+        assert_eq!(slot_at_point(&menu, &th, c, Point::new(500.0, 200.0)), None);
+        assert_eq!(slot_at_point(&menu, &th, c, Point::new(505.0, 500.0)), None);
+    }
+
+    fn test_menu(slots: Vec<SlotView>) -> MenuView {
+        MenuView {
+            id: MenuId::new("t"),
+            theme_rev: 1,
+            slot_rev: 1,
+            theme: haven_api::ThemeConfig::default(),
+            scale: 1.0,
+            inner: None,
+            outer: None,
+            slots,
+            dim: None,
+        }
+    }
+
+    #[test]
+    fn sector_path_is_valid_for_any_span() {
+        for (a0, a1) in [
+            (0.0, 45.0),
+            (350.0, 400.0),
+            (10.0, 10.2),
+            (0.0, 360.0),
+            (-90.0, 90.0),
+        ] {
+            assert!(sector_path(a0, a1, 54.0, 150.0, 4.0).is_some(), "{a0} {a1}");
+        }
+    }
+
+    #[test]
+    fn blit_blends_premultiplied_over() {
+        // 50 % white, premultiplied.
+        let layer = Layer::new(0, 0, 1, 1, vec![0x8080_8080]);
+        let mut data = [0u8; 4 * 4];
+        data[0..4].copy_from_slice(&0xFF00_0000u32.to_le_bytes());
+        let mut buf = PixelBuffer {
+            width: 2,
+            height: 2,
+            stride: 8,
+            data: &mut data[..],
+        };
+        blit(&mut buf, &layer, 0, 0, 255, IRect::new(0, 0, 2, 2));
+        let p = u32::from_le_bytes([buf.data[0], buf.data[1], buf.data[2], buf.data[3]]);
+        assert_eq!(p >> 24, 255);
+        assert!((p & 0xFF).abs_diff(0x80) <= 1);
+        // Outside the clip nothing is touched.
+        blit(&mut buf, &layer, 1, 0, 255, IRect::new(0, 0, 1, 2));
+        assert_eq!(&buf.data[4..8], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn dirty_rect_covers_changes_only() {
+        // Build layers without fonts is not possible; use a synthetic layer set.
+        let l = |x0: i32, y0: i32, x1: i32, y1: i32| SlotLayers {
+            normal: Layer::new(x0, y0, 1, 1, vec![0]),
+            hot: Layer::new(x0, y0, 1, 1, vec![0]),
+            flash: OnceLock::new(),
+            bounds: IRect::new(x0, y0, x1, y1),
+            dir: (0.0, -1.0),
+        };
+        let empty = Layer::new(-2, -2, 0, 0, vec![]);
+        let layers = WheelLayers {
+            theme: Theme::default(),
+            geom: Geom::default(),
+            scale: 1.0,
+            ring: empty.clone(),
+            slots: vec![l(-100, -100, -50, -50), l(50, 50, 100, 100)],
+            hub: Layer::new(-10, -10, 20, 20, vec![0; 400]),
+            dot: Layer::new(-3, -3, 6, 6, vec![0; 36]),
+            extent: 200,
+            bytes: 0,
+        };
+        let sv = SlotVis {
+            alpha: 255,
+            dx: 0,
+            dy: 0,
+            hot: 0,
+            flash: 0,
+        };
+        let a = Vis {
+            slots: vec![sv, sv],
+            hub: 255,
+            dot: None,
+        };
+        assert!(diff_rect(&layers, &a, &a).is_empty());
+        let mut b = a.clone();
+        b.slots[1].hot = 128;
+        assert_eq!(diff_rect(&layers, &a, &b), IRect::new(50, 50, 100, 100));
+        let mut c = b.clone();
+        c.slots[0].hot = 255;
+        assert_eq!(diff_rect(&layers, &b, &c), IRect::new(-100, -100, -50, -50));
+        let mut d = a.clone();
+        d.dot = Some((10, 20, 255));
+        assert_eq!(diff_rect(&layers, &a, &d), IRect::new(7, 17, 13, 23));
+        // Hot change of slot 0 plus a moved dot: the union of both.
+        let mut e = d.clone();
+        e.slots[0].hot = 10;
+        assert_eq!(
+            diff_rect(&layers, &a, &e),
+            IRect::new(-100, -100, -50, -50).union(IRect::new(7, 17, 13, 23))
+        );
+    }
+
+    #[test]
+    fn trail_alpha_fades_with_depth() {
+        assert_eq!(trail_alpha(0), 255);
+        assert!(trail_alpha(1) > trail_alpha(2));
+        assert!(trail_alpha(2) > trail_alpha(3));
+    }
+}

@@ -1,0 +1,276 @@
+//! Fonts for the wheel labels (fontdue). The crate knows no OS: the caller provides font bytes
+//! through [`FontSource`]; [`DirFontSource`] reads files from a directory the caller names
+//! (the Windows fonts directory today, a Linux one later).
+
+use std::collections::HashMap;
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use fontdue::{Font, FontSettings};
+use tiny_skia::Pixmap;
+
+use crate::theme::Rgba;
+
+/// Where font bytes come from.
+pub trait FontSource {
+    /// Bytes of a TrueType/OpenType file of `family` (regular or bold), `None` if unknown.
+    fn font_bytes(&self, family: &str, bold: bool) -> Option<Vec<u8>>;
+}
+
+/// Reads `<dir>/<file>` with a small family-to-file table plus caller additions.
+#[derive(Debug, Clone)]
+pub struct DirFontSource {
+    dir: PathBuf,
+    files: HashMap<String, (String, Option<String>)>,
+}
+
+impl DirFontSource {
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        let mut files = HashMap::new();
+        files.insert(
+            "segoe ui".to_owned(),
+            ("segoeui.ttf".to_owned(), Some("segoeuib.ttf".to_owned())),
+        );
+        files.insert(
+            "segoe ui symbol".to_owned(),
+            ("seguisym.ttf".to_owned(), None),
+        );
+        files.insert(
+            "segoe ui emoji".to_owned(),
+            ("seguiemj.ttf".to_owned(), None),
+        );
+        Self {
+            dir: dir.into(),
+            files,
+        }
+    }
+
+    /// Maps a family name to file names inside the directory.
+    pub fn with_family(mut self, family: &str, regular: &str, bold: Option<&str>) -> Self {
+        self.files.insert(
+            family.to_lowercase(),
+            (regular.to_owned(), bold.map(str::to_owned)),
+        );
+        self
+    }
+}
+
+impl FontSource for DirFontSource {
+    fn font_bytes(&self, family: &str, bold: bool) -> Option<Vec<u8>> {
+        let (reg, bld) = self.files.get(&family.to_lowercase())?;
+        let name = if bold {
+            bld.as_ref().unwrap_or(reg)
+        } else {
+            reg
+        };
+        std::fs::read(self.dir.join(name)).ok()
+    }
+}
+
+/// A source made of byte buffers (tests, embedded fonts).
+#[derive(Debug, Clone, Default)]
+pub struct MemFontSource {
+    fonts: HashMap<(String, bool), Vec<u8>>,
+}
+
+impl MemFontSource {
+    pub fn with(mut self, family: &str, bold: bool, bytes: Vec<u8>) -> Self {
+        self.fonts.insert((family.to_lowercase(), bold), bytes);
+        self
+    }
+}
+
+impl FontSource for MemFontSource {
+    fn font_bytes(&self, family: &str, bold: bool) -> Option<Vec<u8>> {
+        let k = family.to_lowercase();
+        self.fonts
+            .get(&(k.clone(), bold))
+            .or_else(|| self.fonts.get(&(k, false)))
+            .cloned()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FontError(pub String);
+
+impl fmt::Display for FontError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "font: {}", self.0)
+    }
+}
+
+impl std::error::Error for FontError {}
+
+/// Regular and bold chains (primary family first, then fallbacks for missing glyphs).
+pub struct Fonts {
+    regular: Vec<Font>,
+    bold: Vec<Font>,
+    /// Bytes of the primary family, for the panel (Slint registers its own copy).
+    primary_regular: Arc<Vec<u8>>,
+    primary_bold: Arc<Vec<u8>>,
+    family: String,
+}
+
+impl fmt::Debug for Fonts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Fonts")
+            .field("family", &self.family)
+            .finish_non_exhaustive()
+    }
+}
+
+fn parse(bytes: &[u8]) -> Result<Font, FontError> {
+    Font::from_bytes(bytes, FontSettings::default()).map_err(|e| FontError(e.to_owned()))
+}
+
+impl Fonts {
+    /// Loads `family` plus `fallbacks` from the source. A missing bold file reuses the regular.
+    pub fn load(src: &dyn FontSource, family: &str, fallbacks: &[&str]) -> Result<Self, FontError> {
+        let reg = src
+            .font_bytes(family, false)
+            .ok_or_else(|| FontError(format!("no font '{family}'")))?;
+        let bld = src.font_bytes(family, true).unwrap_or_else(|| reg.clone());
+        let mut regular = vec![parse(&reg)?];
+        let mut bold = vec![parse(&bld)?];
+        for fb in fallbacks {
+            if let Some(b) = src.font_bytes(fb, false)
+                && let Ok(f) = parse(&b)
+            {
+                regular.push(f);
+            }
+            if let Some(b) = src.font_bytes(fb, true)
+                && let Ok(f) = parse(&b)
+            {
+                bold.push(f);
+            }
+        }
+        Ok(Self {
+            regular,
+            bold,
+            primary_regular: Arc::new(reg),
+            primary_bold: Arc::new(bld),
+            family: family.to_owned(),
+        })
+    }
+
+    pub fn family(&self) -> &str {
+        &self.family
+    }
+
+    pub fn primary_bytes(&self, bold: bool) -> Arc<Vec<u8>> {
+        if bold {
+            self.primary_bold.clone()
+        } else {
+            self.primary_regular.clone()
+        }
+    }
+
+    fn chain(&self, bold: bool) -> &[Font] {
+        if bold { &self.bold } else { &self.regular }
+    }
+
+    fn face(&self, c: char, bold: bool) -> &Font {
+        let chain = self.chain(bold);
+        chain
+            .iter()
+            .find(|f| f.lookup_glyph_index(c) != 0)
+            .unwrap_or(&chain[0])
+    }
+
+    pub fn advance(&self, c: char, px: f32, bold: bool) -> f32 {
+        self.face(c, bold).metrics(c, px).advance_width
+    }
+
+    pub fn measure(&self, text: &str, px: f32, bold: bool) -> f32 {
+        text.chars().map(|c| self.advance(c, px, bold)).sum()
+    }
+
+    /// Cuts `text` to fit `max_w` and appends an ellipsis when it was cut.
+    pub fn ellipsize(&self, text: &str, px: f32, bold: bool, max_w: f32) -> String {
+        if self.measure(text, px, bold) <= max_w {
+            return text.to_owned();
+        }
+        let dots = self.advance('\u{2026}', px, bold);
+        let mut out = String::new();
+        let mut w = dots;
+        for c in text.chars() {
+            let a = self.advance(c, px, bold);
+            if w + a > max_w {
+                break;
+            }
+            w += a;
+            out.push(c);
+        }
+        out.push('\u{2026}');
+        out
+    }
+
+    /// Distance from the baseline up to the visual centre of lower-case text.
+    pub fn centre_shift(&self, px: f32, bold: bool) -> f32 {
+        self.chain(bold)[0]
+            .horizontal_line_metrics(px)
+            .map_or(px * 0.35, |m| f32::midpoint(m.ascent, m.descent))
+    }
+
+    /// Draws `text` centred horizontally on `cx`, vertically centred on `cy`, into the
+    /// premultiplied RGBA pixmap.
+    pub fn draw_centred(
+        &self,
+        pm: &mut Pixmap,
+        text: &str,
+        cx: f32,
+        cy: f32,
+        px: f32,
+        bold: bool,
+        col: Rgba,
+    ) {
+        let w = self.measure(text, px, bold);
+        let base = cy + self.centre_shift(px, bold);
+        self.draw(pm, text, cx - w / 2.0, base, px, bold, col);
+    }
+
+    /// Draws `text` with its baseline at `base`, starting at `x`.
+    pub fn draw(
+        &self,
+        pm: &mut Pixmap,
+        text: &str,
+        x: f32,
+        base: f32,
+        px: f32,
+        bold: bool,
+        col: Rgba,
+    ) {
+        let (pw, ph) = (pm.width() as i32, pm.height() as i32);
+        let data = pm.data_mut();
+        let ca = f32::from(col.a) / 255.0;
+        let mut pen = x;
+        for c in text.chars() {
+            let face = self.face(c, bold);
+            let (m, bitmap) = face.rasterize(c, px);
+            let gx = (pen + m.xmin as f32).round() as i32;
+            let gy = (base - m.height as f32 - m.ymin as f32).round() as i32;
+            for yy in 0..m.height as i32 {
+                for xx in 0..m.width as i32 {
+                    let (dx, dy) = (gx + xx, gy + yy);
+                    if dx < 0 || dy < 0 || dx >= pw || dy >= ph {
+                        continue;
+                    }
+                    let cov = f32::from(bitmap[(yy as usize) * m.width + xx as usize]) / 255.0 * ca;
+                    if cov <= 0.0 {
+                        continue;
+                    }
+                    let o = ((dy * pw + dx) * 4) as usize;
+                    let inv = 1.0 - cov;
+                    let blend =
+                        |s: u8, d: u8| (f32::from(s) * cov + f32::from(d) * inv).round() as u8;
+                    data[o] = blend(col.r, data[o]);
+                    data[o + 1] = blend(col.g, data[o + 1]);
+                    data[o + 2] = blend(col.b, data[o + 2]);
+                    data[o + 3] = (255.0 * cov + f32::from(data[o + 3]) * inv).round() as u8;
+                }
+            }
+            pen += m.advance_width;
+        }
+    }
+}
