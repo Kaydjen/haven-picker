@@ -10,3 +10,21 @@ workspace = true
 
 [dependencies]
 haven-protocol.workspace = true
+serde_json = "1.0.154"
+thiserror = "2.0.21"
+toml = "1.2.3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
+[dev-dependencies]
+tempfile = "3.27.0"

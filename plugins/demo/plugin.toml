@@ -1,0 +1,65 @@
+# Demo rpc plugin: every action of the host test-suite plus a streaming search provider.
+id = "demo"
+name = "Demo"
+version = "0.1.0"
+protocol_version = 0
+min_host_version = "0.1.0"
+kind = "rpc"
+keyword = "d"
+prestart = false
+# Host API groups the plugin asks for.
+capabilities = ["toast", "open", "clipboard", "card", "log"]
+
+[rpc]
+exe = "demo-plugin"
+args = []
+
+[[actions]]
+id = "toast"
+label = "Toast"
+glyph = "T"
+action = { type = "plugin", plugin = "demo", action = "toast" }
+
+[[actions]]
+id = "echo"
+label = "Echo context"
+glyph = "E"
+action = { type = "plugin", plugin = "demo", action = "echo" }
+
+[[actions]]
+id = "slow"
+label = "Slow (5 s)"
+glyph = "S"
+action = { type = "plugin", plugin = "demo", action = "slow" }
+
+[[actions]]
+id = "crash"
+label = "Crash"
+glyph = "X"
+action = { type = "plugin", plugin = "demo", action = "crash" }
+
+[[actions]]
+id = "hang"
+label = "Hang"
+glyph = "H"
+action = { type = "plugin", plugin = "demo", action = "hang" }
+
+[[actions]]
+id = "window"
+label = "Own window"
+glyph = "W"
+action = { type = "plugin", plugin = "demo", action = "window" }
+
+[[actions]]
+id = "card"
+label = "Card"
+glyph = "C"
+action = { type = "plugin", plugin = "demo", action = "card" }
+
+[search]
+
+[[settings]]
+key = "greeting"
+type = "string"
+default = "Hello from the demo plugin"
+label = "Greeting"
