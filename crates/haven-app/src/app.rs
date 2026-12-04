@@ -8,7 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 use haven_api::Os;
-use haven_config::io::{ConfigDirs, ConfigEvent, load_with, watch};
+use haven_config::io::{ConfigDirs, ConfigEvent, load_with, watch, write_reference};
 
 use crate::backend::Backend;
 use crate::error::AppError;
@@ -111,6 +111,12 @@ pub fn run_with(options: &RunOptions, backend: Backend) -> Result<RunOutcome, Ap
 
 fn serve(options: &RunOptions, backend: Backend) -> Result<RunOutcome, AppError> {
     let dirs = ConfigDirs::new(&options.config_dir);
+    // The reference of every setting follows the version of haven; config.toml is never touched.
+    match write_reference(&dirs) {
+        Ok(true) => tracing::info!("config-reference.toml written"),
+        Ok(false) => {}
+        Err(e) => tracing::warn!("cannot write config-reference.toml: {e}"),
+    }
     let finder = Arc::clone(&backend.finder);
     let loaded = load_with(&dirs, options.os, &*finder);
     tracing::info!(

@@ -533,6 +533,18 @@ fn the_tray_show_log_item_opens_the_log_or_its_folder() {
 }
 
 #[test]
+fn the_reference_is_written_at_start_and_the_config_is_left_alone() {
+    let h = Harness::start(&plain());
+    let reference = h.dir.path().join("config-reference.toml");
+    assert_eq!(
+        std::fs::read_to_string(&reference).unwrap(),
+        haven_config::CONFIG_REFERENCE_TOML
+    );
+    assert_eq!(std::fs::read_to_string(h.dir.path().join("config.toml")).unwrap(), plain());
+    h.quit();
+}
+
+#[test]
 fn the_cross_closes_the_message_at_once() {
     let h = Harness::start(&plain());
     fail_the_up_slot(&h);
