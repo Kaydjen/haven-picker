@@ -26,6 +26,8 @@ pub enum AppTimer {
     CardTimeout(RequestId),
     /// A toast of a plugin shown over the menu is taken down (the number of the toast).
     ToastHide(u64),
+    /// A closable message runs out of time (its generation: a restart makes a new one).
+    NoteHide(u64),
 }
 
 /// Everything the owner thread reacts to.

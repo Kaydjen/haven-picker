@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel as xb;
 use haven_api::{
-    Clock, Completion, Component, Failure, Inject, InjectRequest, PlatformEvent, RequestId,
-    RunAction,
+    Clock, Completion, Component, Failure, Inject, InjectRequest, Origin, PlatformEvent,
+    RequestId, RunAction,
 };
 use haven_core::{Msg, SelectionDone};
 use haven_host::Host;
@@ -52,7 +52,7 @@ struct Ctx {
 }
 
 pub struct Workers {
-    tx: Option<xb::Sender<Job>>,
+    tx: Option<xb::Sender<(Job, Option<Origin>)>>,
     joins: Vec<JoinHandle<()>>,
 }
 
@@ -63,7 +63,7 @@ impl Workers {
         inbox: Inbox,
         clock: Arc<dyn Clock>,
     ) -> Self {
-        let (tx, rx) = xb::unbounded::<Job>();
+        let (tx, rx) = xb::unbounded::<(Job, Option<Origin>)>();
         let ctx = Arc::new(Ctx {
             backend,
             host,
@@ -77,10 +77,10 @@ impl Workers {
                 thread::Builder::new()
                     .name(format!("haven-worker-{i}"))
                     .spawn(move || {
-                        while let Ok(job) = rx.recv() {
+                        while let Ok((job, origin)) = rx.recv() {
                             let c = Arc::clone(&ctx);
-                            if catch_unwind(AssertUnwindSafe(|| c.run(job))).is_err() {
-                                ctx.fail(Component::Launcher, "worker_panic", "a worker job panicked");
+                            if catch_unwind(AssertUnwindSafe(|| c.run(job, origin.as_ref()))).is_err() {
+                                ctx.fail(Component::Launcher, "worker_panic", "a worker job panicked", None);
                             }
                         }
                     })
@@ -91,8 +91,13 @@ impl Workers {
     }
 
     pub fn submit(&self, job: Job) {
+        self.submit_for(job, None);
+    }
+
+    /// A job started by a slot: if it fails, the failure says which slot it was.
+    pub fn submit_for(&self, job: Job, origin: Option<Origin>) {
         if let Some(tx) = &self.tx {
-            let _ = tx.send(job);
+            let _ = tx.send((job, origin));
         }
     }
 
@@ -106,7 +111,7 @@ impl Workers {
 }
 
 impl Ctx {
-    fn fail(&self, source: Component, kind: &str, detail: impl Into<String>) {
+    fn fail(&self, source: Component, kind: &str, detail: impl Into<String>, origin: Option<&Origin>) {
         let detail = detail.into();
         tracing::warn!(target: "effect", "{source:?} {kind}: {detail}");
         self.inbox.msg(Msg::Platform(PlatformEvent::Failed(Failure {
@@ -114,6 +119,7 @@ impl Ctx {
             kind: kind.to_owned(),
             detail,
             at: self.clock.now(),
+            origin: origin.cloned(),
         })));
     }
 
@@ -157,20 +163,20 @@ impl Ctx {
             .map_err(|e| e.to_string())
     }
 
-    fn run(&self, job: Job) {
+    fn run(&self, job: Job, origin: Option<&Origin>) {
         let b = self.backend.get();
         match job {
             Job::Run(action) => match b.launcher.run(&action) {
                 Ok(()) => self.done(Component::Launcher, "run", &action.exe),
-                Err(e) => self.fail(Component::Launcher, "launch", format!("{}: {e}", action.exe)),
+                Err(e) => self.fail(Component::Launcher, "launch", format!("{}: {e}", action.exe), origin),
             },
             Job::Open(target) => match b.launcher.open(&target) {
                 Ok(()) => self.done(Component::Launcher, "open", &target),
-                Err(e) => self.fail(Component::Launcher, "open", format!("{target}: {e}")),
+                Err(e) => self.fail(Component::Launcher, "open", format!("{target}: {e}"), origin),
             },
             Job::Inject(req) => match self.inject(&req.payload) {
                 Ok(()) => self.done(Component::Injector, "inject", ""),
-                Err(e) => self.fail(Component::Injector, "inject", e),
+                Err(e) => self.fail(Component::Injector, "inject", e, origin),
             },
             Job::ReadSelection(request) => {
                 let result = b.selection.read().map_err(|e| e.to_string());

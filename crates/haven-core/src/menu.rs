@@ -464,8 +464,30 @@ impl State {
             }
             _ => {}
         }
+        self.last_origin = Some(self.origin_of(idx, &slot));
         self.commit(idx, &action);
         true
+    }
+
+    /// Where the slot `idx` of the active wheel is: its wheel position and its place in the file.
+    fn origin_of(&self, idx: usize, slot: &crate::resolve::ResolvedSlot) -> haven_api::Origin {
+        let label = self
+            .active_wheel()
+            .and_then(|w| w.view.slots.get(idx).map(|v| v.label.clone()))
+            .unwrap_or_else(|| slot.id.to_string());
+        haven_api::Origin {
+            menu: self
+                .m
+                .menu
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
+            slot: slot.id.to_string(),
+            label,
+            line: slot.line,
+            monitor: self.m.monitor.clone(),
+            centre: self.m.levels.last().map_or(self.m.p, |l| l.centre),
+        }
     }
 
     /// A choice was made: disarm, flash (or hide at once), then the action's effects.
@@ -542,7 +564,9 @@ impl State {
                 action,
                 params,
             } => {
+                self.cur_origin = self.last_origin.clone();
                 self.invoke_plugin(plugin, action, params, selection.map(str::to_owned));
+                self.cur_origin = None;
             }
         }
     }

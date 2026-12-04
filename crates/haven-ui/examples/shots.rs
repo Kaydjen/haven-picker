@@ -403,10 +403,7 @@ fn main() {
         ] {
             let d = DynView {
                 mode: ViewMode::Hold,
-                toast: Some(ToastView {
-                    kind: k,
-                    text: "Plugin notes stopped answering".to_owned(),
-                }),
+                toast: Some(ToastView::plain(k, "Plugin notes stopped answering")),
                 ..DynView::default()
             };
             cx.panel_shot(&format!("toast_{name}_{tag}"), &d, &theme, scale);
@@ -434,10 +431,7 @@ fn main() {
         cx.panel_shot(&format!("card1_{tag}"), &card(1), &theme, scale);
         // Everything at once.
         let mut all = search.clone();
-        all.toast = Some(ToastView {
-            kind: ToastKind::Warning,
-            text: "Search is limited to apps".to_owned(),
-        });
+        all.toast = Some(ToastView::plain(ToastKind::Warning, "Search is limited to apps"));
         all.card = card(2).card;
         cx.panel_shot(&format!("panel_all_{tag}"), &all, &theme, scale);
     }

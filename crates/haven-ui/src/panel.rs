@@ -34,6 +34,10 @@ const TOAST_H: f32 = 36.0;
 const CARD_PAD: f32 = 16.0;
 const BTN_H: f32 = 36.0;
 const MAX_BUTTONS: usize = 3;
+/// Side of the close cross of a card or message.
+const CLOSE: f32 = 28.0;
+/// The longest body of a card, in lines; the rest is cut (the log has it all).
+const MAX_BODY_LINES: usize = 8;
 
 thread_local! {
     static NEXT_WINDOW: RefCell<Option<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(None) };
@@ -63,6 +67,8 @@ pub struct PanelLayout {
     pub height: f32,
     pub search: Option<(f32, f32)>,
     pub toast_y: Option<f32>,
+    /// Hit areas of a closable message, logical pixels: the whole message and its cross.
+    pub toast_hits: Option<(Rect, Rect)>,
     pub card: Option<CardLayout>,
     /// Rows shown (a window of the result list around the selected row).
     pub rows_shown: std::ops::Range<usize>,
@@ -75,7 +81,11 @@ pub struct CardLayout {
     pub body_h: f32,
     /// `(button id, rect)` in panel logical pixels.
     pub buttons: Vec<(String, Rect)>,
+    /// The close cross, panel logical pixels.
+    pub close: Rect,
 }
+
+use haven_api::{CLOSE_BUTTON as CLOSE_ID, OPEN_BUTTON as OPEN_ID};
 
 impl PanelLayout {
     pub fn is_empty(&self) -> bool {
@@ -154,6 +164,12 @@ pub fn layout(fonts: &Fonts, dynv: &DynView, theme: &Theme) -> PanelLayout {
     }
     if dynv.toast.is_some() {
         out.toast_y = Some(y);
+        if dynv.toast.as_ref().is_some_and(|t| t.closable) {
+            out.toast_hits = Some((
+                Rect::new(0.0, y, w, TOAST_H),
+                Rect::new(w - CLOSE - 8.0, y, CLOSE + 8.0, TOAST_H),
+            ));
+        }
         y += TOAST_H + GAP;
     }
     if let Some(c) = &dynv.card {
@@ -163,7 +179,7 @@ pub fn layout(fonts: &Fonts, dynv: &DynView, theme: &Theme) -> PanelLayout {
         } else {
             wrap_lines(fonts, &c.body, body_px, w - 2.0 * CARD_PAD)
         };
-        let body_h = lines as f32 * body_px * 1.4;
+        let body_h = lines.min(MAX_BODY_LINES) as f32 * body_px * 1.4;
         let btn_y = y + 44.0 + body_h + 14.0;
         let n = c.buttons.len().min(MAX_BUTTONS);
         let mut buttons = Vec::with_capacity(n);
@@ -182,6 +198,7 @@ pub fn layout(fonts: &Fonts, dynv: &DynView, theme: &Theme) -> PanelLayout {
             h,
             body_h,
             buttons,
+            close: Rect::new(w - CARD_PAD - CLOSE + 8.0, y + 8.0, CLOSE, CLOSE),
         });
         y += h + GAP;
     }
@@ -291,6 +308,9 @@ impl PanelRenderer {
         self.ui.set_card_y(cl.y);
         self.ui.set_card_h(cl.h);
         self.ui.set_card_body_h(cl.body_h);
+        self.ui.set_card_close_x(cl.close.x);
+        self.ui.set_card_close_y(cl.close.y);
+        self.ui.set_card_close_size(cl.close.w);
         let data: Vec<BtnData> = c
             .buttons
             .iter()
@@ -312,6 +332,8 @@ impl PanelRenderer {
         self.ui.set_toast_text(SharedString::from(t.text.as_str()));
         self.ui.set_toast_y(y);
         self.ui.set_toast_h(TOAST_H);
+        self.ui.set_toast_closable(t.closable);
+        self.ui.set_toast_hovered(t.hovered);
         self.ui.set_toast_marker(colour(match t.kind {
             ToastKind::Info => theme.fg_dim,
             ToastKind::Warning => theme.danger,
@@ -407,17 +429,17 @@ impl PanelRenderer {
             }
         }
         self.shown = true;
-        let buttons = lay.card.as_ref().map_or_else(Vec::new, |c| {
-            c.buttons
-                .iter()
-                .map(|(id, r)| {
-                    (
-                        id.clone(),
-                        Rect::new(r.x * scale, r.y * scale, r.w * scale, r.h * scale),
-                    )
-                })
-                .collect()
-        });
+        let px = |r: &Rect| Rect::new(r.x * scale, r.y * scale, r.w * scale, r.h * scale);
+        let mut buttons: Vec<(String, Rect)> = Vec::new();
+        if let Some((all, cross)) = &lay.toast_hits {
+            // later entries win: the cross is on top of the message
+            buttons.push((OPEN_ID.to_owned(), px(all)));
+            buttons.push((CLOSE_ID.to_owned(), px(cross)));
+        }
+        if let Some(c) = &lay.card {
+            buttons.extend(c.buttons.iter().map(|(id, r)| (id.clone(), px(r))));
+            buttons.push((CLOSE_ID.to_owned(), px(&c.close)));
+        }
         PanelFrame {
             dirty: Some(Rect::new(0.0, 0.0, buf.width as f32, buf.height as f32)),
             buttons,

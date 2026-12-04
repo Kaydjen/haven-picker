@@ -50,6 +50,8 @@ export component Panel inherits Window {
     in property <length> toast-h;
     in property <string> toast-text;
     in property <color> toast-marker;
+    in property <bool> toast-closable;
+    in property <bool> toast-hovered;
 
     in property <bool> show-card;
     in property <length> card-y;
@@ -58,6 +60,9 @@ export component Panel inherits Window {
     in property <string> card-title;
     in property <string> card-body;
     in property <[BtnData]> buttons;
+    in property <length> card-close-x;
+    in property <length> card-close-y;
+    in property <length> card-close-size;
 
     background: transparent;
     no-frame: true;
@@ -176,7 +181,7 @@ export component Panel inherits Window {
         background: root.c-raised;
         border-radius: root.toast-h / 2;
         border-width: 1px;
-        border-color: root.c-border;
+        border-color: root.toast-hovered ? root.c-accent : root.c-border;
         Rectangle {
             x: 14px;
             y: (parent.height - self.height) / 2;
@@ -188,12 +193,22 @@ export component Panel inherits Window {
         Text {
             x: 32px;
             height: parent.height;
-            width: parent.width - 32px - 16px;
+            width: parent.width - 32px - (root.toast-closable ? 44px : 16px);
             text: root.toast-text;
             color: root.c-fg;
             font-size: root.font-px * 0.93;
             vertical-alignment: center;
             overflow: elide;
+        }
+        if root.toast-closable: Text {
+            x: parent.width - 36px;
+            width: 28px;
+            height: parent.height;
+            text: "×";
+            color: root.toast-hovered ? root.c-fg : root.c-dim;
+            font-size: root.font-px * 1.5;
+            horizontal-alignment: center;
+            vertical-alignment: center;
         }
     }
 
@@ -210,7 +225,7 @@ export component Panel inherits Window {
         Text {
             x: 16px;
             y: 14px;
-            width: parent.width - 32px;
+            width: parent.width - 32px - root.card-close-size;
             height: 24px;
             text: root.card-title;
             color: root.c-fg;
@@ -229,6 +244,18 @@ export component Panel inherits Window {
             font-size: root.font-px * 0.9;
             wrap: word-wrap;
             vertical-alignment: top;
+            overflow: elide;
+        }
+        Text {
+            x: root.card-close-x;
+            y: root.card-close-y - root.card-y;
+            width: root.card-close-size;
+            height: root.card-close-size;
+            text: "×";
+            color: root.c-dim;
+            font-size: root.font-px * 1.5;
+            horizontal-alignment: center;
+            vertical-alignment: center;
         }
         for b in root.buttons: Rectangle {
             x: b.x;

@@ -13,6 +13,7 @@ haven-api.workspace = true
 notify = "8.2.1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_path_to_error = "0.1.20"
+serde_spanned = "1.0"
 thiserror = "2.0.21"
 toml = "1.2.3"
 

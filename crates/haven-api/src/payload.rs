@@ -61,13 +61,32 @@ pub enum ToastKind {
     Error,
 }
 
+/// The slot a message is about: where it was on screen and where it is written in the config.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Origin {
+    pub menu: String,
+    pub slot: String,
+    /// What the slot is called on the wheel.
+    pub label: String,
+    /// Line of the slot in `config.toml`, when the parser knew it.
+    pub line: Option<u32>,
+    /// Monitor and centre of the wheel the slot was chosen on.
+    pub monitor: Option<MonitorInfo>,
+    pub centre: Point,
+}
+
 /// A short message near the wheel (or tray balloon when no overlay is shown).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Toast {
     /// Dedup key: the same key is shown once per menu opening.
     pub key: String,
     pub kind: ToastKind,
+    /// The short text.
     pub text: String,
+    /// The full error text for the details card, when there is more than `text`.
+    pub detail: Option<String>,
+    /// The slot whose action failed, if any.
+    pub origin: Option<Origin>,
 }
 
 /// Keys or text to inject; the executor waits until every key of the menu chord is up.

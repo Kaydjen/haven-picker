@@ -78,6 +78,7 @@ struct Inner {
     monitors: Mutex<Vec<MonitorInfo>>,
     cursor: Mutex<Point>,
     missing_programs: Mutex<Vec<String>>,
+    launch_fails: Mutex<bool>,
 }
 
 /// The fake platform. Clones share everything; each clone implements every platform trait.
@@ -108,6 +109,7 @@ impl FakePlatform {
             monitors: Mutex::new(vec![std_monitor(1.0)]),
             cursor: Mutex::new(Point::new(960.0, 540.0)),
             missing_programs: Mutex::new(Vec::new()),
+            launch_fails: Mutex::new(false),
         }))
     }
 
@@ -126,6 +128,17 @@ impl FakePlatform {
     /// Programs that "are not installed": the finder says no for these names.
     pub fn set_missing_programs(&self, names: &[&str]) {
         *lock(&self.0.missing_programs) = names.iter().map(|s| (*s).to_owned()).collect();
+    }
+
+    /// Every `run` and `open` fails (after it is recorded).
+    pub fn set_launch_fails(&self, fails: bool) {
+        *lock(&self.0.launch_fails) = fails;
+    }
+
+    /// A click or hover of the panel, as the overlay posts it.
+    pub fn ui(&self, event: haven_api::UiEvent) {
+        let at = self.now();
+        self.post(PlatformEvent::Ui { event, at });
     }
 
     /// Posts an event the way an adapter would.
@@ -446,11 +459,17 @@ impl Injector for FakePlatform {
 impl Launcher for FakePlatform {
     fn run(&self, action: &RunAction) -> PlatformResult<()> {
         self.record(Call::Run(action.clone()));
+        if *lock(&self.0.launch_fails) {
+            return Err(PlatformError::new("spawn", "the program is not there"));
+        }
         Ok(())
     }
 
     fn open(&self, target: &str) -> PlatformResult<()> {
         self.record(Call::Open(target.to_owned()));
+        if *lock(&self.0.launch_fails) {
+            return Err(PlatformError::new("spawn", "cannot open it"));
+        }
         Ok(())
     }
 }

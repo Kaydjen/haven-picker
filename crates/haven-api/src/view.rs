@@ -115,7 +115,36 @@ pub struct SearchView {
 pub struct ToastView {
     pub kind: ToastKind,
     pub text: String,
+    /// Identifies a closable message in `UiEvent`s (0 for a plain toast).
+    #[serde(default)]
+    pub id: u64,
+    /// A message of the app drawn alone: it has a close cross, takes the mouse and says when the
+    /// pointer is over it (`UiEvent::PanelHover`).
+    #[serde(default)]
+    pub closable: bool,
+    /// The pointer is over a closable message (its timer is paused).
+    #[serde(default)]
+    pub hovered: bool,
 }
+
+impl ToastView {
+    /// A plain toast: text on a pill, no mouse.
+    pub fn plain(kind: ToastKind, text: impl Into<String>) -> Self {
+        Self {
+            kind,
+            text: text.into(),
+            id: 0,
+            closable: false,
+            hovered: false,
+        }
+    }
+}
+
+/// Id of the close cross of a card or message among the clickable areas of the panel.
+pub const CLOSE_BUTTON: &str = "haven:close";
+/// Id of the body of a closable message among the clickable areas of the panel. A panel with
+/// this area times out by itself; one without it (a card) is also closed by a click elsewhere.
+pub const OPEN_BUTTON: &str = "haven:open";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardButton {
@@ -152,6 +181,10 @@ pub struct DynView {
     pub toast: Option<ToastView>,
     pub card: Option<CardView>,
     pub veil: bool,
+    /// Where a message or card shown without a menu goes (centre of the panel, physical px in
+    /// virtual-desktop coordinates); `None` = lower middle of `monitor`.
+    #[serde(default)]
+    pub anchor: Option<Point>,
 }
 
 /// One frame request. `menu` is the active wheel's static part (shared, cheap to clone).

@@ -169,10 +169,7 @@ fn main() {
             rows: rows.clone(),
             selected: Some(sel),
         }),
-        toast: Some(ToastView {
-            kind: ToastKind::Info,
-            text: "ok".to_owned(),
-        }),
+        toast: Some(ToastView::plain(ToastKind::Info, "ok")),
         ..DynView::default()
     };
     let d0 = mk("t", 0);

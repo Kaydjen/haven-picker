@@ -132,6 +132,8 @@ struct Render {
     panel_size: (u32, u32),
     panel_buttons: Vec<(String, Rect)>,
     panel_only: bool,
+    /// Where the panel sits while it is shown alone.
+    panel_anchor: Option<Point>,
     /// The panel window shows something (it was committed with content).
     panel_on: bool,
     derived: Vec<Derived>,
@@ -151,6 +153,7 @@ fn fail(inbox: &Inbox, clock: &dyn Clock, kind: &str, detail: String) {
         kind: kind.to_owned(),
         detail,
         at: clock.now(),
+        origin: None,
     })));
 }
 
@@ -182,6 +185,7 @@ impl Render {
             panel_size: (0, 0),
             panel_buttons: Vec::new(),
             panel_only: false,
+            panel_anchor: None,
             panel_on: false,
             derived: Vec::new(),
             prewarm: VecDeque::new(),
@@ -498,10 +502,13 @@ impl Render {
             log(b.overlay.resize(Surface::Panel, w, h), "resize panel");
             self.panel_size = (w, h);
         }
-        if !self.panel_only {
-            let anchor = Point::new(work.x + work.w / 2.0, work.y + work.h * 0.62);
+        let anchor = dynv
+            .anchor
+            .unwrap_or_else(|| Point::new(work.x + work.w / 2.0, work.y + work.h * 0.62));
+        if !self.panel_only || self.panel_anchor != Some(anchor) {
             log(b.overlay.show_panel(work, anchor), "show panel");
             self.panel_only = true;
+            self.panel_anchor = Some(anchor);
         }
         let mut out = None;
         log(
@@ -511,7 +518,10 @@ impl Render {
             "panel buffer",
         );
         let Some(frame) = out else { return false };
-        let card = dynv.card.as_ref().map_or(RequestId(0), |c| c.card);
+        let card = dynv.card.as_ref().map_or_else(
+            || RequestId(dynv.toast.as_ref().map_or(0, |t| t.id)),
+            |c| c.card,
+        );
         self.sync_card_regions(b, card, frame.buttons);
         if frame.dirty.is_some() {
             log(b.overlay.commit(Surface::Panel, None, 255), "commit panel");

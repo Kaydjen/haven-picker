@@ -118,6 +118,7 @@ impl Harness {
         options.debounce = Duration::from_millis(100);
         // Plugins start on first use in the tests.
         options.prestart_delay = Duration::from_secs(3600);
+        options.note_time = Duration::from_millis(1500);
         let b = backend(&fake);
         let thread = thread::spawn(move || run_with(&options, b));
         let h = Self {

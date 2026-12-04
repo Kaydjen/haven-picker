@@ -423,3 +423,181 @@ fn a_slot_whose_program_is_missing_is_dim_after_load_and_reload() {
     assert_eq!(dim_reasons(&h.state())[0].1, "not found: up.exe");
     h.quit();
 }
+
+// ---- error messages ----
+
+/// Opens the menu by a tap and goes up into slot 0 (`up.exe`), whose launch fails.
+fn fail_the_up_slot(h: &Harness) {
+    h.fake.set_launch_fails(true);
+    h.fake.press("main");
+    thread::sleep(Duration::from_millis(40));
+    h.fake.release("main");
+    h.until("open", || h.state()["open_menu"] == "main");
+    for _ in 0..4 {
+        h.fake.pointer(0.0, -40.0);
+        thread::sleep(Duration::from_millis(20));
+    }
+    h.until("closed", || h.state()["open_menu"] == Value::Null);
+}
+
+/// The ids of the clickable areas of the last `CardRegions` call, with the id of what shows them.
+fn last_regions(calls: &[Call]) -> Option<(u64, Vec<String>)> {
+    calls.iter().rev().find_map(|c| match c {
+        Call::CardRegions(id, b) if !b.is_empty() => {
+            Some((id.0, b.iter().map(|(n, _)| n.clone()).collect()))
+        }
+        _ => None,
+    })
+}
+
+fn hides(calls: &[Call]) -> usize {
+    calls.iter().filter(|c| matches!(c, Call::Hide)).count()
+}
+
+fn wait_regions(h: &Harness) -> (u64, Vec<String>) {
+    assert!(
+        h.fake.wait(WAIT, |c| last_regions(c).is_some()),
+        "calls: {:?}",
+        h.fake.calls()
+    );
+    last_regions(&h.fake.calls()).unwrap()
+}
+
+#[test]
+fn a_failed_launch_shows_a_message_where_the_wheel_was_and_it_times_out() {
+    let h = Harness::start(&plain());
+    fail_the_up_slot(&h);
+    let (_, ids) = wait_regions(&h);
+    assert_eq!(ids, ["haven:open", "haven:close"], "the message takes the mouse");
+    let calls = h.fake.calls();
+    let anchor = calls
+        .iter()
+        .rev()
+        .find_map(|c| match c {
+            Call::ShowPanel(_, a) => Some(*a),
+            _ => None,
+        })
+        .expect("the panel is shown alone");
+    assert_eq!(anchor, haven_api::Point::new(960.0, 540.0), "at the wheel, not the lower middle");
+    let before = hides(&calls);
+    assert!(h.fake.wait(WAIT, |c| hides(c) > before), "the message goes away by itself");
+    h.quit();
+}
+
+#[test]
+fn hovering_the_message_keeps_it_and_leaving_restarts_the_time() {
+    let h = Harness::start(&plain());
+    fail_the_up_slot(&h);
+    let _ = wait_regions(&h);
+    h.fake.ui(haven_api::UiEvent::PanelHover { inside: true });
+    let before = hides(&h.fake.calls());
+    thread::sleep(Duration::from_millis(1800)); // longer than the time
+    assert_eq!(hides(&h.fake.calls()), before, "still there while hovered");
+    h.fake.ui(haven_api::UiEvent::PanelHover { inside: false });
+    thread::sleep(Duration::from_millis(400));
+    assert_eq!(hides(&h.fake.calls()), before, "the time starts again on leave");
+    assert!(h.fake.wait(WAIT, |c| hides(c) > before));
+    h.quit();
+}
+
+#[test]
+fn the_cross_closes_the_message_at_once() {
+    let h = Harness::start(&plain());
+    fail_the_up_slot(&h);
+    let (id, _) = wait_regions(&h);
+    let before = hides(&h.fake.calls());
+    h.fake.ui(haven_api::UiEvent::CardButton {
+        card: haven_api::RequestId(id),
+        button: "haven:close".into(),
+    });
+    assert!(h.fake.wait(Duration::from_millis(400), |c| hides(c) > before));
+    h.quit();
+}
+
+#[test]
+fn clicking_the_message_opens_the_details_with_log_and_edit_buttons() {
+    let h = Harness::start_with(&plain(), |f| f.set_missing_programs(&["code"]));
+    fail_the_up_slot(&h);
+    let (id, _) = wait_regions(&h);
+    h.fake.ui(haven_api::UiEvent::CardButton {
+        card: haven_api::RequestId(id),
+        button: "haven:open".into(),
+    });
+    // the card: its two buttons and the cross
+    assert!(
+        h.fake.wait(WAIT, |c| last_regions(c)
+            .is_some_and(|(_, ids)| ids == ["log", "slot", "haven:close"])),
+        "calls: {:?}",
+        h.fake.calls()
+    );
+    let (card, _) = last_regions(&h.fake.calls()).unwrap();
+    // Open log: the log file (or the folder before it exists) goes to the default program.
+    h.fake.ui(haven_api::UiEvent::CardButton {
+        card: haven_api::RequestId(card),
+        button: "log".into(),
+    });
+    assert!(h.fake.wait(WAIT, |c| c
+        .iter()
+        .any(|c| matches!(c, Call::Open(t) if t.contains("state")))));
+    h.quit();
+}
+
+#[test]
+fn edit_slot_opens_the_config_in_notepad_or_at_the_line_in_code() {
+    for (code, want_exe) in [(false, "notepad.exe"), (true, "code")] {
+        let h = Harness::start_with(&plain(), |f| {
+            f.set_missing_programs(if code { &[] } else { &["code"] });
+        });
+        fail_the_up_slot(&h);
+        let (id, _) = wait_regions(&h);
+        h.fake.ui(haven_api::UiEvent::CardButton {
+            card: haven_api::RequestId(id),
+            button: "haven:open".into(),
+        });
+        assert!(h.fake.wait(WAIT, |c| last_regions(c).is_some_and(|(_, ids)| ids.len() == 3)));
+        let (card, _) = last_regions(&h.fake.calls()).unwrap();
+        h.fake.ui(haven_api::UiEvent::CardButton {
+            card: haven_api::RequestId(card),
+            button: "slot".into(),
+        });
+        assert!(h.fake.wait(WAIT, |c| c
+            .iter()
+            .any(|c| matches!(c, Call::Run(r) if r.exe == want_exe))));
+        let calls = h.fake.calls();
+        let run = calls
+            .iter()
+            .find_map(|c| match c {
+                Call::Run(r) if r.exe == want_exe => Some(r.clone()),
+                _ => None,
+            })
+            .unwrap();
+        let path = h.config_path().display().to_string();
+        if code {
+            // slot `s0` is written at the 4th line or so of the generated file
+            assert_eq!(run.args[0], "-g");
+            let (file, line) = run.args[1].rsplit_once(':').unwrap();
+            assert_eq!(file, path);
+            assert!(line.parse::<u32>().unwrap() >= 3, "{line}");
+        } else {
+            assert_eq!(run.args, [path]);
+        }
+        h.quit();
+    }
+}
+
+#[test]
+fn a_menu_that_opens_drops_the_message() {
+    let h = Harness::start(&plain());
+    fail_the_up_slot(&h);
+    let _ = wait_regions(&h);
+    h.fake.set_launch_fails(false);
+    h.fake.press("main");
+    h.until("open", || h.state()["open_menu"] == "main");
+    h.fake.release("main");
+    thread::sleep(Duration::from_millis(1800));
+    // nothing re-shows it later
+    let n = h.fake.calls().len();
+    thread::sleep(Duration::from_millis(900));
+    assert_eq!(h.fake.calls().iter().skip(n).filter(|c| matches!(c, Call::ShowPanel(..))).count(), 0);
+    h.quit();
+}

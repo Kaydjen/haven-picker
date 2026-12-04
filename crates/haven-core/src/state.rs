@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use haven_api::config::AppRule;
-use haven_api::{
+use haven_api::{Origin, 
     Capabilities, CliCommand, Config, Dim, DynView, FilterMode, HotkeyBinding, Issue, LogEntry,
     LogLevel, MenuId, MenuView, MonitorInfo, PlatformEvent, PluginId, RequestId, SearchId, Stamp,
     TimerFired, TimerId, TimerSpec, Toast, ToastKind, ToastView, TrailLevel, TrayCommand,
@@ -73,6 +73,11 @@ pub struct State {
     pub(crate) last_view: Option<View>,
     pub(crate) last_tray: Option<TrayStatus>,
     pub(crate) degraded: Vec<String>,
+    /// The slot chosen last (what a failed action is about).
+    pub(crate) last_origin: Option<Origin>,
+    /// Set while the action of a slot is dispatched, so plugin requests remember their slot.
+    pub(crate) cur_origin: Option<Origin>,
+    pub(crate) req_origins: BTreeMap<RequestId, Origin>,
     pub(crate) out: Vec<Effect>,
 }
 
@@ -99,6 +104,9 @@ impl State {
             last_view: None,
             last_tray: None,
             degraded: Vec::new(),
+            last_origin: None,
+            cur_origin: None,
+            req_origins: BTreeMap::new(),
             out: Vec::new(),
         }
     }
@@ -186,6 +194,11 @@ impl State {
             .collect()
     }
 
+    /// The slot chosen last: where the wheel was and where the slot is written in the config.
+    pub fn last_origin(&self) -> Option<&Origin> {
+        self.last_origin.as_ref()
+    }
+
     pub fn capabilities(&self) -> Capabilities {
         self.caps
     }
@@ -243,6 +256,18 @@ impl State {
     /// Shows a toast. While a menu is open the same `key` is shown once per opening. In blind
     /// mode there is no window to show it in: it goes to the log only.
     pub(crate) fn toast(&mut self, key: &str, kind: ToastKind, text: impl Into<String>) {
+        self.toast_full(key, kind, text, None, None);
+    }
+
+    /// A toast with the full error text and the slot it is about (shown when no menu is open).
+    pub(crate) fn toast_full(
+        &mut self,
+        key: &str,
+        kind: ToastKind,
+        text: impl Into<String>,
+        detail: Option<String>,
+        origin: Option<Origin>,
+    ) {
         let text = text.into();
         let open = self.m.mode != MenuMode::Closed;
         if open {
@@ -256,16 +281,15 @@ impl State {
             return;
         }
         if open {
-            self.m.toast = Some(ToastView {
-                kind,
-                text: text.clone(),
-            });
+            self.m.toast = Some(ToastView::plain(kind, text.clone()));
             self.set_timer(TimerKind::ToastHide, TOAST_MS);
         }
         self.emit(Effect::Toast(Toast {
             key: key.to_owned(),
             kind,
             text,
+            detail,
+            origin,
         }));
     }
 
@@ -349,8 +373,13 @@ impl State {
                     "failed",
                     format!("{:?} {}: {}", f.source, f.kind, f.detail),
                 );
-                let text = format!("{}: {}", f.kind.replace('_', " "), f.detail);
-                self.toast(&f.key(), ToastKind::Error, text);
+                let short = short_failure(&f.kind);
+                let text = match &f.origin {
+                    Some(o) => format!("{}: {short}", o.label),
+                    None => capitalise(&short),
+                };
+                let key = f.key();
+                self.toast_full(&key, ToastKind::Error, text, Some(f.detail), f.origin);
             }
             PlatformEvent::ThreadDied { name, .. } => {
                 self.log(LogLevel::Error, "thread", format!("{name} died"));
@@ -517,6 +546,7 @@ impl State {
                 toast: m.toast.clone(),
                 card: None,
                 veil: true,
+                anchor: None,
             },
         }
     }
@@ -584,6 +614,23 @@ impl State {
         self.sync_tray();
         std::mem::take(&mut self.out)
     }
+}
+
+/// What went wrong, in a few plain words, from the failure code.
+fn short_failure(kind: &str) -> String {
+    match kind {
+        "launch" => "could not start the program".to_owned(),
+        "open" => "could not open the target".to_owned(),
+        "inject" => "could not send the keys".to_owned(),
+        "plugin_spawn" => "a plugin did not start".to_owned(),
+        other => other.replace('_', " "),
+    }
+}
+
+fn capitalise(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
 }
 
 /// Applies one message and returns what the outside must do. Pure: no clock, no IO.

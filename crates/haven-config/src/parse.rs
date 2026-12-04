@@ -3,7 +3,7 @@
 use haven_api::{CONFIG_VERSION, Config, Issue, IssueKind, Os, Scope};
 use toml::{Table, Value};
 
-use crate::{keys, merge, validate};
+use crate::{keys, lines, merge, validate};
 
 /// A usable configuration and the non-fatal issues found while loading it.
 #[derive(Debug, Clone, PartialEq)]
@@ -73,6 +73,7 @@ pub fn parse(text: &str, os: Os) -> Result<Parsed, Vec<Issue>> {
         }
     };
 
+    lines::fill_slot_lines(text, &mut config);
     validate::validate(&mut config, os, &mut issues);
     Ok(Parsed { config, issues })
 }

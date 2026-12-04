@@ -22,6 +22,7 @@ pub fn std_monitor(dpi: f32) -> MonitorInfo {
 
 pub fn slot(id: &str, action: ActionSpec) -> Slot {
     Slot {
+        line: None,
         id: id.to_owned(),
         label: None,
         icon: None,

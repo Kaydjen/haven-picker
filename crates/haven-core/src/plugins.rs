@@ -327,6 +327,7 @@ impl State {
             self.cancel_timer(&TimerKind::RequestDeadline(req));
             self.cancel_timer(&TimerKind::RequestGrace(req));
         }
+        self.req_origins.remove(&req);
     }
 
     fn on_plugin_error(&mut self, id: &PluginId, req: RequestId, msg: &str) {
@@ -342,11 +343,17 @@ impl State {
         match kind {
             InFlight::Search(search) => self.search_plugin_done(id, search),
             InFlight::Invoke | InFlight::Activate => {
-                self.plugin_toast(
-                    id,
-                    &format!("error:{}", req.0),
+                let origin = self.req_origins.remove(&req);
+                let text = match &origin {
+                    Some(o) => format!("{}: the plugin reported an error", o.label),
+                    None => format!("{id} reported an error"),
+                };
+                self.toast_full(
+                    &format!("plugin:{id}:error:{}", req.0),
                     ToastKind::Error,
-                    format!("{id}: {msg}"),
+                    text,
+                    Some(format!("{id}: {msg}")),
+                    origin,
                 );
             }
         }
@@ -600,6 +607,16 @@ impl State {
         self.call_when_ready(id, PluginCall::Activate { search, item });
     }
 
+    /// A request made for a slot remembers it, to tell the user which slot failed.
+    fn remember_origin(&mut self, req: RequestId) {
+        if let Some(o) = self.cur_origin.clone() {
+            if self.req_origins.len() >= 32 {
+                self.req_origins.clear();
+            }
+            self.req_origins.insert(req, o);
+        }
+    }
+
     fn call_when_ready(&mut self, id: &PluginId, call: PluginCall) {
         let state = self
             .plugins
@@ -623,11 +640,13 @@ impl State {
             }
             Some(PluginState::Ready) => {
                 let req = self.new_req();
+                self.remember_origin(req);
                 self.send_call(id, req, call);
             }
             Some(PluginState::NotSpawned | PluginState::Starting | PluginState::Restarting(_)) => {
                 self.ensure_started(id);
                 let req = self.new_req();
+                self.remember_origin(req);
                 self.sup(id).queue.push((req, call));
                 self.set_timer(TimerKind::InvokeWait(id.clone(), req), INVOKE_MS);
             }

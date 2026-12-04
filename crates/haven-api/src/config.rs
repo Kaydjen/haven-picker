@@ -175,6 +175,9 @@ pub struct Slot {
     /// Set by validation: dimmed with this reason, never hidden.
     #[serde(skip_deserializing)]
     pub disabled: Option<String>,
+    /// Line of the slot in `config.toml`; set by the parser, `None` for built-in slots.
+    #[serde(skip)]
+    pub line: Option<u32>,
 }
 
 fn one() -> f32 {

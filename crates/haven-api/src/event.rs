@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::{MenuId, PluginId, RequestId, TimerId};
 use crate::input::{EnvEvent, HotkeyEvent, KeyEvent, PointerDelta};
+use crate::payload::Origin;
 use crate::time::Stamp;
 
 /// The adapter or thread a report comes from.
@@ -29,13 +30,16 @@ pub enum Component {
 
 /// An adapter could not do what it was asked. The core decides: toast (deduped by `key()`),
 /// plugin state change, log.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Failure {
     pub source: Component,
     /// Short stable code, e.g. `hotkey_registration`, `spawn`.
     pub kind: String,
     pub detail: String,
     pub at: Stamp,
+    /// The slot the failed action came from, when it came from one.
+    #[serde(default)]
+    pub origin: Option<Origin>,
 }
 
 impl Failure {
@@ -68,6 +72,8 @@ pub enum TrayCommand {
 pub enum UiEvent {
     CardButton { card: RequestId, button: String },
     CardDismissed { card: RequestId },
+    /// The pointer entered or left the panel while it takes the mouse (a message or a card).
+    PanelHover { inside: bool },
 }
 
 /// Commands from the single-instance pipe (`haven open|close|reload|quit|state`).

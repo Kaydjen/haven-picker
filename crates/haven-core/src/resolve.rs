@@ -64,6 +64,8 @@ pub struct ResolvedSlot {
     pub action: Option<ResolvedAction>,
     pub quick_key: Option<String>,
     pub disabled: Option<String>,
+    /// Line of the slot in `config.toml`.
+    pub line: Option<u32>,
 }
 
 impl ResolvedSlot {
@@ -234,6 +236,7 @@ fn build_wheel(slots: &[Slot], p: &WheelParams<'_>, depth: usize) -> Wheel {
             action,
             quick_key: slot.quick_key.as_ref().map(|k| k.to_lowercase()),
             disabled,
+            line: slot.line,
         });
     }
     Wheel {

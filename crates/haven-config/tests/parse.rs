@@ -559,3 +559,40 @@ typing = "on"
     let json = serde_json::to_string(&cfg).unwrap();
     assert!(json.contains("\"type\":\"run\""));
 }
+
+#[test]
+fn slots_know_their_line_in_the_file() {
+    let text = "version = 1\n\
+[menus.main]\n\
+hotkey = \"Ctrl+Alt+Space\"\n\
+[[menus.main.slots]]\n\
+id = \"a\"\n\
+action = { type = \"run\", exe = \"a.exe\" }\n\
+[[menus.main.slots]]\n\
+id = \"sub\"\n\
+action = { type = \"submenu\", items = [\n\
+  { id = \"s0\", action = { type = \"run\", exe = \"x.exe\" } },\n\
+  { id = \"s1\", action = { type = \"run\", exe = \"x.exe\" } },\n\
+  { id = \"s2\", action = { type = \"run\", exe = \"x.exe\" } },\n\
+  { id = \"s3\", action = { type = \"run\", exe = \"x.exe\" } },\n\
+] }\n\
+[[menus.main.slots]]\n\
+id = \"c\"\n\
+action = { type = \"run\", exe = \"c.exe\" }\n\
+[[menus.main.slots]]\n\
+id = \"d\"\n\
+action = { type = \"run\", exe = \"d.exe\" }\n";
+    let (cfg, _) = ok(text);
+    let slots = &cfg.menus["main"].slots;
+    let lines: Vec<_> = slots.iter().map(|s| s.line).collect();
+    // the header line of each slot table, or its first key
+    assert!(matches!(lines[0], Some(4 | 5)), "{lines:?}");
+    assert!(matches!(lines[1], Some(7 | 8)), "{lines:?}");
+    assert!(matches!(lines[2], Some(15 | 16)), "{lines:?}");
+    assert!(matches!(lines[3], Some(18 | 19)), "{lines:?}");
+    let Some(haven_api::ActionSpec::Submenu { items }) = &slots[1].action else {
+        panic!("submenu")
+    };
+    assert_eq!(items[0].line, Some(10));
+    assert_eq!(items[3].line, Some(13));
+}

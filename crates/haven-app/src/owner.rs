@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 use crossbeam_channel as xb;
 use haven_api::{
     ActionSpec, Builtin, CardButton, CardView, Clock, CliCommand, Completion, Component, Config,
-    Failure, ForegroundInfo, FullscreenKind, Inject, InjectRequest, Issue, LogLevel,
-    Os, PlatformEvent, PluginId, RequestId, Severity, Sink, Stamp, ToastKind, ToastView, UiEvent,
-    View, ViewMode, filter_key,
+    Failure, ForegroundInfo, FullscreenKind, Inject, InjectRequest, Issue, LogLevel, Origin, Os,
+    PlatformEvent, PluginId, RequestId, Severity, Sink, Stamp, ToastKind, ToastView, UiEvent, View,
+    ViewMode, filter_key, CLOSE_BUTTON, OPEN_BUTTON,
 };
 use haven_config::io::{ConfigDirs, Loaded, Source, load_with};
 use haven_core::{
@@ -55,11 +55,30 @@ pub struct OwnerInit {
     pub trace: Arc<Trace>,
     /// Wait before plugins that want it are started in the background.
     pub prestart_delay: Duration,
+    pub note_time: Duration,
+}
+
+/// A message about a failed action, drawn alone where the wheel was.
+struct Note {
+    id: u64,
+    kind: ToastKind,
+    text: String,
+    detail: Option<String>,
+    origin: Option<Origin>,
+    hovered: bool,
+    /// Generation of the running timer; a restart on leave makes a new one.
+    generation: u64,
+    timer: u64,
+}
+
+/// What a details card is about: which slot, for "Edit slot".
+struct ErrorCard {
+    origin: Option<Origin>,
 }
 
 struct Card {
     id: RequestId,
-    plugin: HostId,
+    plugin: Option<HostId>,
     call_id: Option<Id>,
     title: String,
     body: String,
@@ -67,6 +86,7 @@ struct Card {
     /// `Some` for `host.menu.show`: the rows, to run the action of the chosen one.
     items: Option<Vec<MenuItem>>,
     timer: u64,
+    error: Option<ErrorCard>,
 }
 
 pub struct Owner {
@@ -95,6 +115,10 @@ pub struct Owner {
     /// Plugin revision the last prewarm was made for.
     prewarm_rev: u64,
     toast: Option<(u64, ToastView)>,
+    note: Option<Note>,
+    pending_note: Option<(ToastKind, String, Option<String>, Option<Origin>)>,
+    /// Monitor and point of the wheel a message or its card belongs to.
+    place: Option<(Option<haven_api::MonitorInfo>, haven_api::Point)>,
     /// The mouse cursor is hidden by us right now.
     cursor_hidden: bool,
     /// The menu that is open reads the pointer from Raw Input only (a game owns the cursor).
@@ -102,6 +126,7 @@ pub struct Owner {
     next_id: u64,
     was_open: bool,
     prestart_delay: Duration,
+    note_time: Duration,
     stopping: bool,
     last_tray: Option<haven_api::TrayStatus>,
     trace: Arc<Trace>,
@@ -126,6 +151,7 @@ impl Owner {
             os,
             trace,
             prestart_delay,
+            note_time,
         } = init;
         let clock = backend.info.clock();
         let caps = backend.info.capabilities();
@@ -179,11 +205,15 @@ impl Owner {
             card_hook: false,
             prewarm_rev: 0,
             toast: None,
+            note: None,
+            pending_note: None,
+            place: None,
             cursor_hidden: false,
             raw_pointer: false,
             next_id: OWN_IDS,
             was_open: false,
             prestart_delay,
+            note_time,
             stopping: false,
             last_tray: None,
             trace,
@@ -321,6 +351,11 @@ impl Owner {
         }
         self.sync_card_hook();
         self.sync_cursor();
+        if self.state.mode() == MenuMode::Closed
+            && let Some((kind, text, detail, origin)) = self.pending_note.take()
+        {
+            self.show_note(kind, text, detail, origin);
+        }
         if self.prewarm_rev != self.state.plugin_rev() && self.state.mode() == MenuMode::Closed {
             // a plugin changed state: its slots look different now
             self.refresh_prewarm();
@@ -368,6 +403,7 @@ impl Owner {
             kind: kind.to_owned(),
             detail,
             at,
+            origin: None,
         })));
     }
 
@@ -378,7 +414,7 @@ impl Owner {
             Effect::Overlay(cmd) => {
                 let hide = matches!(cmd, haven_api::OverlayCmd::Hide);
                 self.render.send(RenderCmd::Overlay(cmd));
-                if hide && (self.card.is_some() || self.toast.is_some()) {
+                if hide && (self.card.is_some() || self.toast.is_some() || self.note.is_some()) {
                     self.push_view();
                 }
             }
@@ -422,15 +458,15 @@ impl Owner {
             }
             Effect::Run(a) => {
                 self.show_cursor();
-                self.workers.submit(Job::Run(a));
+                self.workers.submit_for(Job::Run(a), self.state.last_origin().cloned());
             }
             Effect::Open(t) => {
                 self.show_cursor();
-                self.workers.submit(Job::Open(t));
+                self.workers.submit_for(Job::Open(t), self.state.last_origin().cloned());
             }
             Effect::Inject(r) => {
                 self.show_cursor();
-                self.workers.submit(Job::Inject(r));
+                self.workers.submit_for(Job::Inject(r), self.state.last_origin().cloned());
             }
             Effect::ReadSelection(r) => {
                 self.show_cursor();
@@ -442,8 +478,14 @@ impl Owner {
             }
             Effect::Toast(t) => {
                 // An open menu shows the toast itself; otherwise the app draws it alone.
-                if self.state.mode() == MenuMode::Closed {
-                    self.app_toast(t.kind, t.text);
+                match self.state.mode() {
+                    MenuMode::Closed if t.kind == ToastKind::Info => self.app_toast(t.kind, t.text),
+                    MenuMode::Closed => self.show_note(t.kind, t.text, t.detail, t.origin),
+                    // a failure that comes while the chosen slot still flashes waits for the close
+                    MenuMode::Closing if t.kind != ToastKind::Info => {
+                        self.pending_note = Some((t.kind, t.text, t.detail, t.origin));
+                    }
+                    _ => {}
                 }
             }
             Effect::Tray(s) => {
@@ -564,6 +606,10 @@ impl Owner {
             // A menu opened over a card nobody answered: the card is dropped.
             self.resolve_card(None);
         }
+        if open && !self.was_open {
+            self.note_clear();
+            self.place = None;
+        }
         self.was_open = open;
         self.last_view = view;
         self.push_view();
@@ -586,6 +632,24 @@ impl Owner {
             && let Some((_, t)) = &self.toast
         {
             v.dynamic.toast = Some(t.clone());
+        }
+        if v.dynamic.toast.is_none()
+            && let Some(n) = &self.note
+        {
+            v.dynamic.toast = Some(ToastView {
+                kind: n.kind,
+                text: n.text.clone(),
+                id: n.id,
+                closable: true,
+                hovered: n.hovered,
+            });
+        }
+        if v.menu.is_none()
+            && let Some((monitor, centre)) = &self.place
+            && (v.dynamic.card.is_some() || v.dynamic.toast.is_some())
+        {
+            v.dynamic.monitor.clone_from(monitor);
+            v.dynamic.anchor = Some(*centre);
         }
         if v.dynamic.monitor.is_none() && (v.dynamic.card.is_some() || v.dynamic.toast.is_some()) {
             // Nothing is open: a card or a toast sits on the primary monitor (its DPI and work
@@ -612,7 +676,7 @@ impl Owner {
 
     fn show_card(
         &mut self,
-        plugin: HostId,
+        plugin: Option<HostId>,
         call_id: Option<Id>,
         title: String,
         body: String,
@@ -633,6 +697,7 @@ impl Owner {
             buttons,
             items,
             timer,
+            error: None,
         });
         self.sync_card_hook();
         self.push_view();
@@ -686,10 +751,18 @@ impl Owner {
             Some(_) => json!({ "selected": clicked }),
             None => json!({ "clicked": clicked }),
         };
-        if let Some(id) = card.call_id.clone()
-            && let Err(e) = host.respond(&card.plugin, id, Ok(reply))
+        if let (Some(id), Some(plugin)) = (card.call_id.clone(), &card.plugin)
+            && let Err(e) = host.respond(plugin, id, Ok(reply))
         {
-            tracing::debug!(target: "plugin", "{}: card answer not delivered: {e}", card.plugin);
+            tracing::debug!(target: "plugin", "{plugin}: card answer not delivered: {e}");
+        }
+        if let Some(err) = &card.error {
+            match clicked {
+                Some("log") => self.open_log(),
+                Some("slot") => self.edit_slot(err.origin.as_ref()),
+                _ => {}
+            }
+            self.place = None;
         }
         self.sync_card_hook();
         if let (Some(items), Some(chosen)) = (&card.items, clicked)
@@ -708,10 +781,168 @@ impl Owner {
         let (card, button) = match event {
             UiEvent::CardButton { card, button } => (*card, Some(button.as_str())),
             UiEvent::CardDismissed { card } => (*card, None),
+            UiEvent::PanelHover { inside } => {
+                self.note_hover(*inside);
+                return;
+            }
         };
-        if self.card.as_ref().is_some_and(|c| c.id == card) {
-            self.resolve_card(button);
+        if self.note.as_ref().is_some_and(|n| n.id == card.0) {
+            match button {
+                Some(OPEN_BUTTON) => self.open_details(),
+                Some(CLOSE_BUTTON) | None => self.note_clear_and_show(),
+                Some(_) => {}
+            }
+            return;
         }
+        if self.card.as_ref().is_some_and(|c| c.id == card) {
+            self.resolve_card(button.filter(|b| *b != CLOSE_BUTTON));
+        }
+    }
+
+    // ---- error messages ----
+
+    /// A message about a failure, drawn where the wheel was, for a few seconds.
+    fn show_note(
+        &mut self,
+        kind: ToastKind,
+        text: String,
+        detail: Option<String>,
+        origin: Option<Origin>,
+    ) {
+        let exclusive = self
+            .foreground
+            .as_ref()
+            .is_some_and(|f| f.fullscreen == FullscreenKind::Exclusive);
+        if exclusive {
+            // a window would take the game out of exclusive full screen
+            self.backend.get().tray.balloon(kind, &text);
+            return;
+        }
+        self.note_clear();
+        self.next_id += 1;
+        let id = self.next_id;
+        self.place = origin.as_ref().map(|o| (o.monitor.clone(), o.centre));
+        self.note = Some(Note {
+            id,
+            kind,
+            text,
+            detail,
+            origin,
+            hovered: false,
+            generation: 0,
+            timer: 0,
+        });
+        self.note_timer();
+        self.push_view();
+    }
+
+    /// (Re)starts the 5 seconds of the message.
+    fn note_timer(&mut self) {
+        let Some(n) = self.note.as_mut() else { return };
+        if n.timer != 0 {
+            self.scheduler.cancel_app(n.timer);
+        }
+        n.generation += 1;
+        n.timer = self
+            .scheduler
+            .after(AppTimer::NoteHide(n.generation), self.note_time);
+    }
+
+    /// The pointer is over the message: the time stands still; it starts again on leave.
+    fn note_hover(&mut self, inside: bool) {
+        let Some(n) = self.note.as_mut() else { return };
+        if n.hovered == inside {
+            return;
+        }
+        n.hovered = inside;
+        if inside {
+            if n.timer != 0 {
+                self.scheduler.cancel_app(n.timer);
+                n.timer = 0;
+            }
+        } else {
+            self.note_timer();
+        }
+        self.push_view();
+    }
+
+    fn note_clear(&mut self) {
+        if let Some(n) = self.note.take()
+            && n.timer != 0
+        {
+            self.scheduler.cancel_app(n.timer);
+        }
+    }
+
+    fn note_clear_and_show(&mut self) {
+        self.note_clear();
+        if self.card.is_none() {
+            self.place = None;
+        }
+        self.push_view();
+    }
+
+    /// A click on the message: the details card (short reason, the full text, two buttons).
+    fn open_details(&mut self) {
+        let Some(n) = self.note.take() else { return };
+        if n.timer != 0 {
+            self.scheduler.cancel_app(n.timer);
+        }
+        let mut buttons = vec![CardButton {
+            id: "log".to_owned(),
+            label: "Open log".to_owned(),
+        }];
+        if n.origin.is_some() {
+            buttons.push(CardButton {
+                id: "slot".to_owned(),
+                label: "Edit slot".to_owned(),
+            });
+        }
+        let body = n.detail.unwrap_or_else(|| n.text.clone());
+        let place = self.place.clone();
+        self.show_card(None, None, n.text, body, buttons, None);
+        if let Some(c) = &mut self.card {
+            c.error = Some(ErrorCard { origin: n.origin });
+        }
+        self.place = place;
+        self.push_view();
+    }
+
+    /// The current log file with the default program; the log folder when there is no file yet.
+    fn open_log(&mut self) {
+        let file = self.dirs.log_file();
+        let target = if file.exists() {
+            file
+        } else {
+            self.dirs.state_dir()
+        };
+        self.workers.submit(Job::Open(target.display().to_string()));
+    }
+
+    /// `config.toml` at the line of the slot: in VS Code when `code` is found, else Notepad.
+    fn edit_slot(&mut self, origin: Option<&Origin>) {
+        let file = self.dirs.config_file().display().to_string();
+        let line = origin.and_then(|o| o.line);
+        let have_code = self.backend.get().finder.exists("code");
+        let (exe, args, shell) = if have_code {
+            let target = line.map_or_else(|| file.clone(), |l| format!("{file}:{l}"));
+            ("code", vec!["-g".to_owned(), target], Some(haven_api::ShellKind::Cmd))
+        } else {
+            ("notepad.exe", vec![file], None)
+        };
+        self.workers.submit(Job::Run(haven_api::RunAction {
+            exe: exe.to_owned(),
+            args,
+            cwd: None,
+            env: std::collections::BTreeMap::new(),
+            window: have_code.then_some(haven_api::WindowMode::Hidden),
+            elevate: false,
+            if_running: None,
+            wait: false,
+            detach: true,
+            shell,
+            stdout: None,
+        }));
     }
 
     fn app_toast(&mut self, kind: ToastKind, text: String) {
@@ -727,7 +958,7 @@ impl Owner {
         }
         self.next_id += 1;
         let n = self.next_id;
-        self.toast = Some((n, ToastView { kind, text }));
+        self.toast = Some((n, ToastView::plain(kind, text)));
         self.scheduler
             .after(AppTimer::ToastHide(n), Duration::from_millis(TOAST_MS));
         self.push_view();
@@ -739,6 +970,15 @@ impl Owner {
             AppTimer::CardTimeout(id) => {
                 if self.card.as_ref().is_some_and(|c| c.id == id) {
                     self.resolve_card(None);
+                }
+            }
+            AppTimer::NoteHide(generation) => {
+                if self.note.as_ref().is_some_and(|n| n.generation == generation && !n.hovered) {
+                    self.note = None;
+                    if self.card.is_none() {
+                        self.place = None;
+                    }
+                    self.push_view();
                 }
             }
             AppTimer::ToastHide(n) => {
@@ -963,7 +1203,7 @@ impl Owner {
                         label: i.label.clone(),
                     })
                     .collect();
-                self.show_card(plugin.clone(), call_id, String::new(), String::new(), buttons, Some(items));
+                self.show_card(Some(plugin.clone()), call_id, String::new(), String::new(), buttons, Some(items));
             }
             HostRequest::CardShow {
                 title,
@@ -977,7 +1217,7 @@ impl Owner {
                         label: b.label,
                     })
                     .collect();
-                self.show_card(plugin.clone(), call_id, title, body, buttons, None);
+                self.show_card(Some(plugin.clone()), call_id, title, body, buttons, None);
             }
             HostRequest::Log { level, message } => {
                 let id = plugin;

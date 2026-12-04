@@ -27,6 +27,8 @@ pub struct RunOptions {
     pub trace_latency: bool,
     /// Wait before plugins that want it start in the background.
     pub prestart_delay: Duration,
+    /// How long an error message stays when the pointer is not on it.
+    pub note_time: Duration,
 }
 
 impl RunOptions {
@@ -38,6 +40,7 @@ impl RunOptions {
             debounce: Duration::from_millis(150),
             trace_latency: false,
             prestart_delay: Duration::from_secs(10),
+            note_time: Duration::from_secs(5),
         }
     }
 }
@@ -100,6 +103,7 @@ fn serve(options: &RunOptions, backend: Backend) -> Result<RunOutcome, AppError>
         os: options.os,
         trace,
         prestart_delay: options.prestart_delay,
+        note_time: options.note_time,
     })
     .map_err(AppError::Start)?;
     let server = IpcServer::start(&options.instance, inbox.clone())?;

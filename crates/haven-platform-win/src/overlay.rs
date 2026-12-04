@@ -7,8 +7,8 @@ use std::ptr;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use haven_api::{
-    Overlay, PixelBuffer, Placement, PlatformError, PlatformEvent, PlatformResult, Point, Rect,
-    RequestId, Sink, Surface, UiEvent,
+    OPEN_BUTTON, Overlay, PixelBuffer, Placement, PlatformError, PlatformEvent, PlatformResult,
+    Point, Rect, RequestId, Sink, Surface, UiEvent,
 };
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
@@ -18,12 +18,15 @@ use windows_sys::Win32::Graphics::Gdi::{
     HDC, HGDIOBJ, ReleaseDC, SelectObject,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_LBUTTON,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW,
-    GetWindowRect, HWND_TOPMOST, LWA_ALPHA, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
+    GetCursorPos, GetWindowRect, HWND_TOPMOST, LWA_ALPHA, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowLongPtrW,
     SetWindowPos, ULW_ALPHA, UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_POPUP,
 };
 
@@ -39,6 +42,8 @@ const SLOT_PANEL: usize = MAX_LEVELS;
 const SLOTS: usize = MAX_LEVELS + 1;
 /// TOPMOST re-assert period while shown.
 const REASSERT_MS: u32 = 4;
+/// `WM_MOUSELEAVE` (the binding crate does not export it).
+const WM_MOUSELEAVE: u32 = 0x02A3;
 /// Period while a window keeps fighting for the top: the game asserts once per frame, so the
 /// longer the gap after its assert, the likelier a frame is composed with the menu underneath.
 const FIGHT_MS: u32 = 1;
@@ -85,6 +90,12 @@ pub struct HitRegion {
     pub rect: Rect,
     pub card: RequestId,
     pub button: String,
+}
+
+/// A panel that is not a self-closing message (it has no `OPEN_BUTTON` area) is closed by a
+/// click anywhere outside of it.
+pub fn dismisses_on_outside_click(regions: &[HitRegion]) -> bool {
+    !regions.is_empty() && regions.iter().all(|r| r.button != OPEN_BUTTON)
 }
 
 /// The region under a client point, last one wins (drawn on top).
@@ -199,6 +210,10 @@ struct State {
     monitor: Option<RECT>,
     bufs: Bufs,
     regions: Vec<HitRegion>,
+    /// `TrackMouseEvent` is armed: the pointer is over the panel.
+    hovering: bool,
+    /// The left button was down at the last tick (for the edge).
+    button_was_down: bool,
     sink: Arc<SinkCell>,
     shared: Arc<Shared>,
     class: Vec<u16>,
@@ -543,6 +558,39 @@ impl State {
         }
     }
 
+    fn post_hover(&self, inside: bool) {
+        self.sink.post(PlatformEvent::Ui {
+            event: UiEvent::PanelHover { inside },
+            at: haven_api::Clock::now(&*self.shared.clock),
+        });
+    }
+
+    /// A card closes when the left button goes down outside of it (the click is not swallowed).
+    fn poll_outside_click(&mut self) {
+        let s = &self.slots[SLOT_PANEL];
+        if !s.visible || !dismisses_on_outside_click(&self.regions) {
+            self.button_was_down = false;
+            return;
+        }
+        // SAFETY: plain queries; the point is written to a local.
+        let (down, pt) = unsafe {
+            let mut pt: POINT = std::mem::zeroed();
+            let ok = GetCursorPos(&raw mut pt) != 0;
+            (GetAsyncKeyState(i32::from(VK_LBUTTON)) < 0, ok.then_some(pt))
+        };
+        let edge = down && !self.button_was_down;
+        self.button_was_down = down;
+        let (Some(pt), true) = (pt, edge) else { return };
+        let (w, h) = self.bufs()[SLOT_PANEL].as_ref().map_or((0, 0), |d| (d.w, d.h));
+        let inside = pt.x >= s.x && pt.x < s.x + w && pt.y >= s.y && pt.y < s.y + h;
+        if !inside && let Some(r) = self.regions.first() {
+            self.sink.post(PlatformEvent::Ui {
+                event: UiEvent::CardDismissed { card: r.card },
+                at: haven_api::Clock::now(&*self.shared.clock),
+            });
+        }
+    }
+
     fn any_visible(&self) -> bool {
         self.slots.iter().any(|s| s.visible)
     }
@@ -599,6 +647,24 @@ impl Handler for State {
                 }
                 Some(0)
             }
+            WM_MOUSEMOVE if hwnd as usize == self.slots[SLOT_PANEL].hwnd && !self.hovering => {
+                let mut t = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                // SAFETY: asks for one WM_MOUSELEAVE of our own window.
+                unsafe { TrackMouseEvent(&raw mut t) };
+                self.hovering = true;
+                self.post_hover(true);
+                None
+            }
+            WM_MOUSELEAVE if hwnd as usize == self.slots[SLOT_PANEL].hwnd => {
+                self.hovering = false;
+                self.post_hover(false);
+                Some(0)
+            }
             _ => None,
         }
     }
@@ -609,6 +675,7 @@ impl Handler for State {
     }
 
     fn tick(&mut self) {
+        self.poll_outside_click();
         let Some(m) = self.monitor else { return };
         // SAFETY: plain queries on the foreground window, rectangle written to a local.
         let (fg, topmost, covers) = unsafe {
@@ -671,6 +738,8 @@ impl WinOverlay {
                 monitor: None,
                 bufs: b,
                 regions: Vec::new(),
+                hovering: false,
+                button_was_down: false,
                 sink: s,
                 shared: sh,
                 class: Vec::new(),
@@ -685,6 +754,9 @@ impl WinOverlay {
     pub fn set_panel_regions(&self, regions: Vec<HitRegion>) {
         let _ = self.thread.call(move |s| {
             s.set_panel_transparent(regions.is_empty());
+            if regions.is_empty() {
+                s.hovering = false;
+            }
             s.regions = regions;
         });
     }
@@ -801,6 +873,18 @@ mod tests {
         assert_eq!((r.left, r.top, r.right, r.bottom), (0, 10, 15, 16));
         assert!(clamp_dirty(&Rect::new(200.0, 0.0, 10.0, 10.0), 100, 100).is_none());
         assert!(clamp_dirty(&Rect::new(0.0, 0.0, 0.0, 10.0), 100, 100).is_none());
+    }
+
+    #[test]
+    fn only_cards_close_on_an_outside_click() {
+        let region = |button: &str| HitRegion {
+            rect: Rect::new(0.0, 0.0, 10.0, 10.0),
+            card: RequestId(1),
+            button: button.into(),
+        };
+        assert!(!dismisses_on_outside_click(&[]));
+        assert!(dismisses_on_outside_click(&[region("a"), region("haven:close")]));
+        assert!(!dismisses_on_outside_click(&[region("haven:open"), region("haven:close")]));
     }
 
     #[test]

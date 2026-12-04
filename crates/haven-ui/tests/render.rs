@@ -228,7 +228,9 @@ fn panel_card_returns_button_rects() {
     let (w, h) = lay.size_px(2.25);
     let mut b = Buf::new(w, h);
     let f = p.render(&d, &th, 2.25, &mut b.pb());
-    assert_eq!(f.buttons.len(), 3, "at most three buttons");
+    // at most three buttons, then the close cross
+    assert_eq!(f.buttons.len(), 4, "{:?}", f.buttons);
+    assert_eq!(f.buttons[3].0, haven_api::CLOSE_BUTTON);
     for (_, r) in &f.buttons {
         assert!(r.x >= 0.0 && r.y >= 0.0 && r.x + r.w <= w as f32 && r.y + r.h <= h as f32);
     }
@@ -265,10 +267,7 @@ fn panel_search_and_toast_stack_without_overlap() {
             rows,
             selected: Some(9),
         }),
-        toast: Some(ToastView {
-            kind: ToastKind::Error,
-            text: "x".into(),
-        }),
+        toast: Some(ToastView::plain(ToastKind::Error, "x")),
         ..DynView::default()
     };
     let lay = p.layout(&d, &th);
@@ -312,4 +311,59 @@ fn wheel_has_an_opaque_base_so_gaps_never_show_the_background() {
         assert!(u16::from(prev) <= u16::from(a) + 9 && a <= prev.saturating_add(9), "r {r}: {prev} -> {a}");
         prev = a;
     }
+}
+
+#[test]
+fn a_closable_message_has_a_body_and_a_cross_area() {
+    let Some(fonts) = demo::load_fonts() else {
+        return;
+    };
+    let mut p = PanelRenderer::new(Arc::new(fonts), Box::new(FsIcons::default())).expect("panel");
+    let th = Theme::default();
+    let mut toast = ToastView::plain(ToastKind::Error, "Terminal: could not start the program");
+    toast.id = 9;
+    toast.closable = true;
+    let d = DynView {
+        toast: Some(toast.clone()),
+        ..DynView::default()
+    };
+    let lay = p.layout(&d, &th);
+    let (w, h) = lay.size_px(1.0);
+    let mut b = Buf::new(w, h);
+    let f = p.render(&d, &th, 1.0, &mut b.pb());
+    let ids: Vec<&str> = f.buttons.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(ids, [haven_api::OPEN_BUTTON, haven_api::CLOSE_BUTTON]);
+    let (body, cross) = (&f.buttons[0].1, &f.buttons[1].1);
+    assert!(cross.x > body.x + body.w / 2.0, "the cross is at the right end");
+    assert!(cross.x + cross.w <= body.x + body.w + 0.5);
+    // a plain toast takes no mouse
+    let plain = DynView {
+        toast: Some(ToastView::plain(ToastKind::Info, "ok")),
+        ..DynView::default()
+    };
+    let f = p.render(&plain, &th, 1.0, &mut b.pb());
+    assert_eq!(f.buttons.len(), 0);
+}
+
+#[test]
+fn a_long_card_body_is_cut_to_a_few_lines() {
+    let Some(fonts) = demo::load_fonts() else {
+        return;
+    };
+    let p = PanelRenderer::new(Arc::new(fonts), Box::new(FsIcons::default())).expect("panel");
+    let th = Theme::default();
+    let card = |body: String| DynView {
+        card: Some(CardView {
+            card: RequestId(1),
+            title: "t".into(),
+            body,
+            buttons: Vec::new(),
+        }),
+        ..DynView::default()
+    };
+    let short = p.layout(&card("one line".into()), &th).height;
+    let long = p.layout(&card("word ".repeat(2000)), &th).height;
+    let longer = p.layout(&card("word ".repeat(4000)), &th).height;
+    assert!(long > short);
+    assert!((long - longer).abs() < 0.01, "capped: {long} vs {longer}");
 }

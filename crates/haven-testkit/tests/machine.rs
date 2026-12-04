@@ -1323,6 +1323,7 @@ fn failures_become_deduped_toasts() {
         kind: "spawn".into(),
         detail: "not found".into(),
         at,
+        origin: None,
     };
     let fx = s.send(Msg::Platform(haven_api::PlatformEvent::Failed(f.clone())));
     assert_eq!(Sim::toasts(&fx).len(), 1);
@@ -1366,4 +1367,54 @@ fn plugin_slot_dim_follows_plugin_state() {
     s.plugin_ready("demo");
     assert_eq!(dim_of(&s), Some(None));
     let _ = plugin_action("demo", "act");
+}
+
+#[test]
+fn a_failed_action_says_which_slot_and_keeps_the_full_text_apart() {
+    each_caps(|caps| {
+        let mut s = Sim::new(caps);
+        open_sticky(&mut s);
+        let centre = s.state.origin();
+        s.aim(0.0, 80.0);
+        assert_eq!(s.state.mode(), MenuMode::Closing);
+        s.advance(500);
+        assert_eq!(s.state.mode(), MenuMode::Closed);
+        let origin = s.state.last_origin().cloned().expect("the chosen slot");
+        assert_eq!((origin.menu.as_str(), origin.slot.as_str()), ("main", "s0"));
+        assert_eq!(origin.centre, centre, "where the wheel was");
+        assert!(origin.monitor.is_some());
+        let at = s.stamp();
+        let f = haven_api::Failure {
+            source: haven_api::Component::Launcher,
+            kind: "launch".into(),
+            detail: "s0.exe: spawn: Windows error 2".into(),
+            at,
+            origin: Some(origin.clone()),
+        };
+        let fx = s.send(Msg::Platform(haven_api::PlatformEvent::Failed(f)));
+        let t = Sim::toasts(&fx);
+        assert_eq!(t.len(), 1);
+        assert_eq!(t[0].kind, ToastKind::Error);
+        assert_eq!(t[0].text, "s0: could not start the program");
+        assert_eq!(t[0].detail.as_deref(), Some("s0.exe: spawn: Windows error 2"));
+        assert_eq!(t[0].origin.as_ref(), Some(&origin));
+    });
+}
+
+#[test]
+fn a_failure_without_a_slot_has_a_short_capitalised_text_and_no_origin() {
+    let mut s = Sim::new(Capabilities::default());
+    let at = s.stamp();
+    let f = haven_api::Failure {
+        source: haven_api::Component::Launcher,
+        kind: "plugin_spawn".into(),
+        detail: "demo: cannot start".into(),
+        at,
+        origin: None,
+    };
+    let fx = s.send(Msg::Platform(haven_api::PlatformEvent::Failed(f)));
+    let t = Sim::toasts(&fx);
+    assert_eq!(t[0].text, "A plugin did not start");
+    assert_eq!(t[0].detail.as_deref(), Some("demo: cannot start"));
+    assert!(t[0].origin.is_none());
 }

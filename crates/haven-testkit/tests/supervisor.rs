@@ -384,7 +384,11 @@ fn an_error_answer_becomes_a_toast() {
     let t = Sim::toasts(&fx);
     assert_eq!(t.len(), 1);
     assert_eq!(t[0].kind, ToastKind::Error);
-    assert!(t[0].text.contains("no network"));
+    assert!(!t[0].text.contains("no network"), "the short text stays short");
+    assert!(t[0].detail.as_deref().is_some_and(|d| d.contains("no network")));
+    let origin = t[0].origin.as_ref().expect("the slot that asked");
+    assert_eq!((origin.menu.as_str(), origin.slot.as_str()), ("main", "plug"));
+    assert!(t[0].text.contains(&origin.label));
     assert_eq!(state(&s), PluginState::Ready);
 }
 

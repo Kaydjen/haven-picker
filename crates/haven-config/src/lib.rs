@@ -12,6 +12,7 @@ pub mod defaults;
 mod exes;
 pub mod io;
 mod keys;
+mod lines;
 mod merge;
 mod parse;
 mod validate;
