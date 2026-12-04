@@ -3,8 +3,10 @@
 use haven_api::{Issue, IssueKind, Scope, THEME_SECTIONS};
 use toml::{Table, Value};
 
-const TOP: &[&str] = &["version", "tuning", "theme", "menus", "apps", "plugins"];
-const TUNING: &[&str] = &[
+/// Keys accepted in this table.
+pub const TOP: &[&str] = &["version", "tuning", "theme", "menus", "apps", "plugins"];
+/// Keys accepted in this table.
+pub const TUNING: &[&str] = &[
     "dead_zone",
     "launch_at",
     "tap_ms",
@@ -19,7 +21,8 @@ const TUNING: &[&str] = &[
     "same_hotkey",
     "hide_cursor",
 ];
-const MENU: &[&str] = &[
+/// Keys accepted in this table.
+pub const MENU: &[&str] = &[
     "hotkey",
     "position",
     "fixed",
@@ -31,7 +34,8 @@ const MENU: &[&str] = &[
     "theme",
     "slots",
 ];
-const SLOT: &[&str] = &[
+/// Keys accepted in this table.
+pub const SLOT: &[&str] = &[
     "id",
     "label",
     "icon",
@@ -41,9 +45,11 @@ const SLOT: &[&str] = &[
     "height",
     "action",
 ];
-const APP: &[&str] = &["exclusive", "pointer", "typing"];
+/// Keys accepted in this table.
+pub const APP: &[&str] = &["exclusive", "pointer", "typing"];
 
-fn action_keys(kind: &str) -> &'static [&'static str] {
+/// Keys accepted in an action of this `type`.
+pub fn action_keys(kind: &str) -> &'static [&'static str] {
     match kind {
         "run" => &[
             "type",

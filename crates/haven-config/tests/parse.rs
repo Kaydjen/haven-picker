@@ -7,7 +7,7 @@
 use std::fmt::Write;
 
 use haven_api::{ActionSpec, Config, Issue, IssueKind, Os, Scope, Severity};
-use haven_config::{DEFAULT_CONFIG_TOML, builtin_default, parse};
+use haven_config::{STARTER_CONFIG_TOML, builtin_default, parse};
 
 /// A menu `main` with `n` plain slots (`s0`, `s1`, ...) followed by `extra` raw TOML.
 fn menu_with(n: usize, extra: &str) -> String {
@@ -37,7 +37,7 @@ fn kinds(issues: &[Issue]) -> Vec<IssueKind> {
 #[test]
 fn default_file_is_clean_on_every_os() {
     for os in [Os::Windows, Os::Linux, Os::Other] {
-        let p = parse(DEFAULT_CONFIG_TOML, os).expect("default config parses");
+        let p = parse(STARTER_CONFIG_TOML, os).expect("default config parses");
         assert!(p.issues.is_empty(), "{os:?}: {:?}", p.issues);
         let main = &p.config.menus["main"];
         assert_eq!(main.slots.len(), 6);

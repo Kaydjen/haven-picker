@@ -7,16 +7,19 @@
 //! - menu / slot level (ranges, semantics, `.bat` placeholders, missing OS variant): the file
 //!   loads and the affected menu or slot carries `disabled = Some(reason)`;
 //! - unknown keys: warnings that name the key path.
+//!
+//! The texts written to the config folder are in `defaults`: the starter `config.toml` (once)
+//! and `config-reference.toml` (at every start, through `io::write_reference`).
 
 pub mod defaults;
 mod exes;
 pub mod io;
-mod keys;
+pub mod keys;
 mod lines;
 mod merge;
 mod parse;
 mod validate;
 
-pub use defaults::{DEFAULT_CONFIG_TOML, builtin_default};
+pub use defaults::{CONFIG_REFERENCE_TOML, STARTER_CONFIG_TOML, builtin_default};
 pub use exes::dim_missing_executables;
 pub use parse::{Parsed, parse};

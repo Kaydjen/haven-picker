@@ -1,0 +1,55 @@
+# haven: YOUR settings
+#
+# This file holds only what you changed. haven wrote it once, the first time it
+# started, and never changes it again. Settings you do not write here keep their
+# default value.
+#
+# The full list of settings, each with its default and a plain explanation, is in
+# config-reference.toml (same folder). Open it from the haven tray icon with the item
+# "Config reference". To change a setting, copy its line from there into this file
+# under the same [section] header, remove the "# " at the start of the line and set the
+# value you want. To go back to the default, delete the line. Save this file and the
+# change applies the next time you open a menu. If the file has a mistake, haven keeps
+# the last settings that were fine and shows a message with the line.
+
+# The menu "main". Press its hotkey to open it: a quick press keeps the menu open (move
+# the mouse towards an item to start it), holding the hotkey and letting go over an
+# item starts that item.
+[menus.main]
+hotkey = "Ctrl+Alt+Space"
+
+[[menus.main.slots]]
+id = "terminal"
+label = "Terminal"
+action = { type = "run", exe = "wt.exe" }
+[menus.main.slots.linux]
+action = { type = "run", exe = "konsole" }
+
+[[menus.main.slots]]
+id = "files"
+label = "Files"
+action = { type = "run", exe = "explorer.exe" }
+[menus.main.slots.linux]
+action = { type = "run", exe = "dolphin" }
+
+[[menus.main.slots]]
+id = "editor"
+label = "Notes"
+action = { type = "run", exe = "notepad.exe" }
+[menus.main.slots.linux]
+action = { type = "run", exe = "kate" }
+
+[[menus.main.slots]]
+id = "config"
+label = "Settings"
+action = { type = "builtin", name = "settings" }
+
+[[menus.main.slots]]
+id = "reload"
+label = "Reload"
+action = { type = "builtin", name = "reload" }
+
+[[menus.main.slots]]
+id = "quit"
+label = "Quit"
+action = { type = "builtin", name = "quit" }

@@ -24,3 +24,6 @@ slint = { version = "1.19.1", default-features = false, features = [
 
 [build-dependencies]
 slint-build = "1.19.1"
+
+[dev-dependencies]
+haven-config = { path = "../haven-config" }

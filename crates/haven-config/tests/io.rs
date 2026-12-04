@@ -13,11 +13,11 @@ use haven_api::{IssueKind, Os};
 use haven_config::io::{
     ConfigDirs, ConfigEvent, Env, Source, atomic_write, load, resolve_config_dir, watch,
 };
-use haven_config::{DEFAULT_CONFIG_TOML, builtin_default};
+use haven_config::{STARTER_CONFIG_TOML, builtin_default};
 use tempfile::tempdir;
 
 #[test]
-fn first_run_writes_the_commented_default_and_last_good() {
+fn first_run_writes_the_starter_config_and_last_good() {
     let tmp = tempdir().unwrap();
     let dirs = ConfigDirs::new(tmp.path().join("haven"));
     let loaded = load(&dirs, Os::Windows);
@@ -25,13 +25,13 @@ fn first_run_writes_the_commented_default_and_last_good() {
     assert!(loaded.issues.is_empty(), "{:?}", loaded.issues);
     assert_eq!(
         fs::read_to_string(dirs.config_file()).unwrap(),
-        DEFAULT_CONFIG_TOML
+        STARTER_CONFIG_TOML
     );
     assert_eq!(
         fs::read_to_string(dirs.last_good_file()).unwrap(),
-        DEFAULT_CONFIG_TOML
+        STARTER_CONFIG_TOML
     );
-    assert!(DEFAULT_CONFIG_TOML.contains("# haven configuration"));
+    assert!(STARTER_CONFIG_TOML.contains("YOUR settings"));
 }
 
 #[test]

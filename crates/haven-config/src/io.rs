@@ -10,9 +10,10 @@ use std::time::Duration;
 use haven_api::{Config, ExecutableFinder, Issue, IssueKind, Os, Scope};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
-use crate::{DEFAULT_CONFIG_TOML, builtin_default, dim_missing_executables, parse};
+use crate::{CONFIG_REFERENCE_TOML, STARTER_CONFIG_TOML, builtin_default, dim_missing_executables, parse};
 
 pub const CONFIG_FILE: &str = "config.toml";
+pub const REFERENCE_FILE: &str = "config-reference.toml";
 pub const LAST_GOOD_FILE: &str = "config.last-good.toml";
 pub const LOG_FILE: &str = "haven.log";
 
@@ -108,6 +109,10 @@ impl ConfigDirs {
         self.config_dir.join(CONFIG_FILE)
     }
 
+    pub fn reference_file(&self) -> PathBuf {
+        self.config_dir.join(REFERENCE_FILE)
+    }
+
     /// Logs and the last-good copy live here.
     pub fn state_dir(&self) -> PathBuf {
         self.config_dir.join("state")
@@ -148,6 +153,18 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), IoError> {
     })
 }
 
+/// Writes `config-reference.toml` next to `config.toml` when its content differs from the text
+/// built into this version (or the file is missing). Returns whether it wrote. The file is
+/// replaced atomically; `config.toml` is never touched.
+pub fn write_reference(dirs: &ConfigDirs) -> Result<bool, IoError> {
+    let path = dirs.reference_file();
+    if fs::read(&path).is_ok_and(|old| old == CONFIG_REFERENCE_TOML.as_bytes()) {
+        return Ok(false);
+    }
+    atomic_write(&path, CONFIG_REFERENCE_TOML.as_bytes())?;
+    Ok(true)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Source {
@@ -181,15 +198,15 @@ impl ExecutableFinder for AllPresent {
     }
 }
 
-/// The commented default written on first run. On Windows the terminal slot starts Windows
+/// The starter `config.toml` written on first run. On Windows the terminal slot starts Windows
 /// Terminal when `wt.exe` is found and plain PowerShell otherwise.
 pub fn first_run_config(os: Os, finder: &dyn ExecutableFinder) -> String {
     const WT: &str = r#"action = { type = "run", exe = "wt.exe" }"#;
     const PS: &str = r#"action = { type = "run", exe = "powershell.exe" }"#;
     if os == Os::Windows && !finder.exists("wt.exe") {
-        DEFAULT_CONFIG_TOML.replacen(WT, PS, 1)
+        STARTER_CONFIG_TOML.replacen(WT, PS, 1)
     } else {
-        DEFAULT_CONFIG_TOML.to_owned()
+        STARTER_CONFIG_TOML.to_owned()
     }
 }
 
@@ -199,7 +216,7 @@ pub fn load(dirs: &ConfigDirs, os: Os) -> Loaded {
 }
 
 /// Load the configuration: `config.toml`, else the last good copy, else the built-in menu.
-/// A missing `config.toml` is created from the commented default. Slots whose program `finder`
+/// A missing `config.toml` is created from the starter text. Slots whose program `finder`
 /// does not find come out dim. Never fails.
 pub fn load_with(dirs: &ConfigDirs, os: Os, finder: &dyn ExecutableFinder) -> Loaded {
     let mut loaded = load_file(dirs, os, finder);

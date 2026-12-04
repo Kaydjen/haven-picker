@@ -1568,6 +1568,7 @@ version = "0.1.0"
 dependencies = [
  "fontdue",
  "haven-api",
+ "haven-config",
  "png 0.17.16",
  "resvg 0.45.1",
  "slint",

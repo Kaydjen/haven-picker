@@ -15,6 +15,8 @@ pub const THEME_SECTIONS: &[(&str, &[&str])] = &[
             "bg",
             "bg_hover",
             "bg_active",
+            "hub",
+            "dead",
             "fg",
             "fg_dim",
             "accent",
