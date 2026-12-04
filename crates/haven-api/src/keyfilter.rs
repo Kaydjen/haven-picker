@@ -13,6 +13,8 @@ pub enum FilterMode {
         can_pop: bool,
     },
     Search,
+    /// A result card is shown and the menu is closed: Esc, Enter and the digits 1-3 answer it.
+    Card,
 }
 
 impl FilterMode {
@@ -23,6 +25,7 @@ impl FilterMode {
             Self::Sticky { can_pop: false } => 1,
             Self::Sticky { can_pop: true } => 2,
             Self::Search => 3,
+            Self::Card => 4,
         }
     }
 
@@ -32,6 +35,7 @@ impl FilterMode {
             1 => Self::Sticky { can_pop: false },
             2 => Self::Sticky { can_pop: true },
             3 => Self::Search,
+            4 => Self::Card,
             _ => Self::Off,
         }
     }
@@ -41,6 +45,8 @@ impl FilterMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeyProbe {
     pub name: KeyName,
+    /// The digit of a top-row or numpad digit key (`0..=9`).
+    pub digit: Option<u8>,
     pub mods: Mods,
     /// The key belongs to the menu hotkey chord (always passes).
     pub in_chord: bool,
@@ -72,6 +78,9 @@ pub fn filter_key(mode: FilterMode, k: &KeyProbe) -> Verdict {
             KeyName::Backspace => can_pop,
             _ => false,
         },
+        FilterMode::Card => {
+            matches!(k.name, KeyName::Esc | KeyName::Enter) || matches!(k.digit, Some(1..=3))
+        }
         FilterMode::Search => matches!(
             k.name,
             KeyName::Printable
@@ -142,6 +151,7 @@ mod tests {
     fn probe(name: KeyName) -> KeyProbe {
         KeyProbe {
             name,
+            digit: None,
             mods: Mods::default(),
             in_chord: false,
             down_at_arm: false,
@@ -247,8 +257,30 @@ mod tests {
     }
 
     #[test]
+    fn card_mode_takes_only_its_keys() {
+        let digit = |d| KeyProbe {
+            digit: Some(d),
+            ..probe(KeyName::Printable)
+        };
+        for d in 1..=3 {
+            assert_eq!(filter_key(FilterMode::Card, &digit(d)), Verdict::Swallow);
+        }
+        assert_eq!(filter_key(FilterMode::Card, &digit(4)), Verdict::Pass);
+        assert_eq!(v(FilterMode::Card, KeyName::Esc), Verdict::Swallow);
+        assert_eq!(v(FilterMode::Card, KeyName::Enter), Verdict::Swallow);
+        assert_eq!(v(FilterMode::Card, KeyName::Printable), Verdict::Pass);
+        assert_eq!(v(FilterMode::Card, KeyName::Backspace), Verdict::Pass);
+    }
+
+    #[test]
     fn mode_bits_round_trip() {
-        for m in [FilterMode::Off, STICKY, STICKY_DEEP, FilterMode::Search] {
+        for m in [
+            FilterMode::Off,
+            STICKY,
+            STICKY_DEEP,
+            FilterMode::Search,
+            FilterMode::Card,
+        ] {
             assert_eq!(FilterMode::from_bits(m.to_bits()), m);
         }
         assert_eq!(FilterMode::from_bits(200), FilterMode::Off);

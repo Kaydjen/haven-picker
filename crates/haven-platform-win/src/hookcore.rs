@@ -107,8 +107,14 @@ impl HookCore {
         let name = classify_vk(vk);
         let in_chord = env.in_chord(vk);
         let down_at_arm = self.down_at_arm.contains(&vk);
+        let digit = match vk {
+            0x30..=0x39 => Some((vk - 0x30) as u8),
+            0x60..=0x69 => Some((vk - 0x60) as u8),
+            _ => None,
+        };
         let probe = KeyProbe {
             name,
+            digit,
             mods,
             in_chord,
             down_at_arm,

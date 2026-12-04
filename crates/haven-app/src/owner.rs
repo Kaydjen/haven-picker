@@ -88,6 +88,8 @@ pub struct Owner {
     hotkeys: Vec<haven_api::HotkeyBinding>,
     restarts: HashMap<String, u32>,
     card: Option<Card>,
+    /// The key hook is armed in card mode by the app (not by the core).
+    card_hook: bool,
     toast: Option<(u64, ToastView)>,
     next_id: u64,
     was_open: bool,
@@ -166,6 +168,7 @@ impl Owner {
             hotkeys: Vec::new(),
             restarts: HashMap::new(),
             card: None,
+            card_hook: false,
             toast: None,
             next_id: OWN_IDS,
             was_open: false,
@@ -284,6 +287,7 @@ impl Owner {
                 self.effect(e);
             }
         }
+        self.sync_card_hook();
     }
 
     /// What the app handles itself; `true` = the core does not see the message.
@@ -294,6 +298,12 @@ impl Owner {
                     self.foreground.clone_from(&c.foreground);
                 }
                 false
+            }
+            Msg::Platform(PlatformEvent::Key(k))
+                if self.card.is_some() && self.state.mode() == MenuMode::Closed =>
+            {
+                self.card_key(k);
+                true
             }
             Msg::Platform(PlatformEvent::Ui { event, .. }) => {
                 self.ui_event(event);
@@ -346,6 +356,9 @@ impl Owner {
                 if let Err(err) = r {
                     self.effect_failed(Component::KeyCapture, "key_capture", err);
                 }
+                // the core owns the hook now; a card still waiting takes it back when it can
+                self.card_hook = false;
+                self.sync_card_hook();
             }
             Effect::Pointer(cmd) => match cmd {
                 haven_api::PointerCmd::Start(mode) => {
@@ -503,7 +516,47 @@ impl Owner {
             items,
             timer,
         });
+        self.sync_card_hook();
         self.push_view();
+    }
+
+    /// Keys 1-3 press a button, Enter the first one (the default), Esc dismisses.
+    fn card_key(&mut self, k: &haven_api::KeyEvent) {
+        use haven_api::{Key, KeyName};
+        let Some(card) = &self.card else { return };
+        let pick = |i: usize| card.buttons.get(i).map(|b| b.id.clone());
+        let chosen = match &k.key {
+            Key::Text(t) => match t.as_str() {
+                "1" => pick(0),
+                "2" => pick(1),
+                "3" => pick(2),
+                _ => return,
+            },
+            Key::Code(c) if c.name == KeyName::Enter && !c.repeat => pick(0),
+            Key::Code(c) if c.name == KeyName::Esc && !c.repeat => None,
+            Key::Code(_) => return,
+        };
+        self.resolve_card(chosen.as_deref());
+    }
+
+    /// Arms the key hook in card mode while a card waits and no menu is open; releases it after.
+    fn sync_card_hook(&mut self) {
+        let want = self.card.is_some()
+            && self.state.mode() == MenuMode::Closed
+            && !self.card.as_ref().is_some_and(|c| c.buttons.is_empty());
+        if want == self.card_hook {
+            return;
+        }
+        let b = self.backend.get();
+        if want {
+            match b.keys.arm(filter_key, haven_api::FilterMode::Card) {
+                Ok(()) => self.card_hook = true,
+                Err(e) => tracing::warn!(target: "keys", "card keys not armed: {e}"),
+            }
+        } else {
+            b.keys.disarm();
+            self.card_hook = false;
+        }
     }
 
     /// Ends the active card and answers the plugin that asked for it.
@@ -520,6 +573,7 @@ impl Owner {
         {
             tracing::debug!(target: "plugin", "{}: card answer not delivered: {e}", card.plugin);
         }
+        self.sync_card_hook();
         if let (Some(items), Some(chosen)) = (&card.items, clicked)
             && let Some(item) = items.iter().find(|i| i.id == chosen)
             && let Some(action) = item.action.clone()
