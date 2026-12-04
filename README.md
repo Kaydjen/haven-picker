@@ -37,3 +37,10 @@ haven quit            stop the running instance
 The configuration lives in `%APPDATA%\haven\config.toml` (Linux: `$XDG_CONFIG_HOME/haven`); a
 commented default is written on first start. `--config-dir <dir>` or the `HAVEN_CONFIG`
 environment variable select another directory. The log is `state/haven.log` inside it.
+
+## Plugins
+
+Features beyond the basic actions come from plugins: a folder with a `plugin.toml`, either
+manifest-only or with a resident program that talks JSON-RPC over stdio (a Rust SDK is in
+`crates/haven-plugin-sdk`, an example in `plugins/demo`). How to write one, the manifest and
+protocol reference and a porting guide: [docs/plugins.md](docs/plugins.md).
