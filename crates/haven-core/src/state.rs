@@ -16,7 +16,7 @@ use haven_api::{
 use crate::menu::Machine;
 use crate::msg::{Context, Effect, Msg};
 use crate::plugins::{PluginState, Plugins};
-use crate::resolve::{ResolvedAction, ResolvedMenu, Wheel, resolve_config};
+use crate::resolve::{ResolvedAction, ResolvedMenu, Wheel, mix_rev, resolve_config};
 use crate::search::SearchSession;
 
 /// How long a toast stays in the view.
@@ -446,7 +446,6 @@ impl State {
             return wheel.view.clone();
         }
         let mut view = (*wheel.view).clone();
-        view.slot_rev |= self.plugins.rev;
         for (sv, slot) in view.slots.iter_mut().zip(&wheel.slots) {
             if sv.dim.is_some() {
                 continue;
@@ -455,6 +454,13 @@ impl State {
                 sv.dim = self.plugin_dim(&plugin);
             }
         }
+        // the layers depend on the dim looks only, not on every plugin state change
+        let dims: Vec<u64> = view
+            .slots
+            .iter()
+            .map(|s| s.dim.as_ref().map_or(0, |d| mix_rev(&[d.kind as u64 + 1])))
+            .collect();
+        view.slot_rev = mix_rev(&[view.slot_rev, mix_rev(&dims)]);
         Arc::new(view)
     }
 

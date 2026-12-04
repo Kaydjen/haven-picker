@@ -91,6 +91,14 @@ pub struct Wheel {
     pub has_plugin_slots: bool,
 }
 
+/// Mixes values into one cache revision (deterministic across runs).
+pub fn mix_rev(parts: &[u64]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    parts.hash(&mut h);
+    h.finish()
+}
+
 impl Wheel {
     /// The slot at `angle` degrees (clockwise from up), per-slot weights and start angle applied.
     pub fn hit(&self, angle: f32) -> Option<usize> {
@@ -144,21 +152,25 @@ struct WheelParams<'a> {
     outer: Option<f32>,
     start_angle: f32,
     sweep: f32,
+    /// Identity of the wheel inside its menu (root 0, a child mixes the parent's with the slot
+    /// position), so every level has its own cached layers.
+    path: u64,
 }
 
-fn resolve_action(spec: &ActionSpec, p: &WheelParams<'_>, depth: usize) -> ResolvedAction {
+fn resolve_action(spec: &ActionSpec, p: &WheelParams<'_>, depth: usize, index: usize) -> ResolvedAction {
     match spec {
         ActionSpec::Run(r) => ResolvedAction::Run(r.clone()),
         ActionSpec::Open { target } => ResolvedAction::Open(target.clone()),
         ActionSpec::Keys { keys } => ResolvedAction::Keys(keys.clone()),
         ActionSpec::Text { text } => ResolvedAction::Text(text.clone()),
         ActionSpec::Chain { steps } => {
-            ResolvedAction::Chain(steps.iter().map(|s| resolve_action(s, p, depth)).collect())
+            ResolvedAction::Chain(steps.iter().map(|s| resolve_action(s, p, depth, index)).collect())
         }
         ActionSpec::Submenu { items } => {
             let child = WheelParams {
                 start_angle: 0.0,
                 sweep: 360.0,
+                path: mix_rev(&[p.path, index as u64 + 1]),
                 ..*p
             };
             ResolvedAction::Submenu(Arc::new(build_wheel(items, &child, depth + 1)))
@@ -182,9 +194,9 @@ fn build_wheel(slots: &[Slot], p: &WheelParams<'_>, depth: usize) -> Wheel {
     let mut resolved = Vec::with_capacity(slots.len());
     let mut views = Vec::with_capacity(slots.len());
     let mut has_plugin_slots = false;
-    for (slot, span) in slots.iter().zip(&spans) {
+    for (index, (slot, span)) in slots.iter().zip(&spans).enumerate() {
         let mut disabled = slot.disabled.clone();
-        let mut action = slot.action.as_ref().map(|a| resolve_action(a, p, depth));
+        let mut action = slot.action.as_ref().map(|a| resolve_action(a, p, depth, index));
         if matches!(action, Some(ResolvedAction::Submenu(_))) && depth >= MAX_SUBMENU_DEPTH {
             action = None;
             disabled.get_or_insert_with(|| "menus nest at most 3 levels".to_owned());
@@ -218,7 +230,7 @@ fn build_wheel(slots: &[Slot], p: &WheelParams<'_>, depth: usize) -> Wheel {
         view: Arc::new(MenuView {
             id: p.id.clone(),
             theme_rev: p.rev,
-            slot_rev: p.rev << 32,
+            slot_rev: mix_rev(&[p.rev, p.path]),
             theme: p.theme.clone(),
             scale: p.scale,
             inner: p.inner,
@@ -254,6 +266,7 @@ pub fn resolve_config(config: &Config, rev: u64) -> (BTreeMap<MenuId, ResolvedMe
             outer: menu.outer,
             start_angle: menu.start_angle,
             sweep: menu.sweep,
+            path: 0,
         };
         let wheel = build_wheel(&menu.slots, &params, 1);
         let hotkey = match menu.hotkey.as_deref().map(str::parse::<Hotkey>) {
