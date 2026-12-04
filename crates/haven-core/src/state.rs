@@ -1,0 +1,560 @@
+//! `State` and `update`: the owner thread's whole world. Sub-machines (menu, plugin supervisor,
+//! search) are `impl State` blocks in their own modules; this file holds the data, the timer
+//! table, toasts, the environment handling, config swaps and the view builder.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use haven_api::config::AppRule;
+use haven_api::{
+    Capabilities, CliCommand, Config, Dim, DynView, FilterMode, HotkeyBinding, Issue, LogEntry,
+    LogLevel, MenuId, MenuView, MonitorInfo, PlatformEvent, PluginId, RequestId, SearchId, Stamp,
+    TimerFired, TimerId, TimerSpec, Toast, ToastKind, ToastView, TrailLevel, TrayCommand,
+    TrayLevel, TrayStatus, View, ViewMode,
+};
+
+use crate::menu::Machine;
+use crate::msg::{Context, Effect, Msg};
+use crate::plugins::Plugins;
+use crate::resolve::{ResolvedAction, ResolvedMenu, Wheel, resolve_config};
+use crate::search::SearchSession;
+
+/// How long a toast stays in the view.
+pub const TOAST_MS: u32 = 1400;
+
+/// State of the menu machine (design 3.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuMode {
+    Closed,
+    Hold,
+    Sticky,
+    Search,
+    Closing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TimerKind {
+    Flash,
+    MaxOpen,
+    ToastHide,
+    SearchDebounce,
+    SearchRows(SearchId),
+    EnterWait,
+    PluginBackoff(PluginId),
+    PluginInit(PluginId),
+    PluginStable(PluginId),
+    PluginGrace(PluginId),
+    InvokeWait(PluginId, RequestId),
+    RequestDeadline(RequestId),
+    RequestGrace(RequestId),
+    SearchSoft(RequestId),
+}
+
+/// The owner thread's state. No clock, no IO: everything arrives as a `Msg`.
+pub struct State {
+    pub(crate) caps: Capabilities,
+    pub(crate) config: Arc<Config>,
+    pub(crate) config_rev: u64,
+    pub(crate) pending_config: Option<Arc<Config>>,
+    pub(crate) menus: BTreeMap<MenuId, ResolvedMenu>,
+    pub(crate) monitors: Vec<MonitorInfo>,
+    pub(crate) context: Context,
+    /// Pointer-speed factor applied to raw deltas (design 4.3, U2).
+    pub(crate) raw_scale: f32,
+    pub(crate) m: Machine,
+    pub(crate) plugins: Plugins,
+    pub(crate) search: Option<SearchSession>,
+    pub(crate) pending_selection: BTreeMap<RequestId, ResolvedAction>,
+    pub(crate) timers: Vec<(TimerId, TimerKind)>,
+    pub(crate) next_timer: u64,
+    pub(crate) next_req: u64,
+    pub(crate) next_search: u64,
+    pub(crate) now: Stamp,
+    pub(crate) last_view: Option<View>,
+    pub(crate) last_tray: Option<TrayStatus>,
+    pub(crate) degraded: Vec<String>,
+    pub(crate) out: Vec<Effect>,
+}
+
+impl State {
+    pub fn new(caps: Capabilities) -> Self {
+        Self {
+            caps,
+            config: Arc::new(Config::default()),
+            config_rev: 0,
+            pending_config: None,
+            menus: BTreeMap::new(),
+            monitors: Vec::new(),
+            context: Context::default(),
+            raw_scale: 1.0,
+            m: Machine::default(),
+            plugins: Plugins::default(),
+            search: None,
+            pending_selection: BTreeMap::new(),
+            timers: Vec::new(),
+            next_timer: 1,
+            next_req: 1,
+            next_search: 1,
+            now: Stamp(0),
+            last_view: None,
+            last_tray: None,
+            degraded: Vec::new(),
+            out: Vec::new(),
+        }
+    }
+
+    /// Sets the pointer-speed factor for raw deltas.
+    pub fn set_raw_scale(&mut self, factor: f32) {
+        self.raw_scale = factor;
+    }
+
+    pub fn mode(&self) -> MenuMode {
+        self.m.mode
+    }
+
+    pub fn open_menu_id(&self) -> Option<&MenuId> {
+        self.m.menu.as_ref()
+    }
+
+    /// Nesting depth of the open menu (0 = root wheel; 0 when closed).
+    pub fn depth(&self) -> usize {
+        self.m.levels.len().saturating_sub(1)
+    }
+
+    pub fn hot(&self) -> Option<usize> {
+        self.m.hot
+    }
+
+    /// The virtual pointer (physical pixels).
+    pub fn pointer(&self) -> haven_api::Point {
+        self.m.p
+    }
+
+    /// The point direction is measured from (the newest level's origin).
+    pub fn origin(&self) -> haven_api::Point {
+        self.m.levels.last().map_or(self.m.p, |l| l.origin)
+    }
+
+    pub fn is_blind(&self) -> bool {
+        self.m.mode != MenuMode::Closed && self.m.blind
+    }
+
+    /// The hook mode the machine wants now (`None` = hook not armed).
+    pub fn hook_mode(&self) -> Option<FilterMode> {
+        self.m.hook
+    }
+
+    /// A config swap is waiting for the menu to close.
+    pub fn reload_pending(&self) -> bool {
+        self.pending_config.is_some()
+    }
+
+    pub fn config(&self) -> &Arc<Config> {
+        &self.config
+    }
+
+    pub(crate) fn emit(&mut self, e: Effect) {
+        self.out.push(e);
+    }
+
+    pub(crate) fn log(&mut self, level: LogLevel, target: &str, message: impl Into<String>) {
+        self.emit(Effect::Log(LogEntry {
+            level,
+            target: target.to_owned(),
+            message: message.into(),
+        }));
+    }
+
+    pub(crate) fn new_req(&mut self) -> RequestId {
+        let r = RequestId(self.next_req);
+        self.next_req += 1;
+        r
+    }
+
+    // ---- timers ----
+
+    pub(crate) fn set_timer(&mut self, kind: TimerKind, after_ms: u32) {
+        self.cancel_timer(&kind);
+        let id = TimerId(self.next_timer);
+        self.next_timer += 1;
+        self.timers.push((id, kind));
+        self.emit(Effect::SetTimer(TimerSpec { id, after_ms }));
+    }
+
+    pub(crate) fn cancel_timer(&mut self, kind: &TimerKind) {
+        if let Some(i) = self.timers.iter().position(|(_, k)| k == kind) {
+            let (id, _) = self.timers.remove(i);
+            self.emit(Effect::CancelTimer(id));
+        }
+    }
+
+    pub(crate) fn cancel_timers_where(&mut self, pred: impl Fn(&TimerKind) -> bool) {
+        let ids: Vec<TimerId> = self
+            .timers
+            .iter()
+            .filter(|(_, k)| pred(k))
+            .map(|(id, _)| *id)
+            .collect();
+        self.timers.retain(|(_, k)| !pred(k));
+        for id in ids {
+            self.emit(Effect::CancelTimer(id));
+        }
+    }
+
+    // ---- toasts ----
+
+    /// Shows a toast. While a menu is open the same `key` is shown once per opening. In blind
+    /// mode there is no window to show it in: it goes to the log only.
+    pub(crate) fn toast(&mut self, key: &str, kind: ToastKind, text: impl Into<String>) {
+        let text = text.into();
+        let open = self.m.mode != MenuMode::Closed;
+        if open {
+            if self.m.shown_toasts.iter().any(|k| k == key) {
+                return;
+            }
+            self.m.shown_toasts.push(key.to_owned());
+        }
+        if open && self.m.blind {
+            self.log(LogLevel::Info, "toast", text);
+            return;
+        }
+        if open {
+            self.m.toast = Some(ToastView {
+                kind,
+                text: text.clone(),
+            });
+            self.set_timer(TimerKind::ToastHide, TOAST_MS);
+        }
+        self.emit(Effect::Toast(Toast {
+            key: key.to_owned(),
+            kind,
+            text,
+        }));
+    }
+
+    // ---- environment ----
+
+    pub(crate) fn app_rule(&self, exe: &str) -> Option<&AppRule> {
+        self.config
+            .apps
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(exe))
+            .map(|(_, v)| v)
+    }
+
+    fn on_env(&mut self, event: haven_api::EnvEvent) {
+        use haven_api::EnvEvent;
+        let open = self.m.mode != MenuMode::Closed;
+        match event {
+            EnvEvent::SessionLock | EnvEvent::DesktopSwitch => {
+                if open {
+                    self.cancel_menu();
+                }
+            }
+            EnvEvent::ForegroundChanged(info) => {
+                let changed = info.window != self.m.fg.window || info.exe != self.m.fg.exe;
+                self.context.foreground = Some(info);
+                if open && changed && self.caps.key_capture == haven_api::KeyCaptureMode::Passive {
+                    self.cancel_menu();
+                }
+            }
+            EnvEvent::DisplayChanged(list) => {
+                self.monitors = list;
+                if open {
+                    self.cancel_menu();
+                }
+            }
+        }
+    }
+
+    fn on_context(&mut self, ctx: Context) {
+        if ctx.cursor.is_some() || self.caps.cursor_position {
+            self.context.cursor = ctx.cursor;
+        }
+        if ctx.foreground.is_some() {
+            self.context.foreground = ctx.foreground;
+        }
+        if let Some(m) = ctx.monitors {
+            self.monitors = m;
+        }
+    }
+
+    fn on_platform(&mut self, event: PlatformEvent) {
+        match event {
+            PlatformEvent::Hotkey(e) => self.on_hotkey(&e),
+            PlatformEvent::Pointer(d) => self.on_pointer(&d),
+            PlatformEvent::Key(k) => self.on_key(&k),
+            PlatformEvent::FocusLost(_) => {
+                if self.caps.key_capture == haven_api::KeyCaptureMode::TakesFocus
+                    && self.m.mode != MenuMode::Closed
+                {
+                    self.cancel_menu();
+                }
+            }
+            PlatformEvent::Env { event, .. } => self.on_env(event),
+            PlatformEvent::Tray { command, .. } => match command {
+                TrayCommand::OpenConfig => self.emit(Effect::Builtin(haven_api::Builtin::Settings)),
+                TrayCommand::Reload => self.emit(Effect::Builtin(haven_api::Builtin::Reload)),
+                TrayCommand::Quit => self.emit(Effect::Builtin(haven_api::Builtin::Quit)),
+                TrayCommand::RestartPlugin(p) => self.restart_plugin(&p),
+            },
+            PlatformEvent::Ui { .. } => {}
+            PlatformEvent::Done(c) => {
+                self.log(
+                    LogLevel::Debug,
+                    "done",
+                    format!("{:?} {}", c.source, c.kind),
+                );
+            }
+            PlatformEvent::Failed(f) => {
+                self.log(
+                    LogLevel::Error,
+                    "failed",
+                    format!("{:?} {}: {}", f.source, f.kind, f.detail),
+                );
+                let text = format!("{}: {}", f.kind.replace('_', " "), f.detail);
+                self.toast(&f.key(), ToastKind::Error, text);
+            }
+            PlatformEvent::ThreadDied { name, .. } => {
+                self.log(LogLevel::Error, "thread", format!("{name} died"));
+                if self.m.mode != MenuMode::Closed {
+                    self.cancel_menu();
+                }
+                if !self.degraded.contains(&name) {
+                    self.degraded.push(name);
+                }
+            }
+        }
+    }
+
+    fn on_command(&mut self, command: CliCommand, at: Stamp) {
+        match command {
+            CliCommand::Open { menu } => {
+                let same = self.m.menu.as_ref() == Some(&menu);
+                match self.m.mode {
+                    MenuMode::Closed => self.open_menu(&menu, at, false),
+                    MenuMode::Closing => {}
+                    _ if same => self.cancel_menu(),
+                    _ => {
+                        self.cancel_menu();
+                        self.open_menu(&menu, at, false);
+                    }
+                }
+            }
+            CliCommand::Close => {
+                if self.m.mode != MenuMode::Closed {
+                    self.cancel_menu();
+                }
+            }
+            CliCommand::Reload => self.emit(Effect::Builtin(haven_api::Builtin::Reload)),
+            CliCommand::Quit => self.emit(Effect::Builtin(haven_api::Builtin::Quit)),
+            CliCommand::State => {}
+        }
+    }
+
+    fn on_timer(&mut self, fired: TimerFired) {
+        let Some(i) = self.timers.iter().position(|(id, _)| *id == fired.id) else {
+            return;
+        };
+        let (_, kind) = self.timers.remove(i);
+        let at = fired.at;
+        match kind {
+            TimerKind::Flash => self.finish_close(),
+            TimerKind::MaxOpen => self.on_max_open(at),
+            TimerKind::ToastHide => self.m.toast = None,
+            TimerKind::SearchDebounce => self.search_issue(at),
+            TimerKind::SearchRows(id) => self.search_rows_due(id),
+            TimerKind::EnterWait => self.search_enter_expired(),
+            other => self.plugin_timer(other, at),
+        }
+    }
+
+    // ---- config ----
+
+    fn on_config(&mut self, result: Result<Arc<Config>, Vec<Issue>>) {
+        match result {
+            Err(issues) => {
+                let first = issues
+                    .iter()
+                    .find(|i| i.severity == haven_api::Severity::Error)
+                    .or(issues.first());
+                let text = first.map_or_else(
+                    || "configuration rejected".to_owned(),
+                    |i| format!("configuration rejected, last good kept: {i}"),
+                );
+                self.log(LogLevel::Warn, "config", text.clone());
+                self.toast("config_rejected", ToastKind::Warning, text);
+            }
+            Ok(cfg) => {
+                if self.m.mode == MenuMode::Closed {
+                    self.apply_config(cfg);
+                } else {
+                    // A reload while a menu is open waits until it closes (design 7).
+                    self.pending_config = Some(cfg);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn apply_config(&mut self, cfg: Arc<Config>) {
+        self.config_rev += 1;
+        let (menus, problems) = resolve_config(&cfg, self.config_rev);
+        for p in problems {
+            self.log(LogLevel::Warn, "config", p);
+        }
+        let mut set = Vec::new();
+        for m in menus.values() {
+            if let (Some(h), None) = (&m.hotkey, &m.disabled) {
+                set.push(HotkeyBinding {
+                    menu: m.id.clone(),
+                    hotkey: h.clone(),
+                });
+            }
+        }
+        self.menus = menus;
+        self.config = cfg;
+        self.pending_config = None;
+        self.plugins_config_changed();
+        self.emit(Effect::SetHotkeys(set));
+    }
+
+    // ---- view ----
+
+    /// The wheel's static view with plugin state laid over its slots.
+    fn wheel_view(&self, wheel: &Wheel) -> Arc<MenuView> {
+        if !wheel.has_plugin_slots {
+            return wheel.view.clone();
+        }
+        let mut view = (*wheel.view).clone();
+        view.slot_rev |= self.plugins.rev;
+        for (sv, slot) in view.slots.iter_mut().zip(&wheel.slots) {
+            if sv.dim.is_some() {
+                continue;
+            }
+            if let Some(plugin) = slot.plugin() {
+                sv.dim = self.plugin_dim(&plugin);
+            }
+        }
+        Arc::new(view)
+    }
+
+    /// The frame the renderer should show now. Targets only: no animation state.
+    pub fn view(&self) -> View {
+        let m = &self.m;
+        let Some(level) = m.levels.last() else {
+            return View::closed();
+        };
+        let mode = match m.mode {
+            MenuMode::Closed => return View::closed(),
+            MenuMode::Hold => ViewMode::Hold,
+            MenuMode::Sticky => ViewMode::Sticky,
+            MenuMode::Search => ViewMode::Search,
+            MenuMode::Closing => ViewMode::Closing,
+        };
+        let trail = m.levels[..m.levels.len() - 1]
+            .iter()
+            .map(|l| TrailLevel {
+                menu: self.wheel_view(&l.wheel),
+                centre: l.centre,
+                chosen: l.chosen.unwrap_or(0),
+            })
+            .collect();
+        View {
+            menu: Some(self.wheel_view(&level.wheel)),
+            dynamic: DynView {
+                mode,
+                monitor: m.monitor.clone(),
+                centre: level.centre,
+                trail,
+                hot: m.hot,
+                flash: m.flash,
+                dot: m.p,
+                search: self.search.as_ref().map(SearchSession::view),
+                toast: m.toast.clone(),
+                card: None,
+                veil: true,
+            },
+        }
+    }
+
+    fn present(&mut self) {
+        if self.m.blind && self.m.mode != MenuMode::Closed {
+            return;
+        }
+        let v = self.view();
+        if self.last_view.as_ref() == Some(&v) {
+            return;
+        }
+        if self.last_view.is_none() && v.menu.is_none() {
+            return;
+        }
+        self.last_view = Some(v.clone());
+        self.emit(Effect::Present(Box::new(v)));
+    }
+
+    // ---- tray ----
+
+    fn sync_tray(&mut self) {
+        let mut level = TrayLevel::Ok;
+        let mut tip = Vec::new();
+        let mut restartable = Vec::new();
+        for (id, text, lvl, can_restart) in self.plugin_health() {
+            if lvl == TrayLevel::Failed || (lvl == TrayLevel::Degraded && level == TrayLevel::Ok) {
+                level = lvl;
+            }
+            tip.push(format!("{id}: {text}"));
+            if can_restart {
+                restartable.push(id);
+            }
+        }
+        for name in &self.degraded {
+            if level == TrayLevel::Ok {
+                level = TrayLevel::Degraded;
+            }
+            tip.push(format!("{name} stopped"));
+        }
+        let status = TrayStatus {
+            level,
+            tooltip: tip.join("; "),
+            restartable,
+        };
+        let baseline = TrayStatus {
+            level: TrayLevel::Ok,
+            tooltip: String::new(),
+            restartable: Vec::new(),
+        };
+        if self.last_tray.as_ref().unwrap_or(&baseline) != &status {
+            self.last_tray = Some(status.clone());
+            self.emit(Effect::Tray(status));
+        }
+    }
+
+    pub(crate) fn plugin_dim(&self, plugin: &PluginId) -> Option<Dim> {
+        let (kind, text) = self.plugin_dim_info(plugin)?;
+        Some(Dim { kind, text })
+    }
+
+    fn finish(&mut self) -> Vec<Effect> {
+        self.sync_hook();
+        self.present();
+        self.sync_tray();
+        std::mem::take(&mut self.out)
+    }
+}
+
+/// Applies one message and returns what the outside must do. Pure: no clock, no IO.
+pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
+    if let Some(at) = msg.at() {
+        state.now = state.now.max(at);
+    }
+    match msg {
+        Msg::Platform(e) => state.on_platform(e),
+        Msg::Timer(t) => state.on_timer(t),
+        Msg::Plugin(p) => state.on_plugin(p),
+        Msg::Config(r) => state.on_config(r),
+        Msg::Command { command, at } => state.on_command(command, at),
+        Msg::Selection(s) => state.on_selection(s),
+        Msg::Context(c) => state.on_context(c),
+    }
+    state.finish()
+}

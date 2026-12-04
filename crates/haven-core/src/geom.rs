@@ -1,0 +1,232 @@
+//! Pure geometry: slot spans from weights, angle to slot, monitor and pointer-source choice.
+
+use haven_api::config::{AppRule, PointerMode, PointerSource, Tuning};
+use haven_api::{
+    AngleSpan, Capabilities, ForegroundInfo, FullscreenKind, MonitorInfo, Point, Rect, Vector,
+};
+
+/// Outer radius of a wheel in logical pixels when the menu does not set one.
+pub const DEFAULT_OUTER_RADIUS: f32 = 170.0;
+
+/// Smallest angular weight; keeps a zero or broken weight from collapsing a slot.
+const MIN_WEIGHT: f32 = 0.01;
+
+/// Angular spans of the slots. `start_angle` is the direction (degrees clockwise from up) of the
+/// centre of the first slot; `sweep` is the total arc; widths follow the weights.
+pub fn slot_spans(weights: &[f32], start_angle: f32, sweep: f32) -> Vec<AngleSpan> {
+    if weights.is_empty() {
+        return Vec::new();
+    }
+    let ws: Vec<f32> = weights
+        .iter()
+        .map(|w| {
+            if w.is_finite() {
+                w.max(MIN_WEIGHT)
+            } else {
+                1.0
+            }
+        })
+        .collect();
+    let total: f32 = ws.iter().sum();
+    let widths: Vec<f32> = ws.iter().map(|w| sweep * w / total).collect();
+    let mut at = (start_angle - widths[0] / 2.0).rem_euclid(360.0);
+    widths
+        .iter()
+        .map(|w| {
+            let span = AngleSpan {
+                start: at,
+                end: at + w,
+            };
+            at += w;
+            span
+        })
+        .collect()
+}
+
+/// The slot an angle falls into, `None` in the gap of a partial sweep. Total: every angle maps to
+/// exactly one slot or none, and the result does not depend on how the angle is wrapped.
+pub fn slot_at(spans: &[AngleSpan], angle: f32) -> Option<usize> {
+    let first = spans.first()?;
+    let last = spans.last()?;
+    let sweep = last.end - first.start;
+    let rel = (angle - first.start).rem_euclid(360.0);
+    if rel >= sweep {
+        return None;
+    }
+    spans
+        .iter()
+        .position(|s| rel < s.end - first.start)
+        .or(Some(spans.len() - 1))
+}
+
+/// The monitor holding `p`; else the primary; else the first; else a 1080p stand-in so the core
+/// never has to refuse an open.
+pub fn pick_monitor(monitors: &[MonitorInfo], p: Option<Point>) -> MonitorInfo {
+    if let Some(p) = p
+        && let Some(m) = monitors.iter().find(|m| m.rect.contains(p))
+    {
+        return m.clone();
+    }
+    monitors
+        .iter()
+        .find(|m| m.primary)
+        .or_else(|| monitors.first())
+        .cloned()
+        .unwrap_or_else(|| MonitorInfo {
+            id: haven_api::MonitorId(0),
+            rect: Rect::new(0.0, 0.0, 1920.0, 1080.0),
+            work_area: Rect::new(0.0, 0.0, 1920.0, 1080.0),
+            dpi_scale: haven_api::DpiScale(1.0),
+            refresh_hz: 60,
+            primary: true,
+        })
+}
+
+/// Cursor deltas or Raw Input deltas (design 4.3). `auto`: cursor, except over a fullscreen or
+/// borderless foreground or for an app listed with `pointer = "raw"`. Without raw input the
+/// answer is always the cursor.
+pub fn choose_pointer_mode(
+    tuning: &Tuning,
+    caps: &Capabilities,
+    fg: &ForegroundInfo,
+    rule: Option<&AppRule>,
+    blind: bool,
+) -> PointerMode {
+    if !caps.raw_input {
+        return PointerMode::Cursor;
+    }
+    if blind {
+        return PointerMode::Raw;
+    }
+    match tuning.pointer_source {
+        PointerSource::Cursor => PointerMode::Cursor,
+        PointerSource::Raw => PointerMode::Raw,
+        PointerSource::Auto => match rule.and_then(|r| r.pointer) {
+            Some(mode) => mode,
+            None if fg.fullscreen != FullscreenKind::None => PointerMode::Raw,
+            None => PointerMode::Cursor,
+        },
+    }
+}
+
+/// Edge rule of the `auto` source (design 4.3): when the cursor is pinned at a monitor edge (its
+/// position stops while raw deltas go on) the tick uses the raw deltas times the pointer-speed
+/// factor, otherwise the cursor delta.
+pub fn edge_rule_delta(cursor: Vector, raw: Vector, pinned: bool, factor: f32) -> Vector {
+    if pinned {
+        Vector::new(raw.dx * factor, raw.dy * factor)
+    } else {
+        cursor
+    }
+}
+
+/// True when `p` sits on the border of `monitor` (one pixel tolerance).
+pub fn at_monitor_edge(monitor: &Rect, p: Point) -> bool {
+    p.x <= monitor.x + 1.0
+        || p.y <= monitor.y + 1.0
+        || p.x >= monitor.right() - 2.0
+        || p.y >= monitor.bottom() - 2.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn equal_weights_centre_first_slot_on_start() {
+        let spans = slot_spans(&[1.0; 4], 0.0, 360.0);
+        assert_eq!(spans.len(), 4);
+        assert!((spans[0].start - 315.0).abs() < 1e-3);
+        assert!((spans[0].end - 405.0).abs() < 1e-3);
+        assert_eq!(slot_at(&spans, 0.0), Some(0));
+        assert_eq!(slot_at(&spans, 90.0), Some(1));
+        assert_eq!(slot_at(&spans, 180.0), Some(2));
+        assert_eq!(slot_at(&spans, 270.0), Some(3));
+        assert_eq!(slot_at(&spans, 359.9), Some(0));
+    }
+
+    #[test]
+    fn weights_change_widths() {
+        let spans = slot_spans(&[2.0, 1.0, 1.0], 0.0, 360.0);
+        assert!((spans[0].end - spans[0].start - 180.0).abs() < 1e-3);
+        assert!((spans[1].end - spans[1].start - 90.0).abs() < 1e-3);
+        assert_eq!(slot_at(&spans, 80.0), Some(0));
+        assert_eq!(slot_at(&spans, 100.0), Some(1));
+    }
+
+    #[test]
+    fn partial_sweep_has_a_gap() {
+        let spans = slot_spans(&[1.0, 1.0], 90.0, 180.0);
+        assert_eq!(slot_at(&spans, 90.0), Some(0));
+        assert_eq!(slot_at(&spans, 180.0), Some(1));
+        assert_eq!(slot_at(&spans, 300.0), None);
+    }
+
+    #[test]
+    fn slot_at_is_total_and_stable_under_wrapping() {
+        let spans = slot_spans(&[1.0, 2.0, 0.5, 1.0, 1.0], 37.0, 360.0);
+        let mut a = -720.0_f32;
+        while a < 720.0 {
+            let r = slot_at(&spans, a);
+            assert!(r.is_some());
+            assert_eq!(r, slot_at(&spans, a + 360.0), "angle {a}");
+            a += 0.7;
+        }
+    }
+
+    #[test]
+    fn broken_weights_do_not_collapse() {
+        let spans = slot_spans(&[0.0, f32::NAN, -3.0, 1.0], 0.0, 360.0);
+        assert!(spans.iter().all(|s| s.end > s.start));
+    }
+
+    #[test]
+    fn pointer_mode_rules() {
+        let caps = Capabilities::default();
+        let tuning = Tuning::default();
+        let desktop = ForegroundInfo::default();
+        let game = ForegroundInfo {
+            fullscreen: FullscreenKind::Borderless,
+            ..ForegroundInfo::default()
+        };
+        assert_eq!(
+            choose_pointer_mode(&tuning, &caps, &desktop, None, false),
+            PointerMode::Cursor
+        );
+        assert_eq!(
+            choose_pointer_mode(&tuning, &caps, &game, None, false),
+            PointerMode::Raw
+        );
+        let rule = AppRule {
+            pointer: Some(PointerMode::Raw),
+            ..AppRule::default()
+        };
+        assert_eq!(
+            choose_pointer_mode(&tuning, &caps, &desktop, Some(&rule), false),
+            PointerMode::Raw
+        );
+        let no_raw = Capabilities {
+            raw_input: false,
+            ..caps
+        };
+        assert_eq!(
+            choose_pointer_mode(&tuning, &no_raw, &game, None, false),
+            PointerMode::Cursor
+        );
+        assert_eq!(
+            choose_pointer_mode(&tuning, &caps, &desktop, None, true),
+            PointerMode::Raw
+        );
+    }
+
+    #[test]
+    fn edge_rule_uses_raw_when_pinned() {
+        let c = Vector::new(0.0, 0.0);
+        let r = Vector::new(4.0, -2.0);
+        assert_eq!(edge_rule_delta(c, r, false, 2.0), c);
+        assert_eq!(edge_rule_delta(c, r, true, 2.0), Vector::new(8.0, -4.0));
+        let m = Rect::new(0.0, 0.0, 100.0, 100.0);
+        assert!(at_monitor_edge(&m, Point::new(99.0, 50.0)));
+        assert!(!at_monitor_edge(&m, Point::new(50.0, 50.0)));
+    }
+}

@@ -1,23 +1,90 @@
 //! The two vocabularies of the core: `Msg` in (everything that can happen) and `Effect` out
 //! (everything the core asks the outside to do). No logic lives here.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use haven_api::action::RunAction;
 use haven_api::{
-    CliCommand, Config, HookCmd, HotkeySet, InjectRequest, Issue, LogEntry, OverlayCmd,
-    PlatformEvent, PointerCmd, RequestId, Stamp, TimerFired, TimerId, TimerSpec, Toast, TrayStatus,
-    View,
+    Builtin, CliCommand, Config, ForegroundInfo, HookCmd, HotkeySet, InjectRequest, Issue,
+    LogEntry, MonitorInfo, OverlayCmd, PlatformEvent, PluginId, Point, PointerCmd, RequestId,
+    SearchId, SearchRow, Stamp, TimerFired, TimerId, TimerSpec, Toast, TrayStatus, Value, View,
 };
 
-/// Stands in for `haven_protocol::HostEvent` (plugin process facts: ready, exited, response,
-/// error, search items, host calls). The plugin step replaces it with the protocol type.
+/// A plugin process fact, as the plugin reader thread reports it.
+///
+/// Stands in for `haven_protocol::HostEvent`: the shape is the minimal one the supervisor and
+/// the search session need, so the later mapping from the protocol type is mechanical (one
+/// `match` in the app: `HostEvent::Ready -> PluginFact::Ready`, and so on). The facts are what
+/// the host observed; every decision (restart, backoff, failed, deadlines) is made here.
 #[derive(Debug, Clone, PartialEq)]
-pub struct PluginMsgPlaceholder;
+pub struct PluginMsgPlaceholder {
+    pub plugin: PluginId,
+    pub at: Stamp,
+    pub fact: PluginFact,
+}
 
-/// Stands in for the plugin effects (spawn, call, cancel, kill, sync); filled by the plugin step.
 #[derive(Debug, Clone, PartialEq)]
-pub struct PluginEffectPlaceholder;
+pub enum PluginFact {
+    /// The plugin manifest was read (sent by the app at start and after a plugin rescan).
+    Discovered {
+        /// Spawn right after login (the app sends `Prestart` after its delay).
+        prestart: bool,
+        /// The plugin answers `search.query`.
+        searchable: bool,
+        /// Optional search keyword (`kw ` + text scopes the search).
+        keyword: Option<String>,
+        /// Names of its actions that need the foreground selection (`needs_selection`).
+        selection_actions: Vec<String>,
+    },
+    /// The prestart delay elapsed: spawn when not running.
+    Prestart,
+    /// The `initialize` handshake finished.
+    Ready,
+    /// The process ended (reader EOF or exit status).
+    Exited { code: Option<i32> },
+    /// A request was accepted or answered.
+    Response { req: RequestId },
+    /// A request failed.
+    Error { req: RequestId, msg: String },
+    /// The host gave up waiting for a request.
+    Timeout { req: RequestId },
+    /// Rows of one `search.query` answer.
+    SearchItems {
+        search: SearchId,
+        items: Vec<SearchRow>,
+    },
+}
+
+/// What the core asks the plugin host to do. Stands in for the protocol-side effect type.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PluginEffectPlaceholder {
+    /// Start the process and run the handshake. `restart` is false for the first start.
+    Spawn { plugin: PluginId, restart: bool },
+    Call {
+        plugin: PluginId,
+        req: RequestId,
+        call: PluginCall,
+    },
+    /// `$/cancelRequest`.
+    Cancel { plugin: PluginId, req: RequestId },
+    /// Kill the process (after the grace period).
+    Kill { plugin: PluginId },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum PluginCall {
+    /// `action.invoke`; `selection` is the text read before the call, when the action needs it.
+    Invoke {
+        action: String,
+        params: BTreeMap<String, Value>,
+        selection: Option<String>,
+    },
+    /// `search.query`.
+    Search { search: SearchId, query: String },
+    /// Run the row `item` (index inside that plugin's answer) of an earlier search.
+    Activate { search: SearchId, item: usize },
+}
 
 /// Result of `Effect::ReadSelection`, posted by the worker.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,6 +93,17 @@ pub struct SelectionDone {
     /// The selected text, or the reason it could not be read.
     pub result: Result<String, String>,
     pub at: Stamp,
+}
+
+/// Facts the owner thread queries from the platform and hands over before the hotkey message
+/// (the core never calls out). The latest values are used by the next open.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Context {
+    /// Cursor position at that moment (`None` when the backend cannot tell).
+    pub cursor: Option<Point>,
+    pub foreground: Option<ForegroundInfo>,
+    /// The full monitor list, when it is known or changed.
+    pub monitors: Option<Vec<MonitorInfo>>,
 }
 
 /// Everything the owner thread feeds into `update`.
@@ -44,6 +122,8 @@ pub enum Msg {
         at: Stamp,
     },
     Selection(SelectionDone),
+    /// Cursor, foreground and monitors, posted right before a hotkey or command that may open.
+    Context(Context),
 }
 
 impl Msg {
@@ -54,7 +134,8 @@ impl Msg {
             Self::Timer(t) => Some(t.at),
             Self::Command { at, .. } => Some(*at),
             Self::Selection(s) => Some(s.at),
-            Self::Plugin(_) | Self::Config(_) => None,
+            Self::Plugin(p) => Some(p.at),
+            Self::Config(_) | Self::Context(_) => None,
         }
     }
 }
@@ -79,6 +160,8 @@ pub enum Effect {
     Inject(InjectRequest),
     /// Worker: read the selection (the answer is `Msg::Selection`).
     ReadSelection(RequestId),
+    /// An app-level action: open settings, reload the config, quit.
+    Builtin(Builtin),
     Toast(Toast),
     Tray(TrayStatus),
     Log(LogEntry),
