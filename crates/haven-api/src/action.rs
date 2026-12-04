@@ -103,6 +103,8 @@ pub enum StdoutMode {
 #[serde(rename_all = "snake_case")]
 pub enum Builtin {
     Settings,
+    /// Opens `config-reference.toml`, the list of every setting.
+    ConfigReference,
     Reload,
     ShowLog,
     Quit,

@@ -545,6 +545,42 @@ fn the_reference_is_written_at_start_and_the_config_is_left_alone() {
 }
 
 #[test]
+fn the_tray_config_items_open_the_files() {
+    let h = Harness::start(&plain());
+    for command in [
+        haven_api::TrayCommand::OpenConfig,
+        haven_api::TrayCommand::ConfigReference,
+    ] {
+        h.fake.post(haven_api::PlatformEvent::Tray {
+            command,
+            at: haven_api::Stamp::from_ms(1),
+        });
+    }
+    for name in ["config.toml", "config-reference.toml"] {
+        assert!(h.fake.wait(WAIT, |c| c
+            .iter()
+            .any(|c| matches!(c, Call::Open(t) if t.ends_with(name)))));
+    }
+    h.quit();
+}
+
+#[test]
+fn a_config_file_nothing_opens_goes_to_notepad() {
+    let h = Harness::start(&plain());
+    h.fake.set_launch_fails(true);
+    h.fake.post(haven_api::PlatformEvent::Tray {
+        command: haven_api::TrayCommand::ConfigReference,
+        at: haven_api::Stamp::from_ms(1),
+    });
+    assert!(h.fake.wait(WAIT, |c| c.iter().any(|c| matches!(
+        c,
+        Call::Run(r) if r.exe == "notepad.exe"
+            && r.args.iter().any(|a| a.ends_with("config-reference.toml"))
+    ))));
+    h.quit();
+}
+
+#[test]
 fn the_cross_closes_the_message_at_once() {
     let h = Harness::start(&plain());
     fail_the_up_slot(&h);

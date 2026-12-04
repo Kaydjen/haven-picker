@@ -35,6 +35,7 @@ const ID_OPEN_CONFIG: usize = 1;
 const ID_RELOAD: usize = 2;
 const ID_QUIT: usize = 3;
 const ID_SHOW_LOG: usize = 4;
+const ID_CONFIG_REFERENCE: usize = 5;
 const ID_PLUGIN_BASE: usize = 100;
 
 /// Icon pixels (BGRA, straight alpha, `size` x `size`): a disc in the colour of the level.
@@ -198,6 +199,7 @@ impl State {
                 AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
             }
             item(ID_OPEN_CONFIG, "Open config");
+            item(ID_CONFIG_REFERENCE, "Config reference");
             item(ID_RELOAD, "Reload");
             item(ID_SHOW_LOG, "Show log");
             for (i, p) in self.status.restartable.iter().enumerate() {
@@ -224,6 +226,7 @@ impl State {
         };
         match chosen {
             ID_OPEN_CONFIG => self.command(TrayCommand::OpenConfig),
+            ID_CONFIG_REFERENCE => self.command(TrayCommand::ConfigReference),
             ID_RELOAD => self.command(TrayCommand::Reload),
             ID_SHOW_LOG => self.command(TrayCommand::ShowLog),
             ID_QUIT => self.command(TrayCommand::Quit),

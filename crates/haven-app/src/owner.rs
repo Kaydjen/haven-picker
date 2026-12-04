@@ -940,7 +940,7 @@ impl Owner {
         } else {
             self.dirs.state_dir()
         };
-        self.workers.submit(Job::Open(target.display().to_string()));
+        self.workers.submit(Job::OpenFile(target.display().to_string()));
     }
 
     /// `config.toml` at the line of the slot: in VS Code when `code` is found, else Notepad.
@@ -1034,7 +1034,11 @@ impl Owner {
         match name {
             Builtin::Settings => {
                 let file = self.dirs.config_file();
-                self.workers.submit(Job::Open(file.display().to_string()));
+                self.workers.submit(Job::OpenFile(file.display().to_string()));
+            }
+            Builtin::ConfigReference => {
+                let file = self.dirs.reference_file();
+                self.workers.submit(Job::OpenFile(file.display().to_string()));
             }
             Builtin::Reload => {
                 self.reload_now();

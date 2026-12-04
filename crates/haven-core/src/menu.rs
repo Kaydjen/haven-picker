@@ -555,7 +555,11 @@ impl State {
                 }
             }
             ResolvedAction::Builtin(
-                b @ (Builtin::Settings | Builtin::Reload | Builtin::Quit),
+                b @ (Builtin::Settings
+                | Builtin::ConfigReference
+                | Builtin::ShowLog
+                | Builtin::Reload
+                | Builtin::Quit),
                 _,
             ) => {
                 self.emit(Effect::Builtin(*b));

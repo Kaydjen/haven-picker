@@ -355,6 +355,9 @@ impl State {
             PlatformEvent::Env { event, .. } => self.on_env(event),
             PlatformEvent::Tray { command, .. } => match command {
                 TrayCommand::OpenConfig => self.emit(Effect::Builtin(haven_api::Builtin::Settings)),
+                TrayCommand::ConfigReference => {
+                    self.emit(Effect::Builtin(haven_api::Builtin::ConfigReference));
+                }
                 TrayCommand::Reload => self.emit(Effect::Builtin(haven_api::Builtin::Reload)),
                 TrayCommand::ShowLog => self.emit(Effect::Builtin(haven_api::Builtin::ShowLog)),
                 TrayCommand::Quit => self.emit(Effect::Builtin(haven_api::Builtin::Quit)),

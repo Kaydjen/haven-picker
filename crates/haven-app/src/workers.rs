@@ -30,9 +30,29 @@ pub struct Reply {
     pub call_id: Option<Id>,
 }
 
+/// Notepad on `file`: the way to show a file when no program is set for its type.
+fn notepad(file: &str) -> RunAction {
+    RunAction {
+        exe: "notepad.exe".to_owned(),
+        args: vec![file.to_owned()],
+        cwd: None,
+        env: std::collections::BTreeMap::new(),
+        window: None,
+        elevate: false,
+        if_running: None,
+        wait: false,
+        detach: true,
+        shell: None,
+        stdout: None,
+    }
+}
+
 pub enum Job {
     Run(RunAction),
     Open(String),
+    /// A file for the user to read or edit: the default program for its type, and Notepad when
+    /// none is set (opening fails).
+    OpenFile(String),
     Inject(InjectRequest),
     /// The selection for the core (a slot action that needs it).
     ReadSelection(RequestId),
@@ -173,6 +193,13 @@ impl Ctx {
             Job::Open(target) => match b.launcher.open(&target) {
                 Ok(()) => self.done(Component::Launcher, "open", &target),
                 Err(e) => self.fail(Component::Launcher, "open", format!("{target}: {e}"), origin),
+            },
+            Job::OpenFile(target) => match b.launcher.open(&target) {
+                Ok(()) => self.done(Component::Launcher, "open", &target),
+                Err(first) => match b.launcher.run(&notepad(&target)) {
+                    Ok(()) => self.done(Component::Launcher, "open", &target),
+                    Err(_) => self.fail(Component::Launcher, "open", format!("{target}: {first}"), origin),
+                },
             },
             Job::Inject(req) => match self.inject(&req.payload) {
                 Ok(()) => self.done(Component::Injector, "inject", ""),

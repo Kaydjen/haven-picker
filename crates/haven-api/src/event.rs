@@ -62,6 +62,7 @@ pub struct Completion {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TrayCommand {
     OpenConfig,
+    ConfigReference,
     Reload,
     ShowLog,
     RestartPlugin(PluginId),
