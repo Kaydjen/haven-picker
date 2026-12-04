@@ -126,6 +126,7 @@ impl Bridge {
                     searchable,
                     keyword: m.keyword.clone(),
                     selection_actions: Vec::new(),
+                    deadlines: m.deadlines.unwrap_or_default(),
                 },
             ));
             self.found.insert(

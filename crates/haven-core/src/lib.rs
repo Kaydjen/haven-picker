@@ -15,5 +15,5 @@ pub use msg::{
     Context, Effect, Msg, PluginCall, PluginEffectPlaceholder, PluginFact, PluginMsgPlaceholder,
     SelectionDone,
 };
-pub use plugins::PluginState;
+pub use plugins::{PluginDeadlines, PluginState};
 pub use state::{MenuMode, State, update};

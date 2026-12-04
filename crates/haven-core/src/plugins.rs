@@ -8,6 +8,8 @@ use haven_api::{
     DimKind, LogLevel, PluginId, RequestId, SearchId, Stamp, ToastKind, TrayLevel, Value,
 };
 
+use haven_protocol::DeadlineOverrides;
+
 use crate::msg::{Effect, PluginCall, PluginEffectPlaceholder, PluginFact, PluginMsgPlaceholder};
 use crate::state::{State, TimerKind};
 
@@ -28,6 +30,45 @@ pub const INVOKE_MS: u32 = 10_000;
 pub const SEARCH_SOFT_MS: u32 = 1_500;
 /// Grace between `$/cancelRequest` and the kill.
 pub const KILL_GRACE_MS: u32 = 500;
+
+/// The deadlines of one plugin: the constants above, with the manifest's `[deadlines]` applied
+/// (moved into their bounds).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PluginDeadlines {
+    pub first_init_ms: u32,
+    pub restart_init_ms: u32,
+    pub invoke_ms: u32,
+    pub search_ms: u32,
+    pub kill_grace_ms: u32,
+}
+
+impl Default for PluginDeadlines {
+    fn default() -> Self {
+        Self {
+            first_init_ms: FIRST_INIT_MS,
+            restart_init_ms: RESTART_INIT_MS,
+            invoke_ms: INVOKE_MS,
+            search_ms: SEARCH_SOFT_MS,
+            kill_grace_ms: KILL_GRACE_MS,
+        }
+    }
+}
+
+impl PluginDeadlines {
+    pub fn with_overrides(o: &DeadlineOverrides) -> Self {
+        let o = o.clamped();
+        let d = Self::default();
+        // clamped values are far below `u32::MAX`
+        let get = |v: Option<u64>, default: u32| v.map_or(default, |v| u32::try_from(v).unwrap_or(default));
+        Self {
+            first_init_ms: get(o.first_initialize_ms, d.first_init_ms),
+            restart_init_ms: get(o.initialize_ms, d.restart_init_ms),
+            invoke_ms: get(o.invoke_ms, d.invoke_ms),
+            search_ms: get(o.search_ms, d.search_ms),
+            kill_grace_ms: get(o.kill_grace_ms, d.kill_grace_ms),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PluginState {
@@ -68,6 +109,7 @@ pub(crate) struct PluginSup {
     /// Calls waiting for `ready`.
     pub queue: Vec<(RequestId, PluginCall)>,
     pub inflight: BTreeMap<RequestId, InFlight>,
+    pub deadlines: PluginDeadlines,
 }
 
 impl PluginSup {
@@ -88,6 +130,7 @@ impl PluginSup {
             last_error: None,
             queue: Vec::new(),
             inflight: BTreeMap::new(),
+            deadlines: PluginDeadlines::default(),
         }
     }
 }
@@ -203,6 +246,7 @@ impl State {
                 searchable,
                 keyword,
                 selection_actions,
+                deadlines,
             } => {
                 let disabled = self.config_disabled(&id);
                 let sup = self.sup(&id);
@@ -211,6 +255,7 @@ impl State {
                 sup.searchable = searchable;
                 sup.keyword = keyword;
                 sup.selection_actions = selection_actions;
+                sup.deadlines = PluginDeadlines::with_overrides(&deadlines);
                 self.plugins.rev += 1;
                 if disabled {
                     self.set_plugin_state(&id, PluginState::Disabled);
@@ -262,10 +307,11 @@ impl State {
             plugin: id.clone(),
             restart,
         }));
+        let d = self.sup(id).deadlines;
         let deadline = if first {
-            FIRST_INIT_MS
+            d.first_init_ms
         } else {
-            RESTART_INIT_MS
+            d.restart_init_ms
         };
         self.set_timer(TimerKind::PluginInit(id.clone()), deadline);
     }
@@ -390,7 +436,8 @@ impl State {
                     ToastKind::Warning,
                     format!("{id} did not answer in time"),
                 );
-                self.set_timer(TimerKind::RequestGrace(req), KILL_GRACE_MS);
+                let grace = self.sup(id).deadlines.kill_grace_ms;
+                self.set_timer(TimerKind::RequestGrace(req), grace);
             }
         }
     }
@@ -402,7 +449,8 @@ impl State {
             plugin: id.clone(),
         }));
         self.sup(id).awaiting_exit = true;
-        self.set_timer(TimerKind::PluginGrace(id.clone()), KILL_GRACE_MS);
+        let grace = self.sup(id).deadlines.kill_grace_ms;
+        self.set_timer(TimerKind::PluginGrace(id.clone()), grace);
     }
 
     /// Forgets the timers of one plugin's running process and fails its requests.
@@ -571,10 +619,11 @@ impl State {
             InFlight::Search(_) => TimerKind::SearchSoft(req),
             _ => TimerKind::RequestDeadline(req),
         };
+        let d = self.sup(id).deadlines;
         let ms = if matches!(kind, InFlight::Search(_)) {
-            SEARCH_SOFT_MS
+            d.search_ms
         } else {
-            INVOKE_MS
+            d.invoke_ms
         };
         self.sup(id).inflight.insert(req, kind);
         self.emit(Effect::Plugin(PluginEffectPlaceholder::Call {
@@ -648,7 +697,8 @@ impl State {
                 let req = self.new_req();
                 self.remember_origin(req);
                 self.sup(id).queue.push((req, call));
-                self.set_timer(TimerKind::InvokeWait(id.clone(), req), INVOKE_MS);
+                let wait = self.sup(id).deadlines.invoke_ms;
+                self.set_timer(TimerKind::InvokeWait(id.clone(), req), wait);
             }
         }
     }

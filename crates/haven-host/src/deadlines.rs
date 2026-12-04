@@ -34,6 +34,7 @@ impl Default for Deadlines {
 impl Deadlines {
     pub fn with_overrides(mut self, o: &DeadlineOverrides) -> Self {
         let ms = Duration::from_millis;
+        let o = o.clamped();
         if let Some(v) = o.first_initialize_ms {
             self.first_initialize = ms(v);
         }
@@ -70,8 +71,15 @@ mod tests {
     #[test]
     fn overrides_apply() {
         let d = Deadlines::default()
-            .with_overrides(&DeadlineOverrides { invoke_ms: Some(20), ..Default::default() });
-        assert_eq!(d.invoke, Duration::from_millis(20));
+            .with_overrides(&DeadlineOverrides { invoke_ms: Some(2000), ..Default::default() });
+        assert_eq!(d.invoke, Duration::from_millis(2000));
         assert_eq!(d.search, Duration::from_millis(1500));
+    }
+
+    #[test]
+    fn overrides_stay_inside_the_bounds() {
+        let d = Deadlines::default()
+            .with_overrides(&DeadlineOverrides { invoke_ms: Some(1), ..Default::default() });
+        assert_eq!(d.invoke, Duration::from_millis(200));
     }
 }

@@ -256,6 +256,7 @@ impl Sim {
                 searchable,
                 keyword: keyword.map(str::to_owned),
                 selection_actions: Vec::new(),
+                deadlines: haven_protocol::DeadlineOverrides::default(),
             },
         );
     }

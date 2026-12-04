@@ -149,6 +149,28 @@ pub struct DeadlineOverrides {
     pub kill_grace_ms: Option<u64>,
 }
 
+/// Bounds of the overrides in milliseconds (`min`, `max`): a value outside is moved to the
+/// nearest bound, so a typo cannot make a plugin unusable or hang the menu for minutes.
+pub const INITIALIZE_BOUNDS_MS: (u64, u64) = (500, 120_000);
+pub const INVOKE_BOUNDS_MS: (u64, u64) = (200, 120_000);
+pub const SEARCH_BOUNDS_MS: (u64, u64) = (100, 30_000);
+pub const KILL_GRACE_BOUNDS_MS: (u64, u64) = (50, 10_000);
+
+impl DeadlineOverrides {
+    /// The same overrides with every value moved into its bounds.
+    #[must_use]
+    pub fn clamped(self) -> Self {
+        let fit = |v: Option<u64>, (lo, hi): (u64, u64)| v.map(|v| v.clamp(lo, hi));
+        Self {
+            first_initialize_ms: fit(self.first_initialize_ms, INITIALIZE_BOUNDS_MS),
+            initialize_ms: fit(self.initialize_ms, INITIALIZE_BOUNDS_MS),
+            invoke_ms: fit(self.invoke_ms, INVOKE_BOUNDS_MS),
+            search_ms: fit(self.search_ms, SEARCH_BOUNDS_MS),
+            kill_grace_ms: fit(self.kill_grace_ms, KILL_GRACE_BOUNDS_MS),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -192,6 +214,23 @@ label = "Greeting"
 [deadlines]
 invoke_ms = 2000
 "#;
+
+    #[test]
+    fn deadline_overrides_are_moved_into_their_bounds() {
+        let o = DeadlineOverrides {
+            first_initialize_ms: Some(1),
+            initialize_ms: Some(10_000_000),
+            invoke_ms: Some(2000),
+            search_ms: Some(0),
+            kill_grace_ms: None,
+        }
+        .clamped();
+        assert_eq!(o.first_initialize_ms, Some(500));
+        assert_eq!(o.initialize_ms, Some(120_000));
+        assert_eq!(o.invoke_ms, Some(2000));
+        assert_eq!(o.search_ms, Some(100));
+        assert_eq!(o.kill_grace_ms, None);
+    }
 
     #[test]
     fn full_manifest_parses_and_round_trips() {

@@ -7,8 +7,9 @@ use haven_api::{
     Capabilities, DimKind, PluginEntry, PluginId, RequestId, ToastKind, TrayCommand, TrayLevel,
 };
 use haven_core::{
-    Effect, MenuMode, Msg, PluginCall, PluginEffectPlaceholder as Fx, PluginFact, PluginState,
+    Effect, MenuMode, Msg, PluginCall, PluginEffectPlaceholder as Fx, PluginDeadlines, PluginFact, PluginState,
 };
+use haven_protocol::DeadlineOverrides;
 use haven_testkit::{Sim, std_config};
 
 fn id() -> PluginId {
@@ -478,4 +479,96 @@ fn stale_exit_after_a_kill_is_not_a_second_crash() {
     assert_eq!(state(&s), PluginState::Restarting(1));
     s.plugin_ready("demo");
     assert_eq!(state(&s), PluginState::Ready);
+}
+
+// ---- manifest [deadlines] ----
+
+fn discover_with(s: &mut Sim, prestart: bool, deadlines: DeadlineOverrides) {
+    s.plugin_fact(
+        "demo",
+        PluginFact::Discovered {
+            prestart,
+            searchable: true,
+            keyword: None,
+            selection_actions: Vec::new(),
+            deadlines,
+        },
+    );
+}
+
+#[test]
+fn a_manifest_first_initialize_deadline_is_used() {
+    let mut s = Sim::new(Capabilities::default());
+    discover_with(
+        &mut s,
+        true,
+        DeadlineOverrides { first_initialize_ms: Some(2_000), ..Default::default() },
+    );
+    s.plugin_fact("demo", PluginFact::Prestart);
+    s.advance(1_999);
+    assert_eq!(state(&s), PluginState::Starting);
+    assert!(has_kill(&s.advance(1)));
+    assert_eq!(state(&s), PluginState::Failed);
+}
+
+#[test]
+fn a_manifest_restart_initialize_deadline_is_used() {
+    let mut s = Sim::new(Capabilities::default());
+    discover_with(
+        &mut s,
+        true,
+        DeadlineOverrides { initialize_ms: Some(1_000), ..Default::default() },
+    );
+    s.plugin_fact("demo", PluginFact::Prestart);
+    s.plugin_ready("demo");
+    s.plugin_exit("demo");
+    s.advance(999);
+    assert_eq!(state(&s), PluginState::Restarting(1));
+    assert!(has_kill(&s.advance(1)));
+}
+
+#[test]
+fn a_manifest_invoke_deadline_and_kill_grace_are_used() {
+    let mut s = Sim::new(Capabilities::default());
+    discover_with(
+        &mut s,
+        true,
+        DeadlineOverrides { invoke_ms: Some(2_000), kill_grace_ms: Some(100), ..Default::default() },
+    );
+    s.plugin_fact("demo", PluginFact::Prestart);
+    s.plugin_ready("demo");
+    let fx = select_plug(&mut s);
+    let req = Sim::calls(&fx, "demo")[0].0;
+    s.advance(1_999);
+    let fx = s.advance(1);
+    assert_eq!(cancels(&fx), vec![req]);
+    s.advance(99);
+    assert_eq!(state(&s), PluginState::Ready);
+    assert!(has_kill(&s.advance(1)));
+}
+
+#[test]
+fn a_manifest_invoke_deadline_also_bounds_the_wait_for_ready() {
+    let mut s = Sim::new(Capabilities::default());
+    discover_with(
+        &mut s,
+        false,
+        DeadlineOverrides { invoke_ms: Some(3_000), ..Default::default() },
+    );
+    select_plug(&mut s);
+    assert!(Sim::toasts(&s.advance(2_999)).is_empty());
+    assert_eq!(Sim::toasts(&s.advance(1)).len(), 1);
+}
+
+#[test]
+fn deadlines_outside_the_bounds_are_moved_in() {
+    let d = PluginDeadlines::with_overrides(&DeadlineOverrides {
+        invoke_ms: Some(1),
+        search_ms: Some(10_000_000),
+        ..Default::default()
+    });
+    assert_eq!(d.invoke_ms, 200);
+    assert_eq!(d.search_ms, 30_000);
+    assert_eq!(d.first_init_ms, 15_000);
+    assert_eq!(PluginDeadlines::with_overrides(&DeadlineOverrides::default()), PluginDeadlines::default());
 }

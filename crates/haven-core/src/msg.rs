@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use haven_api::action::RunAction;
+use haven_protocol::DeadlineOverrides;
 use haven_api::{
     Builtin, CliCommand, Config, ForegroundInfo, HookCmd, HotkeySet, InjectRequest, Issue,
     LogEntry, MonitorInfo, OverlayCmd, PlatformEvent, PluginId, Point, PointerCmd, RequestId,
@@ -36,6 +37,8 @@ pub enum PluginFact {
         keyword: Option<String>,
         /// Names of its actions that need the foreground selection (`needs_selection`).
         selection_actions: Vec<String>,
+        /// The manifest's `[deadlines]` (empty means the defaults).
+        deadlines: DeadlineOverrides,
     },
     /// The prestart delay elapsed: spawn when not running.
     Prestart,

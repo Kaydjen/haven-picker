@@ -65,6 +65,7 @@ fn selection_discovered(s: &mut Sim) {
             searchable: false,
             keyword: None,
             selection_actions: vec!["act".into()],
+            deadlines: haven_protocol::DeadlineOverrides::default(),
         },
     );
 }
