@@ -271,3 +271,36 @@ fn panel_search_and_toast_stack_without_overlap() {
     let mut b = Buf::new(w, h);
     assert!(p.render(&d, &th, 1.0, &mut b.pb()).dirty.is_some());
 }
+
+/// Alpha of the pixel at `r` pixels from the centre towards `deg` (0 = up, clockwise).
+fn alpha_at(b: &Buf, r: f32, deg: f32) -> u8 {
+    let a = deg.to_radians();
+    let x = (b.w as f32 / 2.0 + r * a.sin()).round() as u32;
+    let y = (b.h as f32 / 2.0 - r * a.cos()).round() as u32;
+    b.data[((y * b.w + x) * 4 + 3) as usize]
+}
+
+#[test]
+fn wheel_has_an_opaque_base_so_gaps_never_show_the_background() {
+    let Some((mut w, menu, side)) = wheel() else {
+        return;
+    };
+    let mut b = Buf::new(side, side);
+    let v = demo::open_view(&menu, None, Point::default());
+    w.frame(&v, 1000, &mut b.pb());
+    w.frame(&v, 2000, &mut b.pb());
+    // between hub and sectors, and across the gaps between sectors, every pixel is opaque
+    for step in 0..720 {
+        let deg = step as f32 * 0.5;
+        for r in [44.0, 80.0, 120.0] {
+            assert_eq!(alpha_at(&b, r, deg), 255, "r {r} at {deg} deg");
+        }
+    }
+    // outside the wheel the shadow only fades: no jump between neighbouring pixels
+    let mut prev = alpha_at(&b, 175.0, 180.0);
+    for r in 176..195 {
+        let a = alpha_at(&b, r as f32, 180.0);
+        assert!(u16::from(prev) <= u16::from(a) + 9 && a <= prev.saturating_add(9), "r {r}: {prev} -> {a}");
+        prev = a;
+    }
+}

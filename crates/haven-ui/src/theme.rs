@@ -94,6 +94,8 @@ pub struct Theme {
     pub icon_style: IconStyle,
     pub label_mode: LabelMode,
     pub label_font_size: f32,
+    /// Draw the quick-key digit/letter near the hub of each slot.
+    pub show_quick_key: bool,
 
     pub centre_radius: f32,
 
@@ -149,6 +151,7 @@ impl Default for Theme {
             icon_style: IconStyle::Mono,
             label_mode: LabelMode::Always,
             label_font_size: 13.0,
+            show_quick_key: false,
             centre_radius: 34.0,
             search_width: 440.0,
             search_height: 44.0,
@@ -259,6 +262,10 @@ impl Theme {
                 _ => d.label_mode,
             },
             label_font_size: num(i, "label_font_size", 6.0, 96.0, d.label_font_size),
+            show_quick_key: match i.get("show_quick_key") {
+                Some(Value::Bool(b)) => *b,
+                _ => d.show_quick_key,
+            },
             centre_radius: num(&cfg.center, "radius", 4.0, 1000.0, d.centre_radius),
             search_width: num(s, "width", 200.0, 2000.0, d.search_width),
             search_height: num(s, "height", 24.0, 200.0, d.search_height),
@@ -324,6 +331,16 @@ mod tests {
         assert!((t.gap - 10.0).abs() < 1e-6);
         assert!((t.outer_radius - 150.0).abs() < 1e-6);
         assert_eq!(t.easing, Easing::Linear);
+    }
+
+    #[test]
+    fn quick_keys_are_hidden_unless_asked() {
+        assert!(!Theme::default().show_quick_key);
+        let mut cfg = ThemeConfig::default();
+        cfg.item.insert("show_quick_key".into(), Value::Bool(true));
+        assert!(Theme::resolve(&cfg).show_quick_key);
+        cfg.item.insert("show_quick_key".into(), Value::Str("yes".into()));
+        assert!(!Theme::resolve(&cfg).show_quick_key);
     }
 
     #[test]

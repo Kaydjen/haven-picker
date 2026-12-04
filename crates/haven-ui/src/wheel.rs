@@ -178,6 +178,63 @@ fn disc(r: f32) -> Option<Path> {
 
 // ---------------------------------------------------------------- build
 
+/// 4x4 ordered-dither thresholds in `0..16`.
+const BAYER4: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+
+/// Shadow alpha at `e` pixels outside the body edge, `0.0..=1.0` of the peak: a cosine bell.
+fn shadow_profile(e: f32, spread: f32) -> f32 {
+    if e <= 0.0 {
+        1.0
+    } else if e >= spread {
+        0.0
+    } else {
+        f32::midpoint(1.0, (std::f32::consts::PI * e / spread).cos())
+    }
+}
+
+/// Fills `pm` (centre at `(rr, rr + down)` for the disc of radius `body_r`) with a smooth
+/// premultiplied shadow of peak alpha `peak`.
+fn paint_shadow(pm: &mut Pixmap, rr: i32, down: f32, body_r: f32, spread: f32, colour: Rgba, peak: f32) {
+    let w = pm.width() as usize;
+    let (cx, cy) = (rr as f32, rr as f32 + down);
+    let peak = peak.clamp(0.0, 1.0) * 255.0;
+    let rgb = [colour.r, colour.g, colour.b].map(f32::from);
+    for (y, row) in pm.data_mut().chunks_exact_mut(w * 4).enumerate() {
+        let dy = y as f32 + 0.5 - cy;
+        for (x, px) in row.chunks_exact_mut(4).enumerate() {
+            let dx = x as f32 + 0.5 - cx;
+            let e = (dx * dx + dy * dy).sqrt() - body_r;
+            if e >= spread {
+                continue;
+            }
+            let a = peak * shadow_profile(e, spread);
+            let t = (f32::from(BAYER4[y & 3][x & 3]) + 0.5) / 16.0;
+            let a8 = (a + t).floor().clamp(0.0, 255.0);
+            if a8 <= 0.0 {
+                continue;
+            }
+            let k = a8 / 255.0;
+            px[0] = (rgb[0] * k).round() as u8;
+            px[1] = (rgb[1] * k).round() as u8;
+            px[2] = (rgb[2] * k).round() as u8;
+            px[3] = a8 as u8;
+        }
+    }
+}
+
+/// The view of a parent wheel kept as trail: no labels, icons or quick keys, so the nested
+/// wheel in front stays readable. Its cache identity differs from the full view.
+pub fn trail_view(menu: &MenuView) -> MenuView {
+    let mut m = menu.clone();
+    for s in &mut m.slots {
+        s.label.clear();
+        s.icon = None;
+        s.quick_key = None;
+    }
+    m.slot_rev = m.slot_rev.rotate_left(17) ^ 0x7472_6169_6c00_0001;
+    m
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Look {
     Normal,
@@ -340,7 +397,7 @@ fn draw_slot(
         let text = fonts.ellipsize(l, px, hot, max_w);
         fonts.draw_centred(&mut pm, &text, cx - ox, y + line_h / 2.0 - oy, px, hot, col);
     }
-    if let Some(q) = &content.quick {
+    if let Some(q) = content.quick.as_ref().filter(|_| t.show_quick_key) {
         let (qx, qy) = pt(r_in + 12.0 * s, mid);
         fonts.draw_centred(
             &mut pm,
@@ -514,7 +571,10 @@ pub fn build_layers(
         });
     }
 
-    // One soft drop shadow under the whole wheel (annulus, no gradients: stacked wide strokes).
+    // One soft drop shadow under the whole wheel: a smooth radial falloff (cosine bell on the
+    // distance from the body edge), dithered so 8-bit alpha shows no rings. Then an opaque dark
+    // base under every sector, so the gaps between sectors and the band between hub and sectors
+    // read as thin dark lines on any background.
     let ring_r = ring_radius(&geom) * s;
     let spread = theme.shadow_radius * 2.0 * s;
     let down = 8.0 * s;
@@ -522,26 +582,18 @@ pub fn build_layers(
     let mut pm = centred_pixmap(rr);
     if theme.shadow_alpha > 0.0 {
         let body_r = (ring_r - 7.0 * s - HOT_POP_PX * s).max(1.0);
-        if let Some(p) = disc(body_r) {
-            let tr = Transform::from_translate(rr as f32, rr as f32 + down);
-            for k in 1..=6 {
-                let w = spread * k as f32 / 3.0;
-                pm.stroke_path(
-                    &p,
-                    &paint(theme.shadow.with_alpha_f(theme.shadow_alpha / 7.0)),
-                    &Stroke {
-                        width: w,
-                        ..Stroke::default()
-                    },
-                    tr,
-                    None,
-                );
-            }
+        paint_shadow(&mut pm, rr, down, body_r, spread, theme.shadow, theme.shadow_alpha * 0.7);
+    }
+    let base = theme.hub.with_alpha_f(theme.fill_alpha);
+    for g in &geom.slots {
+        // a hair wider than the sector so neighbours overlap and no anti-aliased seam shows
+        let r_in = (1.0 * s).max(1.0);
+        if let Some((p, rule)) = sector_path(g.a0 - 0.4, g.a1 + 0.4, r_in, g.r_out * s, 0.0) {
             pm.fill_path(
                 &p,
-                &paint(theme.shadow.with_alpha_f(theme.shadow_alpha / 3.0)),
-                FillRule::Winding,
-                tr,
+                &paint(base),
+                rule,
+                Transform::from_translate(rr as f32, rr as f32),
                 None,
             );
         }
@@ -871,9 +923,9 @@ struct Level {
 pub fn trail_alpha(depth: usize) -> u8 {
     match depth {
         0 => 255,
-        1 => 115,
-        2 => 64,
-        _ => 38,
+        1 => 80,
+        2 => 46,
+        _ => 28,
     }
 }
 
@@ -917,6 +969,15 @@ impl WheelRenderer {
 
     pub fn fonts(&self) -> &Arc<Fonts> {
         &self.fonts
+    }
+
+    /// Builds the layers of `menu` and, when it has submenus, of its trail look (what it turns
+    /// into behind a nested wheel) so neither is built while the menu is open.
+    pub fn prewarm(&mut self, menu: &MenuView) {
+        self.prepare(menu);
+        if menu.slots.iter().any(|s| s.has_children) {
+            self.prepare(&trail_view(menu));
+        }
     }
 
     /// Builds (or fetches) the layers of `menu` ahead of the first frame.
@@ -988,6 +1049,11 @@ impl WheelRenderer {
             };
         };
 
+        let menu = if level < active {
+            Arc::new(trail_view(&menu))
+        } else {
+            menu
+        };
         let layers = self.prepare(&menu);
         let key = CacheKey::new(&menu.id, menu.scale, menu.theme_rev, menu.slot_rev);
         let lvl = &mut self.levels[level];
@@ -1236,5 +1302,28 @@ mod tests {
         assert_eq!(trail_alpha(0), 255);
         assert!(trail_alpha(1) > trail_alpha(2));
         assert!(trail_alpha(2) > trail_alpha(3));
+    }
+
+    #[test]
+    fn shadow_falls_off_smoothly() {
+        assert!((shadow_profile(-3.0, 20.0) - 1.0).abs() < f32::EPSILON);
+        assert!(shadow_profile(20.0, 20.0).abs() < f32::EPSILON);
+        let mut prev = 1.0;
+        for i in 0..=200 {
+            let v = shadow_profile(i as f32 * 0.1, 20.0);
+            assert!(v <= prev + 1e-6, "monotonic");
+            assert!(prev - v < 0.02, "no jumps");
+            prev = v;
+        }
+    }
+
+    #[test]
+    fn trail_look_has_no_text_and_its_own_identity() {
+        let mut m = test_menu(even(4, 0.0));
+        m.slots[0].label = "Name".into();
+        m.slots[0].quick_key = Some("1".into());
+        let t = trail_view(&m);
+        assert!(t.slots.iter().all(|s| s.label.is_empty() && s.quick_key.is_none()));
+        assert_ne!(t.slot_rev, m.slot_rev);
     }
 }

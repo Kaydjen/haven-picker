@@ -419,7 +419,7 @@ impl Render {
     fn warm(&mut self, menu: &Arc<MenuView>, dpi: f32) {
         let m = self.derive(menu, dpi);
         if let Some(w) = &mut self.wheel {
-            w.prepare(&m);
+            w.prewarm(&m);
         }
     }
 

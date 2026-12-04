@@ -36,7 +36,13 @@ pub const THEME_SECTIONS: &[(&str, &[&str])] = &[
     ),
     (
         "item",
-        &["icon_size", "icon_style", "label_mode", "label_font_size"],
+        &[
+            "icon_size",
+            "icon_style",
+            "label_mode",
+            "label_font_size",
+            "show_quick_key",
+        ],
     ),
     ("center", &["radius", "show_title"]),
     (
