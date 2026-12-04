@@ -153,10 +153,27 @@ impl State {
         &self.config
     }
 
-    /// The static view of every top-level wheel, plugin state laid over it (the renderer builds
-    /// its caches from these ahead of the first open).
-    pub fn root_views(&self) -> Vec<Arc<MenuView>> {
-        self.menus.values().map(|m| self.wheel_view(&m.wheel)).collect()
+    /// The static view of every wheel of every menu, submenus of all levels included, plugin
+    /// state laid over it (the renderer builds its caches from these ahead of the first open).
+    pub fn all_views(&self) -> Vec<Arc<MenuView>> {
+        fn walk(state: &State, wheel: &Wheel, out: &mut Vec<Arc<MenuView>>) {
+            out.push(state.wheel_view(wheel));
+            for slot in &wheel.slots {
+                if let Some(ResolvedAction::Submenu(child)) = &slot.action {
+                    walk(state, child, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for m in self.menus.values() {
+            walk(self, &m.wheel, &mut out);
+        }
+        out
+    }
+
+    /// Changes whenever a plugin's state (and so a slot's look) changes.
+    pub fn plugin_rev(&self) -> u64 {
+        self.plugins.rev
     }
 
     /// Plugin ids the supervisor knows with their state, for diagnostics.

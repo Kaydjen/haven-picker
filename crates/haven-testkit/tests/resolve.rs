@@ -26,3 +26,15 @@ fn every_level_has_its_own_slot_rev() {
     assert_ne!(root.view.slot_rev, root2.view.slot_rev);
     assert_ne!(submenu(&root2, 2).view.slot_rev, child.view.slot_rev);
 }
+
+#[test]
+fn all_views_cover_every_menu_and_submenu_level() {
+    let s = haven_testkit::Sim::new(haven_api::Capabilities::default());
+    // main, its `more` child, the nested `sub2` child, and `other`
+    let views = s.state.all_views();
+    assert_eq!(views.len(), 4);
+    let mut revs: Vec<u64> = views.iter().map(|v| v.slot_rev).collect();
+    revs.sort_unstable();
+    revs.dedup();
+    assert_eq!(revs.len(), 4, "each has its own cache identity");
+}

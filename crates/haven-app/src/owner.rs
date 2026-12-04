@@ -90,6 +90,8 @@ pub struct Owner {
     card: Option<Card>,
     /// The key hook is armed in card mode by the app (not by the core).
     card_hook: bool,
+    /// Plugin revision the last prewarm was made for.
+    prewarm_rev: u64,
     toast: Option<(u64, ToastView)>,
     next_id: u64,
     was_open: bool,
@@ -169,6 +171,7 @@ impl Owner {
             restarts: HashMap::new(),
             card: None,
             card_hook: false,
+            prewarm_rev: 0,
             toast: None,
             next_id: OWN_IDS,
             was_open: false,
@@ -204,23 +207,39 @@ impl Owner {
         }));
         self.source = loaded.source;
         self.issues = loaded.issues;
-        let dir_cfg = loaded.config.plugins.dir.clone();
         self.queue
             .push_back(Msg::Config(Ok(Arc::new(loaded.config))));
         self.drain();
+        self.rescan_plugins();
+    }
 
+    /// Looks in the plugin directories (at start and after every reload). Plugins that were
+    /// not known yet are announced to the core; the ones that start early are scheduled.
+    fn rescan_plugins(&mut self) {
+        let dir_cfg = self.state.config().plugins.dir.clone();
         let dirs = Bridge::plugin_dirs(&self.dirs.config_dir, dir_cfg.as_deref());
+        let before = self.bridge.known();
         let (facts, problems) = self.bridge.discover(&dirs);
         for p in problems {
             tracing::warn!(target: "plugin", "{p}");
         }
+        let mut added = Vec::new();
         for (id, fact) in facts {
+            if before.contains(&id) {
+                continue;
+            }
+            tracing::info!(target: "plugin", "found plugin {id}");
+            added.push(id.clone());
             self.plugin_fact(&id, fact);
         }
         self.drain();
-        for (i, id) in self.bridge.prestart_ids().into_iter().enumerate() {
+        let early = self.bridge.prestart_ids();
+        for (i, id) in early.into_iter().filter(|id| added.contains(id)).enumerate() {
             let after = self.prestart_delay + Duration::from_millis(400 * i as u64);
             self.scheduler.after(AppTimer::Prestart(id), after);
+        }
+        if !added.is_empty() {
+            self.refresh_prewarm();
         }
     }
 
@@ -288,6 +307,10 @@ impl Owner {
             }
         }
         self.sync_card_hook();
+        if self.prewarm_rev != self.state.plugin_rev() && self.state.mode() == MenuMode::Closed {
+            // a plugin changed state: its slots look different now
+            self.refresh_prewarm();
+        }
     }
 
     /// What the app handles itself; `true` = the core does not see the message.
@@ -296,6 +319,10 @@ impl Owner {
             Msg::Context(c) => {
                 if c.foreground.is_some() {
                     self.foreground.clone_from(&c.foreground);
+                }
+                if c.monitors.is_some() {
+                    // a display changed: other DPIs may be needed
+                    self.prewarm_rev = u64::MAX;
                 }
                 false
             }
@@ -430,6 +457,16 @@ impl Owner {
             reduce_motion: cfg.tuning.reduce_motion,
             flash_ms: cfg.tuning.flash_ms,
         });
+        self.refresh_prewarm();
+        for id in self.bridge.known() {
+            let settings = self.bridge.settings(id.as_str(), cfg.plugins.entries.get(id.as_str()));
+            self.bridge.settings_changed(&id, settings);
+        }
+    }
+
+    /// Asks the render thread to build the layers of every wheel for every monitor DPI while it
+    /// is idle, so the first open finds them.
+    fn refresh_prewarm(&mut self) {
         let mut dpis: Vec<f32> = self
             .context
             .monitors()
@@ -438,14 +475,11 @@ impl Owner {
             .collect();
         dpis.sort_by(f32::total_cmp);
         dpis.dedup_by(|a, c| (*a - *c).abs() < 1e-3);
+        self.prewarm_rev = self.state.plugin_rev();
         self.render.send(RenderCmd::Prewarm {
-            menus: self.state.root_views(),
+            menus: self.state.all_views(),
             dpis,
         });
-        for id in self.bridge.known() {
-            let settings = self.bridge.settings(id.as_str(), cfg.plugins.entries.get(id.as_str()));
-            self.bridge.settings_changed(&id, settings);
-        }
     }
 
     // ---- views ----
@@ -895,6 +929,7 @@ impl Owner {
         self.issues.clone_from(&loaded.issues);
         let msg = if loaded.source == Source::ConfigFile {
             if **self.state.config() == loaded.config && !self.state.reload_pending() {
+                self.rescan_plugins();
                 return;
             }
             Msg::Config(Ok(Arc::new(loaded.config)))
@@ -903,6 +938,7 @@ impl Owner {
         };
         self.queue.push_back(msg);
         self.drain();
+        self.rescan_plugins();
     }
 
     // ---- the pipe ----
