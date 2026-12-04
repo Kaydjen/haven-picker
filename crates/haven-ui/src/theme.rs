@@ -117,6 +117,7 @@ pub struct Theme {
     pub shadow_alpha: f32,
     /// Alpha of the normal sector fill; 1.0 = opaque.
     pub fill_alpha: f32,
+    /// Dimming behind the menu; 0 (the default) shows no veil at all.
     pub veil_opacity: f32,
 
     pub open_ms: f32,
@@ -168,7 +169,7 @@ impl Default for Theme {
             shadow_radius: 11.0,
             shadow_alpha: 0.5,
             fill_alpha: 1.0,
-            veil_opacity: 0.45,
+            veil_opacity: 0.0,
             open_ms: 160.0,
             close_ms: 110.0,
             hover_ms: 100.0,
@@ -322,6 +323,14 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn there_is_no_veil_by_default_and_a_theme_can_ask_for_one() {
+        assert!(Theme::default().veil_opacity.abs() < f32::EPSILON);
+        let mut cfg = ThemeConfig::default();
+        cfg.effect.insert("veil_opacity".into(), Value::Float(0.3));
+        assert!((Theme::resolve(&cfg).veil_opacity - 0.3).abs() < 1e-6);
     }
 
     #[test]

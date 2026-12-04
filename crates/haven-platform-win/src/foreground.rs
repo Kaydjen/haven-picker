@@ -19,7 +19,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetWindowTextW, GetWindowThreadProcessId, WS_CAPTION,
 };
 
-use crate::fullscreen::{FullscreenFacts, IRect, classify_fullscreen};
+use crate::fullscreen::{FullscreenFacts, IRect, classify_fullscreen, is_shell_class};
 use crate::util::{from_wide, hwnd_id};
 
 fn irect(r: &RECT) -> IRect {
@@ -83,10 +83,7 @@ fn class_is_shell(hwnd: HWND) -> bool {
     // SAFETY: buffer and length match.
     let n = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), 64) };
     let name = from_wide(&buf[..n.max(0) as usize]);
-    matches!(
-        name.as_str(),
-        "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
-    )
+    is_shell_class(&name)
 }
 
 /// Info for `hwnd` (the foreground window normally).

@@ -448,6 +448,11 @@ impl State {
     }
 
     fn set_veil(&mut self, alpha: u8) -> PlatformResult<()> {
+        if alpha == 0 && self.veil.hwnd == 0 {
+            // No veil wanted and none made: nothing to create, show or hide.
+            self.veil_alpha = 0;
+            return Ok(());
+        }
         if self.veil.hwnd == 0 {
             self.veil.hwnd = create_window(&self.veil_class, true)? as usize;
         }

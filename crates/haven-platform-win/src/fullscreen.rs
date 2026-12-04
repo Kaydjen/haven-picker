@@ -25,6 +25,15 @@ impl IRect {
     }
 }
 
+/// Window classes of the shell: the desktop (`Progman`, `WorkerW`, and the desktop window
+/// itself, `#32769`) and the taskbars. Their windows cover a monitor but are no fullscreen app.
+pub fn is_shell_class(class: &str) -> bool {
+    matches!(
+        class,
+        "Progman" | "WorkerW" | "#32769" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+    )
+}
+
 /// Facts about the foreground window.
 #[derive(Debug, Clone, Copy)]
 pub struct FullscreenFacts {
@@ -137,6 +146,28 @@ mod tests {
     fn desktop_and_taskbar_never_count() {
         assert_eq!(
             classify_fullscreen(&facts(MON, Some(QUNS_RUNNING_D3D_FULL_SCREEN), false, true)),
+            FullscreenKind::None
+        );
+    }
+
+    #[test]
+    fn the_desktop_and_the_taskbars_are_shell_classes() {
+        for c in ["Progman", "WorkerW", "#32769", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"] {
+            assert!(is_shell_class(c), "{c}");
+        }
+        for c in ["Chrome_WidgetWin_1", "UnrealWindow", "", "progman"] {
+            assert!(!is_shell_class(c), "{c}");
+        }
+    }
+
+    #[test]
+    fn the_desktop_covering_the_monitor_is_none_even_when_the_shell_is_busy() {
+        assert_eq!(
+            classify_fullscreen(&facts(MON, Some(QUNS_BUSY), false, true)),
+            FullscreenKind::None
+        );
+        assert_eq!(
+            classify_fullscreen(&facts(MON, Some(QUNS_PRESENTATION_MODE), false, true)),
             FullscreenKind::None
         );
     }
