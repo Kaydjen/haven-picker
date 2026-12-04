@@ -1,17 +1,23 @@
-//! Hides the mouse cursor system-wide by swapping the system cursors for a blank one
-//! (`SetSystemCursor`).
+//! Hides the mouse cursor system-wide in two ways at once:
 //!
-//! Unlike a hide that belongs to the process, a swapped cursor stays blank when haven dies, so
-//! the way back is guarded three times: the guard process restores the cursors when haven ends
-//! in any way but a normal quit ([`restore_system_cursors`]), haven restores them once at every
-//! start, and a hang is caught here: the owner sends a refresh about once a second while the
-//! cursor is hidden, and when none arrives for [`STALE`] the cursor thread shows the cursor by
-//! itself.
+//! - the Magnification API (`MagShowSystemCursor`) hides any cursor shape, also the ones an
+//!   application draws from its own resources (VS Code's text cursor), and the OS gives the
+//!   cursor back by itself when haven ends;
+//! - the system cursors are swapped for a blank one (`SetSystemCursor`), which covers the case
+//!   where the Magnification hide had no effect (seen once when haven was started from a
+//!   console).
+//!
+//! The Magnification runtime belongs to the thread that initialised it, so both run on one
+//! thread of their own. Unlike the Magnification hide, a swapped cursor stays blank when haven
+//! dies, so the way back is guarded three times: the guard process restores the cursors when
+//! haven ends in any way but a normal quit ([`restore_system_cursors`]), haven restores them
+//! once at every start, and a hang is caught here: the owner sends a refresh about once a
+//! second while the cursor is hidden, and when none arrives for [`STALE`] the cursor thread
+//! shows the cursor by itself (both ways).
 //!
 //! Hide saves a copy of each of the 16 system cursors and puts a transparent one in their place;
-//! show puts the copies back (or, when that fails, reloads the user's cursor scheme). All of it
-//! runs on one thread of its own; show is posted and not waited for, so launching an action is
-//! not delayed by it.
+//! show puts the copies back (or, when that fails, reloads the user's cursor scheme). Show is
+//! posted and not waited for, so launching an action is not delayed by it.
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, channel, sync_channel};
 use std::sync::{Mutex, PoisonError};
@@ -19,6 +25,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use haven_api::CursorVisibility;
+use windows_sys::Win32::UI::Magnification::{MagInitialize, MagShowSystemCursor, MagUninitialize};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CopyIcon, CreateCursor, DestroyCursor, HCURSOR, LoadCursorW, OCR_APPSTARTING, OCR_CROSS,
     OCR_HAND, OCR_IBEAM, OCR_NO, OCR_NORMAL, OCR_SIZEALL, OCR_SIZENESW, OCR_SIZENS, OCR_SIZENWSE,
@@ -329,7 +336,44 @@ impl CursorVisibility for WinCursor {
     }
 }
 
+/// The Magnification hide; does nothing when the runtime is not available.
+struct Mag {
+    ready: bool,
+}
+
+impl Mag {
+    /// Initialises the runtime on the calling thread and shows the cursor once.
+    fn start() -> Self {
+        // SAFETY: plain call; the runtime is used only on this thread.
+        let ready = unsafe { MagInitialize() } != 0;
+        if !ready {
+            tracing::warn!(target: "cursor", "magnification runtime not available; only the cursor swap hides the cursor");
+        }
+        let me = Self { ready };
+        me.show(true);
+        me
+    }
+
+    fn show(&self, show: bool) {
+        // SAFETY: plain call on the thread that initialised the runtime.
+        if self.ready && unsafe { MagShowSystemCursor(i32::from(show)) } == 0 {
+            tracing::debug!(target: "cursor", "MagShowSystemCursor({show}) failed");
+        }
+    }
+}
+
+impl Drop for Mag {
+    fn drop(&mut self) {
+        if self.ready {
+            self.show(true);
+            // SAFETY: the matching call of `MagInitialize` in `start`.
+            unsafe { MagUninitialize() };
+        }
+    }
+}
+
 fn run(rx: &Receiver<(Cmd, Option<Ack>)>) {
+    let mag = Mag::start();
     let mut os = SysCursors { saved: Vec::new() };
     let mut swap = Swapper::start(&mut os);
     let mut dog = Watchdog::new(STALE);
@@ -341,8 +385,14 @@ fn run(rx: &Receiver<(Cmd, Option<Ack>)>) {
         match got {
             Ok((cmd, ack)) => {
                 match dog.on_cmd(cmd, Instant::now()) {
-                    Some(false) => swap.hide(&mut os, &CURSOR_IDS),
-                    Some(true) => swap.show(&mut os),
+                    Some(false) => {
+                        mag.show(false);
+                        swap.hide(&mut os, &CURSOR_IDS);
+                    }
+                    Some(true) => {
+                        swap.show(&mut os);
+                        mag.show(true);
+                    }
                     None => {}
                 }
                 if let Some(ack) = ack {
@@ -353,12 +403,14 @@ fn run(rx: &Receiver<(Cmd, Option<Ack>)>) {
                 if dog.on_timeout(Instant::now()) {
                     tracing::warn!(target: "cursor", "no sign of life for {STALE:?}: the cursor is shown again");
                     swap.show(&mut os);
+                    mag.show(true);
                 }
             }
             Err(RecvTimeoutError::Disconnected) => break,
         }
     }
     swap.show(&mut os);
+    // `mag` shows the cursor and closes the runtime when it is dropped here.
 }
 
 #[cfg(test)]
