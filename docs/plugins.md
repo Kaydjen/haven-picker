@@ -53,8 +53,8 @@ with no plugin contact.
 
 ### 2.1 The program
 
-`Cargo.toml` of the plugin (the SDK is in the haven workspace and is not published; depend on it
-by path, or put your plugin inside the workspace):
+`Cargo.toml` of the plugin (the SDK is in the haven source tree and is not published; depend on
+it by path; `<haven checkout>` is the folder where you cloned haven):
 
 ```toml
 [package]
@@ -63,8 +63,13 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-haven-plugin-sdk = { path = "C:/_src/haven-picker/crates/haven-plugin-sdk" }
+haven-plugin-sdk = { path = "<haven checkout>/crates/haven-plugin-sdk" }
 serde_json = "1"
+
+# Only when the plugin folder lies inside the haven repository tree: this empty table makes the
+# plugin its own workspace. Without it cargo looks upwards, finds haven's workspace and refuses
+# to build ("current package believes it's in a workspace when it's not").
+[workspace]
 ```
 
 `src/main.rs`: one action (`hello`) and one search provider:
@@ -81,7 +86,7 @@ fn invoke(ctx: &Ctx, req: ActionInvokeParams, _cancel: &CancelToken) -> Result<V
             // Ask the host for the selection of the window that had focus (needs the
             // "selection" capability). `req.context.selection` is not filled in today.
             let sel = ctx.selection_get()?.unwrap_or_default();
-            ctx.toast(&format!("hello, selection is {sel:?}"))?;
+            ctx.toast_nowait(&format!("hello, selection is {sel:?}"));
             Ok(ok()) // "accepted"; long work continues on your side
         }
         other => Err(RpcError::invalid_params(format!("unknown action {other}"))),
@@ -114,10 +119,16 @@ version, announces `actions` and `search` according to the handlers you set), fl
 runs each `action.invoke` and `search.query` on its own thread, sets the `CancelToken` on
 `$/cancelRequest`, turns a panic in a handler into an error reply, and ends on `exit` or when stdin
 closes. Other builder methods: `on_initialize(|ctx, init| ...)` (return `Err` to refuse),
-`on_settings_changed(|ctx, values| ...)`. `Ctx` has `toast`, `toast_kind`, `open`,
+`on_settings_changed(|ctx, values| ...)`. `Ctx` has `toast`, `toast_kind`, `toast_nowait`,
+`toast_kind_nowait`, `open`,
 `clipboard_get/set`, `selection_get`, `paste`, `perform`, `menu_show`, `card_show`, `log`,
 `settings()` and `init()`. Host calls block the calling thread until the core answers, so make
 them from a handler thread (handlers already are).
+
+Note that `ctx.toast` is such a blocking call: it returns only after haven answered, and that
+delays your answer to `action.invoke` (which has a deadline, section 4.6). When you only want to
+show a message and carry on, use `ctx.toast_nowait(text)`: it sends the toast as a notification
+(section 5) and returns at once, with no result and no error.
 
 ### 2.2 The manifest
 
@@ -182,7 +193,9 @@ Rules of the scan (`haven_host::discover`):
    changed manifest or executable of a known plugin needs `haven quit` and a new start). A reload
    also gives plugins in the `failed` state a fresh start.
 3. `haven state` prints the running instance as JSON, including the state of every plugin
-   (`id`, `state`, `error`).
+   (`id`, `state`, `error`). `state` is exactly one of `NotSpawned`, `Starting`, `Ready`,
+   `Restarting(n)` (`n` is the number of crashes in a row, for example `Restarting(2)`),
+   `Failed` or `Disabled`.
 4. Logs: the main log is `state\haven.log` in the config directory (rotated at 1 MiB to
    `haven.log.1`). Everything the plugin writes to **stderr** is appended to
    `state\plugins\<id>.log` in the config directory, with the same 1 MiB cap and one rotation
@@ -253,8 +266,10 @@ OS table) or it is rejected.
 The values arrive as a JSON object in `initialize.settings` and later in `settings.changed`.
 `[plugins.<id>]` also accepts `enabled = false` to turn the plugin off.
 
-`[deadlines]` (all optional, milliseconds; see section 4.6 for what they do. The application's own
-timers use the defaults below, so values above them gain little):
+`[deadlines]` (all optional, milliseconds; see section 4.6 for what they do). haven honours them:
+both the process host and the supervisor use your values. A value outside the allowed range is
+moved to the nearest bound (`first_initialize_ms` and `initialize_ms` 500 to 120000, `invoke_ms`
+200 to 120000, `search_ms` 100 to 30000, `kill_grace_ms` 50 to 10000):
 
 | Key | Default |
 |---|---|
@@ -433,7 +448,8 @@ object, Linux process group), but do not count on being cleaned up gracefully.
 
 If your stdout closes while the process keeps running, haven waits 300 ms and kills it.
 
-Deadlines (defaults; override in `[deadlines]`):
+Deadlines (defaults; override in `[deadlines]` of the manifest, section 3; values are kept
+inside sane bounds):
 
 | What | Default | If missed |
 |---|---|---|
@@ -526,6 +542,9 @@ Notes:
   replaces the active one (which answers `null`). The card answers keys `1`-`3` (button 1 to 3),
   `Enter` (the first button) and `Esc` (dismiss, `null`), or a click; with no answer it goes away
   after 30 s (`null`). Opening the radial menu over a card dismisses it.
+- `host.toast` sent as a request is answered after the core handled it, so a plugin that waits
+  for that answer (the SDK's `ctx.toast`) is delayed; send it as a notification (the SDK's
+  `ctx.toast_nowait`) when you do not need the answer.
 - `host.toast` stays about 1.4 s. With the menu closed it is drawn alone in the panel on the
   primary monitor (a tray balloon while a game owns the screen in exclusive full screen).
 - `host.perform` and a row's `action` use the same action spec as `config.toml`, as JSON.
@@ -568,19 +587,13 @@ A plugin that needs a visible state today draws its own window or uses `host.car
 ## 7. Another language: raw JSON-RPC
 
 Any language works: read lines from stdin, write lines to stdout, log to stderr. A Python plugin
-with one action, no search (about 30 lines):
+with one action, no search (under 30 lines):
 
 ```python
-#!/usr/bin/env python3
 import json, sys
 
 def send(obj):
-    obj["jsonrpc"] = "2.0"
-    sys.stdout.write(json.dumps(obj) + "\n")
-    sys.stdout.flush()                      # flush after every line
-
-def log(text):
-    print(text, file=sys.stderr, flush=True)  # stderr only; stdout is the protocol
+    print(json.dumps({"jsonrpc": "2.0", **obj}), flush=True)    # one line, flushed
 
 for line in sys.stdin:
     if not line.strip():
@@ -591,18 +604,21 @@ for line in sys.stdin:
         send({"id": mid, "result": {"protocol_version": 0, "name": "Py",
                                     "capabilities": ["actions"]}})
     elif method == "action.invoke":
-        text = (msg["params"].get("context") or {}).get("selection") or "(none)"
+        params = msg.get("params") or {}                     # `params` may be absent
         send({"id": mid, "result": {"ok": True}})            # accept first
-        send({"method": "host.toast", "params": {"text": "got: " + text}})  # notification
+        send({"method": "host.toast",                        # notification: no answer
+              "params": {"text": "ran " + params.get("action", "?")}})
     elif method == "shutdown":
         send({"id": mid, "result": None})
     elif method == "exit":
         break
-    elif mid is not None:                                     # unknown request: refuse
+    elif mid is not None:                                    # unknown request: refuse
         send({"id": mid, "error": {"code": -32601, "message": "unknown method"}})
 ```
 
-`plugin.toml` for it (Windows needs an interpreter in `exe`; `args` carry the script):
+`plugin.toml` for it. Windows needs an interpreter in `exe`; `args` carry the script. `python`
+must be on the `PATH` of the haven process (check with `python --version` in a new terminal), or
+write the absolute path, for example `exe = "C:/Python312/python.exe"`:
 
 ```toml
 id = "py"
@@ -629,7 +645,7 @@ SDK does. To try a plugin by hand, run it in a terminal and paste lines:
 
 ```
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":0,"host_version":"0","locale":"en","plugin_dir":".","settings":{},"capabilities_granted":["toast"]}}
-{"jsonrpc":"2.0","id":2,"method":"action.invoke","params":{"action":"show","context":{"selection":"hi"}}}
+{"jsonrpc":"2.0","id":2,"method":"action.invoke","params":{"action":"show"}}
 ```
 
 ---
