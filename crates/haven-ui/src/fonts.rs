@@ -140,7 +140,13 @@ impl fmt::Debug for Fonts {
 }
 
 fn parse(bytes: &[u8]) -> Result<Font, FontError> {
-    Font::from_bytes(bytes, FontSettings::default()).map_err(|e| FontError(e.to_owned()))
+    // Substitution tables (ligatures, shaping) are not used by the plain left-to-right drawing
+    // here and cost a third of the parsed font's memory.
+    let settings = FontSettings {
+        load_substitutions: false,
+        ..FontSettings::default()
+    };
+    Font::from_bytes(bytes, settings).map_err(|e| FontError(e.to_owned()))
 }
 
 impl Fonts {
