@@ -327,6 +327,23 @@ mod tests {
     }
 
     #[test]
+    fn a_single_key_registers_without_modifiers() {
+        let mut seen = Vec::new();
+        let (regs, failures) = rebind(
+            Vec::new(),
+            &[binding("main", "`"), binding("other", "F13")],
+            |chord| {
+                seen.push((chord.key, mod_flags(chord)));
+                Ok(i32::try_from(seen.len()).unwrap())
+            },
+            |_| {},
+        );
+        assert_eq!(failures, Vec::new());
+        assert_eq!(regs.len(), 2);
+        assert_eq!(seen, vec![(0xC0, MOD_NOREPEAT), (0x7C, MOD_NOREPEAT)]);
+    }
+
+    #[test]
     fn an_unchanged_combination_is_not_registered_again() {
         let (regs, failures) = rebind(
             vec![reg(1, "main", "Ctrl+Alt+Space")],

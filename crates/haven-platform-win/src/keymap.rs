@@ -194,6 +194,18 @@ mod tests {
     }
 
     #[test]
+    fn a_single_key_chord_has_no_modifiers() {
+        for (text, vk) in [("`", 0xC0), ("F13", 0x7C), ("Backquote", 0xC0), ("\\", 0xDC)] {
+            let c = chord(text);
+            assert_eq!(c.key, vk, "{text}");
+            assert_eq!(c.mods, ChordMods::default());
+            assert_eq!(c.probe_vks(), vec![vk]);
+            assert!(c.contains_vk(vk));
+            assert!(!c.contains_vk(VK_CONTROL));
+        }
+    }
+
+    #[test]
     fn chord_contains_its_keys_and_both_modifier_sides() {
         let c = chord("Ctrl+Alt+F11");
         assert!(c.contains_vk(0x7A));

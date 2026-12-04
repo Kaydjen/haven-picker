@@ -4,6 +4,8 @@
     clippy::needless_range_loop
 )]
 
+use std::fmt::Write;
+
 use haven_api::{ActionSpec, Config, Issue, IssueKind, Os, Scope, Severity};
 use haven_config::{DEFAULT_CONFIG_TOML, builtin_default, parse};
 
@@ -595,4 +597,43 @@ action = { type = \"run\", exe = \"d.exe\" }\n";
     };
     assert_eq!(items[0].line, Some(10));
     assert_eq!(items[3].line, Some(13));
+}
+
+fn two_menus(a: &str, b: &str) -> String {
+    let mut text = String::new();
+    for (i, hk) in [a, b].into_iter().enumerate() {
+        let _ = writeln!(text, "[menus.m{i}]
+hotkey = {hk:?}");
+        for n in 0..4 {
+            let _ = writeln!(
+                text,
+                "[[menus.m{i}.slots]]
+id = \"s{n}\"
+action = {{ type = \"open\", target = \"x\" }}"
+            );
+        }
+    }
+    text
+}
+
+#[test]
+fn single_key_hotkeys_are_valid() {
+    let p = parse(&two_menus("`", "F13"), Os::Windows).expect("loads");
+    assert!(p.issues.is_empty(), "{:?}", p.issues);
+    assert_eq!(p.config.menus["m0"].hotkey.as_deref(), Some("`"));
+    assert!(p.config.menus["m0"].disabled.is_none());
+    assert!(p.config.menus["m1"].disabled.is_none());
+}
+
+#[test]
+fn a_named_key_and_its_character_are_the_same_hotkey() {
+    let p = parse(&two_menus("`", "OemTilde"), Os::Windows).expect("loads");
+    assert!(kinds(&p.issues).contains(&IssueKind::Duplicate), "{:?}", p.issues);
+    assert!(p.config.menus["m1"].disabled.is_some());
+}
+
+#[test]
+fn a_modifier_alone_is_not_a_hotkey() {
+    let p = parse(&two_menus("Ctrl", "F13"), Os::Windows).expect("loads");
+    assert!(p.config.menus["m0"].disabled.is_some());
 }

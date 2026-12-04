@@ -29,6 +29,9 @@ name = "haven-dark"
 # A menu is opened with its hotkey, or with `haven open <menu>`. A menu has 4 to 12 slots.
 [menus.main]
 hotkey = "Ctrl+Alt+Space"
+# A hotkey may be one key with no modifiers, for example "`" or "F13" ("Backquote" and "OemTilde"
+# work as names too). Be careful: that key then stops typing in every program. On a Russian
+# layout the "`" key is the letter "ё", and in many games it opens the console.
 position = "cursor"       # centre | cursor | fixed
 # fixed = { x = 50, y = 42 }   # percent of the monitor, used with position = "fixed"
 # scale = 1.0

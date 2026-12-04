@@ -58,6 +58,17 @@ fn canonical_key(token: &str) -> Result<String, HotkeyParseError> {
         "ins" => return Ok("Insert".to_owned()),
         "pgup" => return Ok("PageUp".to_owned()),
         "pgdn" | "pagedn" => return Ok("PageDown".to_owned()),
+        "backquote" | "grave" | "oemtilde" | "tilde" => return Ok("`".to_owned()),
+        "minus" | "oemminus" => return Ok("-".to_owned()),
+        "equal" | "equals" | "oemplus" => return Ok("=".to_owned()),
+        "leftbracket" | "oemopenbrackets" => return Ok("[".to_owned()),
+        "rightbracket" | "oemclosebrackets" => return Ok("]".to_owned()),
+        "semicolon" | "oemsemicolon" => return Ok(";".to_owned()),
+        "quote" | "apostrophe" | "oemquotes" => return Ok("'".to_owned()),
+        "comma" | "oemcomma" => return Ok(",".to_owned()),
+        "period" | "oemperiod" => return Ok(".".to_owned()),
+        "slash" | "oemquestion" => return Ok("/".to_owned()),
+        "backslash" | "oempipe" => return Ok("\\".to_owned()),
         _ => {}
     }
     if let Some(n) = lower.strip_prefix('f').and_then(|d| d.parse::<u8>().ok()) {
@@ -143,6 +154,41 @@ mod tests {
         assert_eq!(hk.to_string(), "Ctrl+Alt+Space");
         assert_eq!("Win+f5".parse::<Hotkey>().unwrap().to_string(), "Win+F5");
         assert_eq!("Shift+a".parse::<Hotkey>().unwrap().key, "A");
+    }
+
+    #[test]
+    fn a_single_key_without_modifiers_is_a_hotkey() {
+        for (text, key) in [
+            ("`", "`"),
+            ("-", "-"),
+            ("=", "="),
+            ("[", "["),
+            ("]", "]"),
+            (";", ";"),
+            ("'", "'"),
+            (",", ","),
+            (".", "."),
+            ("/", "/"),
+            ("\\", "\\"),
+            ("f13", "F13"),
+            ("Space", "Space"),
+            ("q", "Q"),
+        ] {
+            let hk: Hotkey = text.parse().unwrap_or_else(|e| panic!("{text}: {e}"));
+            assert_eq!(hk.key, key);
+            assert!(!hk.ctrl && !hk.alt && !hk.shift && !hk.win, "{text}");
+            assert_eq!(hk.to_string(), key);
+        }
+    }
+
+    #[test]
+    fn punctuation_has_names() {
+        for name in ["Backquote", "grave", "OemTilde", "Tilde"] {
+            assert_eq!(name.parse::<Hotkey>().unwrap().key, "`", "{name}");
+        }
+        assert_eq!("Ctrl+Semicolon".parse::<Hotkey>().unwrap().to_string(), "Ctrl+;");
+        assert_eq!("oemperiod".parse::<Hotkey>().unwrap().key, ".");
+        assert_eq!("Backslash".parse::<Hotkey>().unwrap().key, "\\");
     }
 
     #[test]
