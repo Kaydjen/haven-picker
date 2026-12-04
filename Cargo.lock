@@ -228,7 +228,9 @@ name = "haven-platform-win"
 version = "0.1.0"
 dependencies = [
  "haven-api",
+ "interprocess",
  "thiserror",
+ "widestring",
  "windows-sys 0.101.0",
 ]
 

@@ -1,0 +1,300 @@
+//! The logic of the keyboard hook without the OS: classify a key event, ask the filter, keep the
+//! swallow bookkeeping and build the event for the core. The hook callback feeds it real events;
+//! the tests feed it fake ones.
+
+use haven_api::{
+    FilterMode, Key, KeyCode, KeyEvent, KeyFilter, KeyName, KeyProbe, Mods, Stamp, SwallowTracker,
+    Verdict,
+};
+
+use crate::keymap::{
+    VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU,
+    VK_RSHIFT, VK_RWIN, VK_SHIFT, classify_vk, is_modifier_vk,
+};
+
+/// One keyboard event as the hook sees it.
+#[derive(Debug, Clone, Copy)]
+pub struct RawKey {
+    pub vk: u32,
+    pub scan: u32,
+    pub down: bool,
+    /// Injected by us (tagged `dwExtraInfo`): not part of the user's typing.
+    pub own: bool,
+}
+
+/// What the hook callback needs from the outside world.
+pub trait HookEnv {
+    fn in_chord(&self, vk: u32) -> bool;
+    /// Text of a key with the foreground layout, `None` for dead keys and control characters.
+    fn translate(&self, vk: u32, scan: u32, mods: Mods) -> Option<String>;
+    fn now(&self) -> Stamp;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outcome {
+    pub verdict: Verdict,
+    pub event: Option<KeyEvent>,
+}
+
+const PASS: Outcome = Outcome {
+    verdict: Verdict::Pass,
+    event: None,
+};
+
+pub struct HookCore {
+    filter: KeyFilter,
+    tracker: SwallowTracker,
+    /// Keys physically down right now, as far as the hook has seen.
+    pressed: Vec<u32>,
+    /// Keys that were already down when the hook was armed (pass entirely until released).
+    down_at_arm: Vec<u32>,
+}
+
+fn mods_of(pressed: &[u32]) -> Mods {
+    let any = |set: &[u32]| pressed.iter().any(|k| set.contains(k));
+    Mods {
+        shift: any(&[VK_SHIFT, VK_LSHIFT, VK_RSHIFT]),
+        ctrl: any(&[VK_CONTROL, VK_LCONTROL, VK_RCONTROL]),
+        alt: any(&[VK_MENU, VK_LMENU, VK_RMENU]),
+        win: any(&[VK_LWIN, VK_RWIN]),
+    }
+}
+
+impl HookCore {
+    pub fn new(filter: KeyFilter, held_at_arm: Vec<u32>) -> Self {
+        Self {
+            filter,
+            tracker: SwallowTracker::new(),
+            pressed: held_at_arm.clone(),
+            down_at_arm: held_at_arm,
+        }
+    }
+
+    pub fn process(&mut self, mode: FilterMode, key: RawKey, env: &dyn HookEnv) -> Outcome {
+        if key.own {
+            return PASS;
+        }
+        let vk = key.vk;
+        if !key.down {
+            self.pressed.retain(|k| *k != vk);
+            if let Some(i) = self.down_at_arm.iter().position(|k| *k == vk) {
+                self.down_at_arm.swap_remove(i);
+                return PASS;
+            }
+            return Outcome {
+                verdict: self.tracker.on_up(vk),
+                event: None,
+            };
+        }
+        let repeat = self.pressed.contains(&vk);
+        if !repeat {
+            self.pressed.push(vk);
+        }
+        if is_modifier_vk(vk) {
+            return PASS;
+        }
+        let mods = mods_of(&self.pressed);
+        let name = classify_vk(vk);
+        let in_chord = env.in_chord(vk);
+        let down_at_arm = self.down_at_arm.contains(&vk);
+        let probe = KeyProbe {
+            name,
+            mods,
+            in_chord,
+            down_at_arm,
+        };
+        let verdict = self.tracker.on_down(vk, mode, &probe, self.filter);
+        if mode == FilterMode::Off || in_chord || down_at_arm {
+            return Outcome {
+                verdict,
+                event: None,
+            };
+        }
+        let text = (name == KeyName::Printable && !mods.is_combo())
+            .then(|| env.translate(vk, key.scan, mods))
+            .flatten();
+        let key = match text {
+            Some(t) if verdict == Verdict::Swallow => Key::Text(t),
+            _ => Key::Code(KeyCode {
+                name,
+                vk,
+                scan: key.scan,
+                mods,
+                repeat,
+            }),
+        };
+        Outcome {
+            verdict,
+            event: Some(KeyEvent { key, at: env.now() }),
+        }
+    }
+
+    /// Forgets swallowed keys (after a re-install the old key-ups may never arrive).
+    pub fn reset_swallowed(&mut self) {
+        self.tracker.clear();
+    }
+
+    /// Number of keys believed down.
+    pub fn pressed_count(&self) -> usize {
+        self.pressed.len()
+    }
+}
+
+/// The hook is probably gone: keys are physically down, yet it saw nothing for a while.
+pub fn hook_seems_dead(any_key_down: bool, ms_since_last_event: u64, ms_since_armed: u64) -> bool {
+    any_key_down && ms_since_last_event > 1000 && ms_since_armed > 1000
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use haven_api::filter_key;
+
+    struct Env {
+        chord: Vec<u32>,
+    }
+
+    impl HookEnv for Env {
+        fn in_chord(&self, vk: u32) -> bool {
+            self.chord.contains(&vk)
+        }
+        fn translate(&self, vk: u32, _scan: u32, mods: Mods) -> Option<String> {
+            let c = char::from_u32(vk)?.to_ascii_lowercase();
+            Some(if mods.shift {
+                c.to_ascii_uppercase().to_string()
+            } else {
+                c.to_string()
+            })
+        }
+        fn now(&self) -> Stamp {
+            Stamp(7)
+        }
+    }
+
+    const STICKY: FilterMode = FilterMode::Sticky { can_pop: false };
+
+    fn down(vk: u32) -> RawKey {
+        RawKey {
+            vk,
+            scan: 0,
+            down: true,
+            own: false,
+        }
+    }
+
+    fn up(vk: u32) -> RawKey {
+        RawKey {
+            down: false,
+            ..down(vk)
+        }
+    }
+
+    fn core(held: Vec<u32>) -> (HookCore, Env) {
+        (
+            HookCore::new(filter_key, held),
+            Env {
+                chord: vec![0x7A, VK_LCONTROL],
+            },
+        )
+    }
+
+    #[test]
+    fn printable_is_swallowed_as_text_and_its_up_too() {
+        let (mut c, e) = core(vec![]);
+        let o = c.process(STICKY, down(0x41), &e);
+        assert_eq!(o.verdict, Verdict::Swallow);
+        assert_eq!(
+            o.event,
+            Some(KeyEvent {
+                key: Key::Text("a".into()),
+                at: Stamp(7)
+            })
+        );
+        // the mode went off meanwhile: repeat and up of the swallowed key still swallowed
+        let o = c.process(FilterMode::Off, down(0x41), &e);
+        assert_eq!(o.verdict, Verdict::Swallow);
+        assert_eq!(c.process(FilterMode::Off, up(0x41), &e).verdict, Verdict::Swallow);
+        assert_eq!(c.process(FilterMode::Off, up(0x41), &e).verdict, Verdict::Pass);
+    }
+
+    #[test]
+    fn shift_is_tracked_for_text() {
+        let (mut c, e) = core(vec![]);
+        assert_eq!(c.process(STICKY, down(VK_LSHIFT), &e), PASS);
+        let o = c.process(STICKY, down(0x41), &e);
+        assert_eq!(o.event.unwrap().key, Key::Text("A".into()));
+    }
+
+    #[test]
+    fn keys_down_at_arm_pass_entirely_including_their_up() {
+        let (mut c, e) = core(vec![0x1B]);
+        let o = c.process(STICKY, down(0x1B), &e);
+        assert_eq!(o, Outcome { verdict: Verdict::Pass, event: None });
+        assert_eq!(c.process(STICKY, up(0x1B), &e).verdict, Verdict::Pass);
+        // pressed again after the release: Esc is swallowed now
+        assert_eq!(c.process(STICKY, down(0x1B), &e).verdict, Verdict::Swallow);
+    }
+
+    #[test]
+    fn chord_keys_pass_without_an_event() {
+        let (mut c, e) = core(vec![]);
+        let o = c.process(STICKY, down(0x7A), &e);
+        assert_eq!(o, Outcome { verdict: Verdict::Pass, event: None });
+    }
+
+    #[test]
+    fn combos_pass_and_report_the_code() {
+        let (mut c, e) = core(vec![]);
+        c.process(STICKY, down(VK_LCONTROL), &e);
+        let o = c.process(STICKY, down(0x43), &e);
+        assert_eq!(o.verdict, Verdict::Pass);
+        let Some(KeyEvent { key: Key::Code(code), .. }) = o.event else {
+            panic!("no code event");
+        };
+        assert!(code.mods.ctrl);
+        assert_eq!(code.name, KeyName::Printable);
+    }
+
+    #[test]
+    fn navigation_is_a_code_event_in_search() {
+        let (mut c, e) = core(vec![]);
+        let o = c.process(FilterMode::Search, down(0x28), &e);
+        assert_eq!(o.verdict, Verdict::Swallow);
+        let Some(KeyEvent { key: Key::Code(code), .. }) = o.event else {
+            panic!("no code event");
+        };
+        assert_eq!(code.name, KeyName::Down);
+        assert!(!code.repeat);
+        let o = c.process(FilterMode::Search, down(0x28), &e);
+        let Some(KeyEvent { key: Key::Code(code), .. }) = o.event else {
+            panic!("no code event");
+        };
+        assert!(code.repeat);
+    }
+
+    #[test]
+    fn off_mode_swallows_nothing_and_reports_nothing() {
+        let (mut c, e) = core(vec![]);
+        let o = c.process(FilterMode::Off, down(0x41), &e);
+        assert_eq!(o, Outcome { verdict: Verdict::Pass, event: None });
+    }
+
+    #[test]
+    fn our_own_injected_input_is_ignored() {
+        let (mut c, e) = core(vec![]);
+        let k = RawKey {
+            own: true,
+            ..down(0x41)
+        };
+        assert_eq!(c.process(STICKY, k, &e), PASS);
+        assert_eq!(c.pressed_count(), 0);
+    }
+
+    #[test]
+    fn dead_hook_heuristic() {
+        assert!(hook_seems_dead(true, 2000, 5000));
+        assert!(!hook_seems_dead(false, 2000, 5000));
+        assert!(!hook_seems_dead(true, 200, 5000));
+        assert!(!hook_seems_dead(true, 2000, 300));
+    }
+}

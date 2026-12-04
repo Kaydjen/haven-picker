@@ -11,6 +11,8 @@ use std::time::Duration;
 use interprocess::local_socket::{
     GenericNamespaced, ListenerOptions, Stream, ToNsName, prelude::*,
 };
+#[cfg(windows)]
+use interprocess::os::windows::local_socket::ListenerOptionsExt;
 use serde::{Deserialize, Serialize};
 
 use crate::app::Event;
@@ -99,8 +101,16 @@ impl IpcServer {
             name: id.pipe_name().into(),
             source,
         })?;
-        let listener = ListenerOptions::new()
-            .name(name)
+        let options = ListenerOptions::new().name(name);
+        // Only the current user may talk to the instance.
+        #[cfg(windows)]
+        let options = options.security_descriptor(
+            haven_platform_win::pipe_security_descriptor().map_err(|source| AppError::Listen {
+                name: id.pipe_name().into(),
+                source,
+            })?,
+        );
+        let listener = options
             .create_sync()
             .map_err(|source| AppError::Listen {
                 name: id.pipe_name().into(),
