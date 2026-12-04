@@ -1,8 +1,87 @@
 //! Windows implementation of the platform traits.
+//!
+//! Every adapter that owns windows or hooks runs on its own thread (see `host`) and posts
+//! `PlatformEvent`s to the `Sink` it got from `attach`; nothing here calls back into the core.
 #![allow(unsafe_code)]
+// FFI-heavy crate: the Win32 integer types and raw pointers are what the calls take.
+#![allow(
+    clippy::cast_possible_wrap,
+    clippy::cast_lossless,
+    clippy::borrow_as_ptr,
+    clippy::ptr_as_ptr
+)]
 
+pub mod cmdline;
+pub mod fullscreen;
+pub mod hookcore;
+pub mod keymap;
+
+#[cfg(windows)]
+mod clock;
+#[cfg(windows)]
+mod displays;
+#[cfg(windows)]
+mod env;
+#[cfg(windows)]
+mod foreground;
+#[cfg(windows)]
+mod host;
+#[cfg(windows)]
+mod hotkeys;
+#[cfg(windows)]
+mod input;
 #[cfg(windows)]
 mod instance;
+#[cfg(windows)]
+mod keyboard;
+#[cfg(windows)]
+mod launcher;
+#[cfg(windows)]
+mod overlay;
+#[cfg(windows)]
+mod pipe;
+#[cfg(windows)]
+mod platform;
+#[cfg(windows)]
+mod pointer;
+#[cfg(windows)]
+mod selection;
+#[cfg(windows)]
+mod shared;
+#[cfg(windows)]
+mod tray;
+#[cfg(windows)]
+mod util;
 
 #[cfg(windows)]
+pub use clock::{QpcClock, qpc_to_ms};
+#[cfg(windows)]
+pub use displays::WinDisplays;
+#[cfg(windows)]
+pub use env::WinEnvWatch;
+#[cfg(windows)]
+pub use foreground::WinForeground;
+#[cfg(windows)]
+pub use hotkeys::WinHotkeys;
+#[cfg(windows)]
+pub use input::{WinInjector, send_hotkey, send_key, send_text};
+#[cfg(windows)]
 pub use instance::{MutexError, NamedMutex};
+#[cfg(windows)]
+pub use keyboard::{WinKeyCapture, translate_key};
+#[cfg(windows)]
+pub use launcher::WinLauncher;
+#[cfg(windows)]
+pub use overlay::{HitRegion, WinOverlay, is_topmost_fighter, panel_size, wheel_side};
+#[cfg(windows)]
+pub use pipe::{current_user_sid, pipe_sddl, pipe_security_descriptor, sddl_for_sid};
+#[cfg(windows)]
+pub use platform::{WinPlatform, init_process};
+#[cfg(windows)]
+pub use pointer::WinPointer;
+#[cfg(windows)]
+pub use selection::{WinSelection, restore_allowed, snapshot, write_tagged};
+#[cfg(windows)]
+pub use shared::Shared;
+#[cfg(windows)]
+pub use tray::{WinTray, render_icon_bgra};
