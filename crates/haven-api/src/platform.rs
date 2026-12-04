@@ -124,6 +124,9 @@ pub trait Overlay: Send + Sync {
     /// Shows the panel alone, centred horizontally on `anchor` and inside `work_area` (a card
     /// after the menu closed). The panel needs a buffer (`resize`) and a `commit` first.
     fn show_panel(&self, work_area: Rect, anchor: Point) -> PlatformResult<()>;
+    /// Hides the panel window while a wheel stays (nothing to show in it); the next `commit` of
+    /// the panel shows it again.
+    fn hide_panel(&self);
     /// Makes the panel clickable with these card buttons (rectangles in panel pixels), or
     /// click-through again with an empty list. A click arrives as `UiEvent::CardButton`.
     fn set_card_regions(&self, card: RequestId, buttons: &[(String, Rect)]);

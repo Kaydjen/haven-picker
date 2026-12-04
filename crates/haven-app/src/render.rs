@@ -132,6 +132,8 @@ struct Render {
     panel_size: (u32, u32),
     panel_buttons: Vec<(String, Rect)>,
     panel_only: bool,
+    /// The panel window shows something (it was committed with content).
+    panel_on: bool,
     derived: Vec<Derived>,
     prewarm: VecDeque<(Arc<MenuView>, f32)>,
     animating: bool,
@@ -180,6 +182,7 @@ impl Render {
             panel_size: (0, 0),
             panel_buttons: Vec::new(),
             panel_only: false,
+            panel_on: false,
             derived: Vec::new(),
             prewarm: VecDeque::new(),
             animating: false,
@@ -347,6 +350,7 @@ impl Render {
         self.panel_size = (0, 0);
         self.panel_buttons.clear();
         self.panel_only = false;
+        self.panel_on = false;
         self.animating = false;
         let closed = View::closed();
         let now = self.now_ms();
@@ -476,6 +480,7 @@ impl Render {
         self.sync_card_regions(b, card.card, frame.buttons);
         if frame.dirty.is_some() {
             log(b.overlay.commit(Surface::Panel, None, 255), "commit panel");
+            self.panel_on = true;
             return true;
         }
         false
@@ -564,8 +569,10 @@ impl Render {
             return false;
         };
         let dynv = &sv.dynamic;
-        let (w, h) = panel.layout(dynv, &self.theme).size_px(dpi);
-        if !panel.layout(dynv, &self.theme).is_empty() && (w, h) != self.panel_size {
+        let lay = panel.layout(dynv, &self.theme);
+        let empty = lay.is_empty();
+        let (w, h) = lay.size_px(dpi);
+        if !empty && (w, h) != self.panel_size {
             log(b.overlay.resize(Surface::Panel, w, h), "resize panel");
             self.panel_size = (w, h);
         }
@@ -583,8 +590,17 @@ impl Render {
             Some(c) => self.sync_card_regions(b, c, frame.buttons),
             None => self.sync_card_regions(b, RequestId(0), Vec::new()),
         }
+        if empty {
+            // Nothing to show: the window goes away, the wheel stays.
+            if self.panel_on {
+                b.overlay.hide_panel();
+                self.panel_on = false;
+            }
+            return false;
+        }
         if frame.dirty.is_some() {
             log(b.overlay.commit(Surface::Panel, None, 255), "commit panel");
+            self.panel_on = true;
             return true;
         }
         false

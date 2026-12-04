@@ -395,6 +395,16 @@ impl State {
         Ok(())
     }
 
+    fn hide_panel(&mut self) {
+        let s = &mut self.slots[SLOT_PANEL];
+        if s.hwnd != 0 && s.visible {
+            hide_window(s.hwnd());
+        }
+        s.visible = false;
+        s.cloaked = false;
+        s.committed = false;
+    }
+
     fn hide(&mut self) {
         for s in &mut self.slots {
             if s.hwnd != 0 && s.visible {
@@ -730,6 +740,10 @@ impl Overlay for WinOverlay {
     fn show_panel(&self, work_area: Rect, anchor: Point) -> PlatformResult<()> {
         self.thread
             .call(move |s| s.show_panel(&work_area, (anchor.x, anchor.y)))?
+    }
+
+    fn hide_panel(&self) {
+        let _ = self.thread.call(State::hide_panel);
     }
 
     fn set_card_regions(&self, card: RequestId, buttons: &[(String, Rect)]) {

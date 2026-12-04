@@ -33,6 +33,7 @@ pub enum Call {
     Commit(Surface, Option<Rect>, u8),
     ShowPanel(Rect, Point),
     CardRegions(RequestId, Vec<(String, Rect)>),
+    HidePanel,
     Run(RunAction),
     Open(String),
     Inject(Inject),
@@ -384,6 +385,10 @@ impl Overlay for FakePlatform {
     fn show_panel(&self, work_area: Rect, anchor: Point) -> PlatformResult<()> {
         self.record(Call::ShowPanel(work_area, anchor));
         Ok(())
+    }
+
+    fn hide_panel(&self) {
+        self.record(Call::HidePanel);
     }
 
     fn set_card_regions(&self, card: RequestId, buttons: &[(String, Rect)]) {

@@ -287,6 +287,8 @@ impl Overlay for Null {
         Ok(())
     }
 
+    fn hide_panel(&self) {}
+
     fn set_card_regions(&self, _: RequestId, _: &[(String, Rect)]) {}
 }
 
