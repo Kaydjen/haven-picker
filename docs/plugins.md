@@ -4,12 +4,9 @@ haven is a hotkey radial menu. The core only knows how to open the ring, read yo
 few basic actions. Everything else (translating text, searching, showing a card) comes from
 plugins. This guide is enough to write one without reading haven's source.
 
-Status note. The plugin protocol, the manifest format, the process host and the Rust SDK exist and
-are tested (`crates/haven-protocol`, `haven-host`, `haven-plugin-sdk`, `plugins/demo`). The wiring
-inside the `haven` application (discovering plugins at start, drawing plugin slots, routing search,
-restart supervision, answering `host.*` calls) is still being built. Where this guide describes
-behaviour that belongs to that wiring, it is marked **(core, not wired yet)**; the rest is exactly
-what the code does today.
+Reference code: `crates/haven-protocol` (protocol and manifest), `haven-host` (process host),
+`haven-plugin-sdk` (Rust SDK), `plugins/demo` (an example using every call). Features the manifest
+accepts but the application does not act on yet are marked **not supported yet**.
 
 Contents: 1 Kinds - 2 Quick start - 3 plugin.toml - 4 Protocol v0 - 5 Host API - 6 Reserved -
 7 Other languages - 8 Porting a tray app - 9 Troubleshooting
@@ -81,8 +78,9 @@ use serde_json::{Value, json};
 fn invoke(ctx: &Ctx, req: ActionInvokeParams, _cancel: &CancelToken) -> Result<Value, RpcError> {
     match req.action.as_str() {
         "hello" => {
-            // The selection the user had when they opened the menu (may be absent).
-            let sel = req.context.selection.unwrap_or_default();
+            // Ask the host for the selection of the window that had focus (needs the
+            // "selection" capability). `req.context.selection` is not filled in today.
+            let sel = ctx.selection_get()?.unwrap_or_default();
             ctx.toast(&format!("hello, selection is {sel:?}"))?;
             Ok(ok()) // "accepted"; long work continues on your side
         }
@@ -132,7 +130,7 @@ version = "0.1.0"
 protocol_version = 0
 kind = "rpc"
 keyword = "h"                       # optional: "h <text>" scopes search to this plugin
-capabilities = ["toast"]            # host calls you want to make
+capabilities = ["toast", "selection"]   # host calls you want to make
 
 [rpc]
 exe = "hello-plugin"                # ".exe" is added on Windows if the bare name is missing
@@ -158,31 +156,37 @@ action = { type = "plugin", plugin = "hello", action = "hello" }
 ### 2.3 Where to put it, and discovery rules
 
 Put the folder in a plugin directory: `<plugin dir>\hello\plugin.toml` and the executable beside
-it (or give a path in `exe`). The directory is set by `[plugins] dir = "plugins"` in `config.toml`
-(relative paths are against the config directory, `%APPDATA%\haven` on Windows).
+it (or give a path in `exe`). haven scans, in this priority order: the directory set by
+`[plugins] dir = "..."` in `config.toml` (use an absolute path), `plugins\` in the config directory
+(`%APPDATA%\haven` on Windows), and `plugins\` next to `haven.exe`.
 
 Rules of the scan (`haven_host::discover`):
 
 - Every **immediate subdirectory** of a plugin directory that holds a file named `plugin.toml`
   is a plugin. Deeper nesting is not searched. A missing directory is skipped silently.
-- Several directories are scanned in priority order (user directory first). The first directory
-  that provides an `id` wins; a later duplicate is reported as an issue, not loaded.
+- The first directory that provides an `id` wins; a later duplicate is reported as an issue, not
+  loaded.
 - A manifest that cannot be used is reported with its reason and does not stop the others:
   unreadable or invalid TOML, an `id` outside `a-z 0-9 - _`, a `protocol_version` other than the
   build's (0), or `kind = "rpc"` without an executable for this OS.
-- Manifests are read at start and on reload, not while running.
+- Directories are scanned at start and on every reload. A plugin found on a reload becomes
+  available (and is prestarted if it asks). A removed plugin stays known until haven restarts; a
+  changed manifest of a known plugin is read at that plugin's next start.
+- A plugin with `prestart` is started 10 s after haven starts (several: 0.4 s apart), so startup
+  stays fast.
 
 ### 2.4 Testing
 
 1. Build your plugin, put the folder in the plugin directory, add a slot to `config.toml`.
-2. Run `haven`, then `haven reload` after every manifest or config change (a changed executable
-   needs the plugin restarted; `haven quit` and start again is the sure way).
-3. `haven state` prints the running instance as JSON, including plugin states **(core, not wired
-   yet)**.
+2. Run `haven`, then `haven reload` after every config change or after adding a plugin folder (a
+   changed manifest or executable of a known plugin needs `haven quit` and a new start). A reload
+   also gives plugins in the `failed` state a fresh start.
+3. `haven state` prints the running instance as JSON, including the state of every plugin
+   (`id`, `state`, `error`).
 4. Logs: the main log is `state\haven.log` in the config directory (rotated at 1 MiB to
-   `haven.log.1`). Everything the plugin writes to **stderr** is appended to a per-plugin log
-   with the same 1 MiB cap and one rotation (`<file>.1`); the app chooses its path **(core, not
-   wired yet; look in `state\` of the config directory)**.
+   `haven.log.1`). Everything the plugin writes to **stderr** is appended to
+   `state\plugins\<id>.log` in the config directory, with the same 1 MiB cap and one rotation
+   (`<file>.1`).
 5. Without the app you can test the protocol by hand: run your exe and type lines (section 7), or
    use `plugins/demo` (`cargo build -p haven-plugin-demo`) as a model. The demo exercises every
    call: toast, echo of the whole context, a slow action, a crash, a hang, its own window, a card,
@@ -201,11 +205,11 @@ Unknown keys are ignored. The settings the user gives live in `config.toml` unde
 | `name` | string, required | | Display name. |
 | `version` | string, required | | Your version (free text). |
 | `protocol_version` | int, required | | Must be `0`. Another value: the plugin is rejected at discovery with a reason. |
-| `min_host_version` | string | none | Oldest haven you support. **(core: not enforced yet)** |
+| `min_host_version` | string | none | Oldest haven you support. Read but **not enforced yet**. |
 | `kind` | `"rpc"` or `"declarative"`, required | | See section 1. |
-| `keyword` | string | none | Search scope word: `"d "` + text searches only this plugin. |
-| `prestart` | bool | `true` if `[search]` exists, else `false` | Start at haven startup. Lazy plugins start on first use and their slots show "pending" until ready. |
-| `capabilities` | list of strings | `[]` | Host API groups you ask for (section 5). The user may restrict them; what you actually get is in `initialize.capabilities_granted`. Valid: `toast open clipboard selection paste perform menu card log`. An unknown name makes the manifest invalid. |
+| `keyword` | string | none | Search scope word: `"d "` + text searches only this plugin (Tab in search scopes it too). |
+| `prestart` | bool | `true` if `[search]` exists, else `false` | Start shortly after haven starts. Lazy plugins start on first use (an action waits for the start, up to 10 s). Only `rpc` plugins are started. |
+| `capabilities` | list of strings | `[]` | Host API groups you ask for (section 5). All of them are granted; the user cannot restrict them yet. `initialize.capabilities_granted` lists them. Valid: `toast open clipboard selection paste perform menu card log`. An unknown name makes the manifest invalid. |
 
 `[rpc]` (rpc plugins only):
 
@@ -233,9 +237,9 @@ OS table) or it is rejected.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `regex` | string | none | Routing pattern: the plugin is queried only when the text matches. **(core: not wired yet)** |
-| `isolate` | bool | `false` | When the keyword matches, only this plugin answers. |
-| `command` | list of strings | `[]` | Declarative one-shot search: a program printing JSON lines; `{query}` is expanded per argument, never into one command string. The format of those lines is not fixed yet; do not rely on it. |
+| `regex` | string | none | Routing pattern. **Not supported yet** (ignored: the plugin is asked for every query). |
+| `isolate` | bool | `false` | **Not supported yet** (ignored). A keyword already scopes the search to the plugin. |
+| `command` | list of strings | `[]` | Declarative search. **Not supported yet**: only `rpc` plugins serve search. |
 
 `[[settings]]` (zero or more): schema for the values the user may set under `[plugins.<id>]`.
 
@@ -249,7 +253,8 @@ OS table) or it is rejected.
 The values arrive as a JSON object in `initialize.settings` and later in `settings.changed`.
 `[plugins.<id>]` also accepts `enabled = false` to turn the plugin off.
 
-`[deadlines]` (all optional, milliseconds; see section 4.6 for what they do):
+`[deadlines]` (all optional, milliseconds; see section 4.6 for what they do. The application's own
+timers use the defaults below, so values above them gain little):
 
 | Key | Default |
 |---|---|
@@ -360,12 +365,10 @@ Request from haven when a slot of yours is chosen:
 - `action`: the action id from your manifest.
 - `params`: the `params` table of the slot (an object; `null`/absent when none).
 - `context`: all members optional.
-  - `selection`: the selected text of the window that had focus before the menu opened, if the
-    core already read it. If it is absent, call `host.selection.get` (needs capability
-    `selection`).
-  - `query`: the search text, when the action comes from a search row.
-  - `cwd`: a working directory hint.
-  - `foreground`: title or process name of the previously focused window.
+  - `selection`: **never filled in today.** Call `host.selection.get` (capability `selection`)
+    from the handler to read the selection of the window that had focus before the menu opened.
+  - `query`, `cwd`: never filled in today.
+  - `foreground`: executable name of the previously focused window, when known.
   - Always treat every member as optional.
 - Response: **any JSON value, conventionally `{"ok":true}`, means "accepted"**, not "finished".
   Answer within the invoke deadline (10 s default), then do the long work on your own (a popup,
@@ -385,8 +388,11 @@ Request:
   {"search_id":42,"query":"hel","limit":20,"scope":"h"}}
 ```
 
-`scope` is present only when the user scoped the search to your plugin (keyword or Tab). Stream
-rows as notifications, as many batches as you like:
+`scope` is reserved and not sent today: a search scoped to your plugin (keyword or Tab) simply
+queries only you. Plugins that are not running yet are started by the search and queried from the
+next keystroke. Stream rows as notifications, as many batches as you like; every batch reaches
+the screen as it arrives (sorted by `score` inside the batch, appended below the rows already
+shown, so the selected row never jumps):
 
 ```json
 {"jsonrpc":"2.0","method":"search.result","params":{"search_id":42,"items":[
@@ -397,7 +403,7 @@ rows as notifications, as many batches as you like:
 Item: `id` (string), `title` (string), optional `subtitle` and `icon`, `score` (number, higher is
 better, default 0), `action` (an action spec, run when the row is chosen; use
 `{"type":"plugin","plugin":"<id>","action":"<id>","params":{...}}` to come back to yourself).
-Respect `limit`.
+Respect `limit` (20): the host shows at most 20 rows per plugin and drops the rest.
 
 When you have sent everything, answer the request with `{"search_id":42,"done":true}`. Any
 non-error result counts as done.
@@ -442,15 +448,17 @@ read loop; start fast.
 
 ### 4.7 Crash and restart, as the plugin experiences it
 
-The host reports facts (ready, exited, answers, errors). The decisions below are the core's
-supervisor **(core, not wired yet; this is the specified behaviour)**:
+The host reports facts (ready, exited, answers, errors); the core's supervisor decides:
 
-- The process ends by itself (crash, exit) or is killed: pending requests fail with "plugin
-  restarted"; its search rows vanish. Your slots dim.
+- The process ends by itself (crash, exit) or is killed: pending requests fail (a pending invoke
+  gives the user a toast "the action was not retried"); its search part ends. Your slots dim.
+- An action chosen while you are starting or restarting waits for you up to 10 s, then the user
+  gets a toast. If you are `failed` or missing, it is refused with a toast.
 - Restart with a full new handshake (`initialize` again, with the 5 s restart deadline), with
   backoff **0, 250 ms, 1 s, 3 s, 10 s, 30 s** (the last repeats).
 - **5 crashes within 60 s** make the plugin `failed`: no more restarts, slots dim with the reason,
-  the tray offers "Restart plugin". Staying `ready` for more than 60 s resets the counter.
+  the tray offers "Restart plugin <id>" and a toast names the reason. A config reload (`haven
+  reload`) also restarts failed plugins. Staying `ready` for 60 s resets the counter.
 - A failed `initialize` or a missed deadline counts as a crash, except the first-start
   `initialize` timeout.
 - Your state is lost on restart: keep nothing precious only in memory.
@@ -493,7 +501,7 @@ as **notifications** (no `id`) for fire-and-forget; then no reply and no error e
 | `host.selection.get` | `selection` | none | `{"text": string \| null}` |
 | `host.paste` | `paste` | `{"text": string}` pastes into the window that had focus before the menu | `{"ok":true}` |
 | `host.perform` | `perform` | `{"action": <action spec>}` run any action as if a slot had it | `{"ok":true}` |
-| `host.menu.show` | `menu` | `{"items":[{"id","label","icon"?,"action"?}]}` a submenu drawn by the core | `{"selected": item id \| null}` |
+| `host.menu.show` | `menu` | `{"items":[{"id","label","icon"?,"action"?}]}`, 1 to 3 items (else `-32602`). Drawn as a card, one button per item; `icon` is not drawn. If the chosen item has an `action`, haven runs it too. | `{"selected": item id \| null}` |
 | `host.card.show` | `card` | `{"title","body","buttons":[{"id","label"}]}`, at most 3 buttons (`buttons` is required, may be `[]`) | `{"clicked": button id \| null}` |
 | `host.log` | `log` | `{"level":"debug"\|"info"\|"warn"\|"error","message": string}` | `{"ok":true}` |
 
@@ -514,7 +522,12 @@ Notes:
 
 - `null` text means "there was nothing" (no selection, empty clipboard, user dismissed).
 - `host.card.show` and `host.menu.show` wait for the user. Do not make them from your read
-  loop; use a worker thread (the SDK's handlers already are).
+  loop; use a worker thread (the SDK's handlers already are). One card at a time: a new one
+  replaces the active one (which answers `null`). The card answers keys `1`-`3` (button 1 to 3),
+  `Enter` (the first button) and `Esc` (dismiss, `null`), or a click; with no answer it goes away
+  after 30 s (`null`). Opening the radial menu over a card dismisses it.
+- `host.toast` stays about 1.4 s. With the menu closed it is drawn alone in the panel on the
+  primary monitor (a tray balloon while a game owns the screen in exclusive full screen).
 - `host.perform` and a row's `action` use the same action spec as `config.toml`, as JSON.
 - A `host.*` method that does not exist gets `-32601`.
 
@@ -636,7 +649,7 @@ capture, popup host, tray), `nirukta-ui` (Slint), `nirukta-app` (the binary).
 |---|---|---|
 | Hotkey | nirukta registers global hotkeys | **haven** owns the hotkey and the menu. The plugin registers no menu hotkeys. |
 | Choosing "translate" | A hotkey per function | A slot (or a search row) per function: `translate`, `proofread`, `region` ... as manifest actions |
-| Reading the selection | Own clipboard + SendInput code | `host.selection.get` (or `context.selection`) |
+| Reading the selection | Own clipboard + SendInput code | `host.selection.get` |
 | Putting text back | Own clipboard/SendInput | `host.paste` / `host.clipboard.set` |
 | Translation engine, prompts, keys, usage, config of the engine | `nirukta-core`, `nirukta-engine-gemini` | **stays in the plugin** unchanged |
 | Result popup (Slint, glass) | Own window | **stays in the plugin**, shown from the invoke handler |
@@ -658,10 +671,7 @@ capture, popup host, tray), `nirukta-ui` (Slint), `nirukta-app` (the binary).
    runs handlers on worker threads, so the handler only sends a command and returns.
 4. **`translate` handler:**
    ```rust
-   let text = match req.context.selection {
-       Some(t) if !t.is_empty() => t,
-       _ => ctx.selection_get()?.unwrap_or_default(),   // capability "selection"
-   };
+   let text = ctx.selection_get()?.unwrap_or_default();   // capability "selection"
    if text.is_empty() { ctx.toast("Nothing selected")?; return Ok(ok()); }
    ui_tx.send(UiCmd::Translate(text)).ok();            // popup + engine run in your threads
    Ok(ok())                                            // accepted, well inside 10 s
@@ -720,7 +730,7 @@ A slot of a plugin is **dimmed, never hidden**; hovering shows the reason.
 | Manifest rejected | Invalid TOML, bad `id`, `protocol_version` not 0, rpc without an `exe` for this OS, unknown capability name. The reason is listed. | Fix `plugin.toml`, `haven reload`. |
 | Missing executable | `exe` does not exist (relative paths are from the plugin folder; `.exe` is added on Windows). The spawn error names the path. | Build the plugin, fix `exe`. |
 | Pending / starting | A lazy plugin is being started, or restarting. | Wait; if it never ends, `initialize` is slow or hangs (deadline 15 s, then 5 s). Set `prestart = true` for a plugin you want ready early. |
-| Failed | 5 crashes within 60 s, or `initialize` refused / protocol version mismatch. Restarts stop. | Read the plugin stderr log, fix, then use "Restart plugin" in the tray. |
+| Failed | 5 crashes within 60 s, or `initialize` refused / protocol version mismatch. Restarts stop. | Read the plugin stderr log, fix, then `haven reload` or "Restart plugin" in the tray. |
 | Disabled | `enabled = false` in `[plugins.<id>]`. | Remove or set `true`. |
 
 First checks, in order: 1. the stderr log of the plugin (panics and your own diagnostics are
@@ -737,6 +747,6 @@ Logs:
 
 - `haven.log`, `haven.log.1` in `state\` of the config directory (`%APPDATA%\haven\state` by
   default; `--config-dir <dir>` or `HAVEN_CONFIG` change it).
-- Plugin stderr: capped at 1 MiB and rotated once (`.1`). The host also keeps the last 8 KiB in
-  memory for diagnostics. The file's path is chosen by the app **(core, not wired yet)**.
+- Plugin stderr: `state\plugins\<id>.log`, capped at 1 MiB and rotated once (`.1`). The host also
+  keeps the last 8 KiB in memory for diagnostics.
 - A plugin that logs through `host.log` (capability `log`) also lands in the haven log.

@@ -5,16 +5,20 @@ the pointer; moving toward a slot and releasing (or tapping and moving) runs its
 only knows a few basic actions (run, open, keys, text, chain, submenu); everything else is meant
 to come from plugins. Windows is the first target, Linux (KDE Plasma on Wayland) is planned.
 
-This repository is at an early stage: configuration loading, logging, single-instance handling and
-the command line exist; windows and hotkeys do not yet.
+Status: the core works on Windows (hotkeys, tap / hold / type, nested wheels, search, plugins,
+live config reload). Linux is not supported yet.
 
 ## Layout
 
 - `crates/haven-api` shared types: configuration model, actions, hotkeys, diagnostics
 - `crates/haven-config` parsing and validation of `config.toml`, file loading, change watcher
 - `crates/haven-app` the `haven` executable
-- `crates/haven-protocol`, `haven-core`, `haven-host`, `haven-platform-win`, `haven-ui`,
-  `haven-plugin-sdk`, `haven-testkit`, `plugins/demo` placeholders for later work
+- `crates/haven-core` menu state machine, plugin supervisor and search, without IO
+- `crates/haven-protocol` plugin wire protocol and manifest; `crates/haven-host` plugin processes
+- `crates/haven-platform-win` Windows hotkeys, input, overlay windows and tray
+- `crates/haven-ui` wheel renderer and text panels
+- `crates/haven-plugin-sdk` crate for plugin authors; `plugins/demo` example plugin
+- `crates/haven-testkit` test helpers
 
 ## Build and test
 
