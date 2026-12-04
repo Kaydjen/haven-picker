@@ -357,7 +357,7 @@ impl Mag {
     fn show(&self, show: bool) {
         // SAFETY: plain call on the thread that initialised the runtime.
         if self.ready && unsafe { MagShowSystemCursor(i32::from(show)) } == 0 {
-            tracing::debug!(target: "cursor", "MagShowSystemCursor({show}) failed");
+            tracing::warn!(target: "cursor", "MagShowSystemCursor({show}) failed");
         }
     }
 }
