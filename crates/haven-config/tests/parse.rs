@@ -60,12 +60,12 @@ fn defaults_match_the_design() {
     assert_eq!(
         (
             t.dead_zone,
-            t.launch_distance,
+            t.launch_at,
             t.tap_ms,
             t.move_threshold,
             t.settle_ms
         ),
-        (25.0, 70.0, 250, 6.0, 80)
+        (25.0, 0.15, 250, 6.0, 80)
     );
     let s = &cfg.menus["main"].slots[0];
     assert_eq!((s.weight, s.height), (1.0, 1.0));
@@ -304,12 +304,29 @@ fn out_of_range_tuning_falls_back_with_a_warning() {
             .all(|i| i.severity == Severity::Warning && i.kind == IssueKind::Range)
     );
 
-    let (cfg, issues) = ok("[tuning]\ndead_zone = 80\nlaunch_distance = 60\n");
-    assert_eq!(
-        (cfg.tuning.dead_zone, cfg.tuning.launch_distance),
-        (25.0, 70.0)
-    );
+    let (cfg, issues) = ok("[tuning]\nlaunch_at = 1.5\n");
+    assert_eq!(cfg.tuning.launch_at, 0.15);
     assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].path, "tuning.launch_at");
+    assert_eq!(issues[0].kind, IssueKind::Range);
+}
+
+#[test]
+fn launch_at_is_read_and_a_dead_zone_beyond_it_is_allowed() {
+    let (cfg, issues) = ok("[tuning]\nlaunch_at = 0.4\ndead_zone = 80\n");
+    assert!(issues.is_empty(), "{issues:?}");
+    assert_eq!((cfg.tuning.launch_at, cfg.tuning.dead_zone), (0.4, 80.0));
+}
+
+#[test]
+fn the_old_launch_distance_still_loads_with_a_note_that_names_its_replacement() {
+    let (cfg, issues) = ok("[tuning]\nlaunch_distance = 60\n");
+    assert_eq!(cfg.tuning.launch_at, 0.15, "the old value is ignored");
+    assert_eq!(issues.len(), 1);
+    let i = &issues[0];
+    assert_eq!((i.severity, i.kind), (Severity::Warning, IssueKind::UnknownKey));
+    assert_eq!(i.path, "tuning.launch_distance");
+    assert!(i.message.contains("launch_at"), "{}", i.message);
 }
 
 #[test]

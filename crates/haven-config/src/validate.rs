@@ -38,13 +38,9 @@ fn tuning(t: &mut Tuning, issues: &mut Vec<Issue>) {
             t.dead_zone = d.dead_zone;
         },
     );
-    bad(
-        (1.0..=2000.0).contains(&t.launch_distance),
-        "launch_distance",
-        &mut || {
-            t.launch_distance = d.launch_distance;
-        },
-    );
+    bad((0.0..=1.0).contains(&t.launch_at), "launch_at", &mut || {
+        t.launch_at = d.launch_at;
+    });
     bad((1..=5000).contains(&t.tap_ms), "tap_ms", &mut || {
         t.tap_ms = d.tap_ms;
     });
@@ -75,16 +71,6 @@ fn tuning(t: &mut Tuning, issues: &mut Vec<Issue>) {
             t.max_open_ms = d.max_open_ms;
         },
     );
-    if t.dead_zone >= t.launch_distance {
-        t.dead_zone = d.dead_zone;
-        t.launch_distance = d.launch_distance;
-        issues.push(Issue::warning(
-            IssueKind::Range,
-            Scope::File,
-            "tuning.dead_zone",
-            "`dead_zone` must be smaller than `launch_distance`; both defaults are used",
-        ));
-    }
 }
 
 fn is_color(s: &str) -> bool {

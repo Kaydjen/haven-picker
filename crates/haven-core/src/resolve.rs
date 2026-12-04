@@ -87,6 +87,9 @@ pub struct Wheel {
     pub spans: Vec<AngleSpan>,
     /// Outer radius in logical pixels at wheel scale 1.
     pub outer: f32,
+    /// Inner and outer radius of the drawn ring in logical pixels at wheel scale 1 (what the
+    /// renderer draws; the launch point is a fraction of the depth between them).
+    pub ring: (f32, f32),
     pub scale: f32,
     pub has_plugin_slots: bool,
 }
@@ -108,6 +111,13 @@ impl Wheel {
     /// Radius in logical pixels including the menu scale.
     pub fn radius(&self) -> f32 {
         self.outer * self.scale
+    }
+
+    /// Distance from the wheel centre at which a slot launches, in logical pixels: `launch_at`
+    /// of the way from the inner to the outer edge of the ring, at the wheel's size.
+    pub fn launch_radius(&self, launch_at: f32) -> f32 {
+        let (inner, outer) = self.ring;
+        (inner + launch_at.clamp(0.0, 1.0) * (outer - inner)) * self.scale
     }
 }
 
@@ -242,6 +252,7 @@ fn build_wheel(slots: &[Slot], p: &WheelParams<'_>, depth: usize) -> Wheel {
         slots: resolved,
         spans,
         outer: p.outer.unwrap_or(DEFAULT_OUTER_RADIUS),
+        ring: p.theme.ring_radii(p.inner, p.outer),
         scale: p.scale,
         has_plugin_slots,
     }

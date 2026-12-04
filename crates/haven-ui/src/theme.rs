@@ -142,8 +142,8 @@ impl Default for Theme {
             border: Rgba::rgb(0x2a, 0x2a, 0x2a),
             shadow: Rgba::rgb(0, 0, 0),
             danger: Rgba::rgb(0xd9, 0x82, 0x2b),
-            inner_radius: 54.0,
-            outer_radius: 150.0,
+            inner_radius: haven_api::DEFAULT_INNER_RADIUS,
+            outer_radius: haven_api::DEFAULT_RING_RADIUS,
             gap: 4.0,
             border_width: 1.0,
             submenu_scale: 0.8,
@@ -302,6 +302,27 @@ impl Theme {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_core_and_the_renderer_resolve_the_same_ring() {
+        let mut cfg = ThemeConfig::default();
+        let cases: [(Option<f32>, Option<f32>); 4] =
+            [(None, None), (Some(30.0), None), (None, Some(300.0)), (Some(100.0), Some(101.0))];
+        for tokens in [None, Some((20.0, 90.0)), Some((1.0, 5000.0))] {
+            cfg.ring.clear();
+            if let Some((i, o)) = tokens {
+                cfg.ring.insert("inner_radius".into(), Value::Float(i));
+                cfg.ring.insert("outer_radius".into(), Value::Float(o));
+            }
+            for (inner, outer) in cases {
+                assert_eq!(
+                    Theme::resolve(&cfg).ring_radii(inner, outer),
+                    cfg.ring_radii(inner, outer),
+                    "{tokens:?} {inner:?} {outer:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn defaults_are_black_and_red_and_opaque() {

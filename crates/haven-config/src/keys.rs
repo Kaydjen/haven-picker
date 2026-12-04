@@ -6,7 +6,7 @@ use toml::{Table, Value};
 const TOP: &[&str] = &["version", "tuning", "theme", "menus", "apps", "plugins"];
 const TUNING: &[&str] = &[
     "dead_zone",
-    "launch_distance",
+    "launch_at",
     "tap_ms",
     "move_threshold",
     "settle_ms",
@@ -165,6 +165,13 @@ fn theme(t: &Table, allow_name: bool, path: &str, scope: &Scope, issues: &mut Ve
     }
 }
 
+/// Keys that existed once and are now written differently: (path, what to say).
+const REPLACED: &[(&str, &str)] = &[(
+    "tuning.launch_distance",
+    "`tuning.launch_distance` was replaced by `tuning.launch_at` (a fraction of the ring depth, \
+     0.0 to 1.0) and is ignored",
+)];
+
 fn unknown(table: &Table, known: &[&str], path: &str, scope: &Scope, issues: &mut Vec<Issue>) {
     for key in table.keys() {
         if !known.contains(&key.as_str()) {
@@ -182,6 +189,9 @@ fn join(path: &str, key: &str) -> String {
 }
 
 fn unknown_issue(scope: &Scope, path: &str) -> Issue {
+    if let Some((_, message)) = REPLACED.iter().find(|(p, _)| *p == path) {
+        return Issue::warning(IssueKind::UnknownKey, scope.clone(), path, *message);
+    }
     Issue::warning(
         IssueKind::UnknownKey,
         scope.clone(),

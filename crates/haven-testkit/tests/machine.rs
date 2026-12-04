@@ -326,16 +326,112 @@ fn no_keys_in_hold() {
 // ---- Sticky pointer rows ----
 
 #[test]
-fn sticky_launches_at_distance_70_not_before() {
+fn sticky_launches_at_the_default_launch_point_not_before() {
     each_caps(|caps| {
         let mut s = Sim::new(caps);
         open_sticky(&mut s);
-        let fx = s.aim(0.0, 69.0);
+        // Default ring 54..150 and launch_at 0.15: 54 + 0.15 * 96 = 68.4 px.
+        let fx = s.aim(0.0, 68.0);
         assert!(Sim::runs(&fx).is_empty());
         assert_eq!(s.state.hot(), Some(0));
-        let fx = s.aim(0.0, 70.0);
+        let fx = s.aim(0.0, 69.0);
         assert_eq!(Sim::runs(&fx), vec!["s0.exe".to_owned()]);
         assert_eq!(s.state.mode(), MenuMode::Closing);
+    });
+}
+
+fn with_ring(inner: Option<f32>, outer: Option<f32>, scale: f32, launch_at: f32) -> haven_api::Config {
+    let mut cfg = std_config();
+    cfg.tuning.launch_at = launch_at;
+    cfg.tuning.settle_ms = 0;
+    let m = cfg.menus.get_mut("main").expect("main menu");
+    m.inner = inner;
+    m.outer = outer;
+    m.scale = scale;
+    cfg
+}
+
+/// Sticky menu of `cfg` at `dpi`: nothing launches at `below`, slot 0 launches at `at`.
+fn launch_between(cfg: haven_api::Config, dpi: f32, below: f32, at: f32) {
+    each_caps(|caps| {
+        let mut s = Sim::with_config(caps, cfg.clone(), dpi);
+        open_sticky(&mut s);
+        let fx = s.aim(0.0, below);
+        assert!(Sim::runs(&fx).is_empty(), "no launch at {below}");
+        assert_eq!(s.state.hot(), Some(0));
+        let fx = s.aim(0.0, at);
+        assert_eq!(Sim::runs(&fx), vec!["s0.exe".to_owned()], "launch at {at}");
+    });
+}
+
+#[test]
+fn launch_point_follows_a_small_wheel() {
+    // ring 30..90 (depth 60): 30 + 0.15 * 60 = 39
+    launch_between(with_ring(Some(30.0), Some(90.0), 1.0, 0.15), 1.0, 38.0, 40.0);
+}
+
+#[test]
+fn launch_point_follows_a_large_wheel() {
+    // ring 54..150 at wheel scale 2.5: 68.4 * 2.5 = 171
+    launch_between(with_ring(None, None, 2.5, 0.15), 1.0, 170.0, 172.0);
+    // ring 100..400 (depth 300): 100 + 0.15 * 300 = 145
+    launch_between(with_ring(Some(100.0), Some(400.0), 1.0, 0.15), 1.0, 144.0, 146.0);
+}
+
+#[test]
+fn launch_point_follows_the_display_scale() {
+    // 68.4 logical px at 2x = 136.8 physical px
+    launch_between(with_ring(None, None, 1.0, 0.15), 2.0, 136.0, 137.5);
+    // wheel scale and display scale multiply: 68.4 * 1.5 * 1.5 = 153.9
+    launch_between(with_ring(None, None, 1.5, 0.15), 1.5, 153.0, 154.5);
+}
+
+#[test]
+fn launch_at_moves_the_point_across_the_ring() {
+    // 0.5: 54 + 48 = 102
+    launch_between(with_ring(None, None, 1.0, 0.5), 1.0, 101.0, 103.0);
+    // 1.0: the outer edge, 150
+    launch_between(with_ring(None, None, 1.0, 1.0), 1.0, 149.0, 151.0);
+}
+
+#[test]
+fn the_dead_zone_wins_when_it_reaches_past_the_launch_point() {
+    let mut cfg = with_ring(None, None, 1.0, 0.0); // launch point = inner edge, 54
+    cfg.tuning.dead_zone = 100.0;
+    each_caps(|caps| {
+        let mut s = Sim::with_config(caps, cfg.clone(), 1.0);
+        open_sticky(&mut s);
+        let fx = s.aim(0.0, 90.0);
+        assert!(Sim::runs(&fx).is_empty());
+        assert_eq!(s.state.hot(), None, "inside the dead zone nothing is hot");
+        let fx = s.aim(0.0, 101.0);
+        assert_eq!(Sim::runs(&fx), vec!["s0.exe".to_owned()]);
+    });
+}
+
+#[test]
+fn in_hold_the_launch_point_opens_a_submenu_and_a_leaf_waits_for_release() {
+    // ring 30..90, launch_at 0.5: the point is 60 px
+    let cfg = with_ring(Some(30.0), Some(90.0), 1.0, 0.5);
+    each_caps(|caps| {
+        let mut s = Sim::with_config(caps, cfg.clone(), 1.0);
+        if !open_hold(&mut s) {
+            return;
+        }
+        s.aim(90.0, 70.0); // slot 2 is the submenu `more`; 70 px is beyond 60
+        assert_eq!(s.state.depth(), 1);
+    });
+    each_caps(|caps| {
+        let mut s = Sim::with_config(caps, cfg.clone(), 1.0);
+        if !open_hold(&mut s) {
+            return;
+        }
+        s.aim(90.0, 55.0);
+        assert_eq!(s.state.depth(), 0, "not yet at the launch point");
+        let fx = s.aim(0.0, 100.0); // a leaf far past the point: only release launches
+        assert!(Sim::runs(&fx).is_empty());
+        let fx = s.release("main");
+        assert_eq!(Sim::runs(&fx), vec!["s0.exe".to_owned()]);
     });
 }
 
@@ -422,9 +518,10 @@ fn distances_scale_with_dpi() {
         assert_eq!(s.state.hot(), None, "dead zone is 25 logical = 50 physical");
         s.aim(0.0, 51.0);
         assert_eq!(s.state.hot(), Some(0));
-        let fx = s.aim(0.0, 139.0);
+        // launch point 68.4 logical = 136.8 physical
+        let fx = s.aim(0.0, 135.0);
         assert!(Sim::runs(&fx).is_empty());
-        let fx = s.aim(0.0, 141.0);
+        let fx = s.aim(0.0, 138.0);
         assert_eq!(Sim::runs(&fx).len(), 1);
     });
 }
@@ -510,7 +607,7 @@ fn settle_zero_lets_experts_go_deep_at_once() {
 }
 
 #[test]
-fn hold_crossing_launch_distance_opens_submenu() {
+fn hold_crossing_the_launch_point_opens_submenu() {
     each_caps(|caps| {
         let mut s = Sim::new(caps);
         if !open_hold(&mut s) {
@@ -520,7 +617,7 @@ fn hold_crossing_launch_distance_opens_submenu() {
         assert_eq!(s.state.depth(), 1);
         assert_eq!(s.state.mode(), MenuMode::Hold, "still held");
         assert!(s.state.hook_mode().is_none());
-        // Hold on a leaf at distance 70+ does not launch: only release does.
+        // Hold on a leaf past the launch point does not launch: only release does.
         s.advance(100);
         s.aim(0.0, 90.0);
         assert_eq!(s.state.mode(), MenuMode::Hold);

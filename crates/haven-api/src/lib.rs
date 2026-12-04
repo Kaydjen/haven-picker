@@ -20,7 +20,7 @@ pub mod view;
 
 pub use action::{ActionSpec, Builtin, IfRunning, RunAction, ShellKind, StdoutMode, WindowMode};
 pub use config::{
-    AppRule, CONFIG_VERSION, Config, ExclusiveMode, FixedPosition, MAX_SLOTS, MAX_SUBMENU_DEPTH,
+    AppRule, CONFIG_VERSION, Config, DEFAULT_LAUNCH_AT, ExclusiveMode, FixedPosition, MAX_SLOTS, MAX_SUBMENU_DEPTH,
     MIN_SLOTS, Menu, PluginEntry, PluginsConfig, PointerMode, PointerSource, Position, SameHotkey,
     Slot, Tuning, TypingMode,
 };
@@ -47,7 +47,7 @@ pub use platform::{
     Launcher, Overlay, PixelBuffer, PlatformError, PlatformInfo, PlatformResult, PointerFeed,
     SelectionReader, Surface, Tray,
 };
-pub use theme::{THEME_SECTIONS, ThemeConfig};
+pub use theme::{DEFAULT_INNER_RADIUS, DEFAULT_RING_RADIUS, THEME_SECTIONS, ThemeConfig};
 pub use time::{Clock, Stamp};
 pub use value::Value;
 pub use view::{

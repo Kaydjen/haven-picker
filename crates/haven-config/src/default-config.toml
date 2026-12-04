@@ -9,7 +9,8 @@ version = 1
 # Behaviour of the menu. Distances are in pixels, times in milliseconds.
 [tuning]
 # dead_zone = 25          # no slot is hot this close to the centre
-# launch_distance = 70    # moving this far toward a slot launches it
+# launch_at = 0.15        # a slot launches when the pointer is this far across the ring,
+#                         # 0 = at the inner edge, 1 = at the outer edge (follows wheel size)
 # tap_ms = 250            # a press shorter than this counts as a tap
 # move_threshold = 6      # movement smaller than this is ignored
 # settle_ms = 80          # pause after opening a submenu before moves count

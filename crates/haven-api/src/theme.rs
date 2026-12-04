@@ -100,7 +100,31 @@ pub struct ThemeConfig {
     pub motion: BTreeMap<String, Value>,
 }
 
+/// Default inner radius of the ring in logical pixels (token `ring.inner_radius`).
+pub const DEFAULT_INNER_RADIUS: f32 = 54.0;
+/// Default outer radius of the ring in logical pixels (token `ring.outer_radius`).
+pub const DEFAULT_RING_RADIUS: f32 = 150.0;
+
 impl ThemeConfig {
+    /// Inner and outer radius of the ring in logical pixels at wheel scale 1: the menu's own
+    /// values win over the `ring` tokens, which win over the defaults. The renderer's theme
+    /// resolves the same numbers (a test keeps the two equal).
+    pub fn ring_radii(&self, inner: Option<f32>, outer: Option<f32>) -> (f32, f32) {
+        let token = |key: &str, lo: f64, hi: f64, default: f32| {
+            self.ring
+                .get(key)
+                .and_then(Value::as_f64)
+                .map_or(default, |v| v.clamp(lo, hi) as f32)
+        };
+        let i = inner
+            .unwrap_or_else(|| token("inner_radius", 8.0, 2000.0, DEFAULT_INNER_RADIUS))
+            .max(8.0);
+        let o = outer
+            .unwrap_or_else(|| token("outer_radius", 16.0, 4000.0, DEFAULT_RING_RADIUS))
+            .max(i + 8.0);
+        (i, o)
+    }
+
     /// Mutable access to a section by name.
     pub fn section_mut(&mut self, name: &str) -> Option<&mut BTreeMap<String, Value>> {
         Some(match name {

@@ -292,14 +292,13 @@ impl State {
     fn process_pointer(&mut self, at: Stamp) {
         let t = &self.config.tuning;
         let dpi = self.m.dpi;
-        let (dead, launch, thresh) = (
-            t.dead_zone * dpi,
-            t.launch_distance * dpi,
-            t.move_threshold * dpi,
-        );
+        let (dead, thresh) = (t.dead_zone * dpi, t.move_threshold * dpi);
+        let launch_at = t.launch_at;
         let Some(wheel) = self.active_wheel() else {
             return;
         };
+        // The dead zone wins when it reaches past the launch point.
+        let launch = (wheel.launch_radius(launch_at) * dpi).max(dead);
         let v = self.m.p - self.origin();
         let dist = v.len();
         if dist > thresh {

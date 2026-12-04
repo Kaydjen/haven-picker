@@ -9,6 +9,8 @@ use crate::theme::ThemeConfig;
 use crate::value::Value;
 
 pub const CONFIG_VERSION: u32 = 1;
+/// Default of `tuning.launch_at`.
+pub const DEFAULT_LAUNCH_AT: f32 = 0.15;
 pub const MIN_SLOTS: usize = 4;
 pub const MAX_SLOTS: usize = 12;
 /// Deepest allowed nesting of wheels, the top-level menu counting as 1.
@@ -59,7 +61,9 @@ pub enum SameHotkey {
 #[serde(default)]
 pub struct Tuning {
     pub dead_zone: f32,
-    pub launch_distance: f32,
+    /// Where a slot launches, as a fraction of the ring depth: 0 = at the inner edge, 1 = at the
+    /// outer edge of the wheel. Follows the wheel size and the display scale.
+    pub launch_at: f32,
     pub tap_ms: u32,
     pub move_threshold: f32,
     pub settle_ms: u32,
@@ -78,7 +82,7 @@ impl Default for Tuning {
     fn default() -> Self {
         Self {
             dead_zone: 25.0,
-            launch_distance: 70.0,
+            launch_at: DEFAULT_LAUNCH_AT,
             tap_ms: 250,
             move_threshold: 6.0,
             settle_ms: 80,
