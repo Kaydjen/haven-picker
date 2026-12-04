@@ -39,6 +39,9 @@ const SLOT_PANEL: usize = MAX_LEVELS;
 const SLOTS: usize = MAX_LEVELS + 1;
 /// TOPMOST re-assert period while shown.
 const REASSERT_MS: u32 = 4;
+/// Period while a window keeps fighting for the top: the game asserts once per frame, so the
+/// longer the gap after its assert, the likelier a frame is composed with the menu underneath.
+const FIGHT_MS: u32 = 1;
 /// Wheel window side relative to the ring diameter (room for the shadow).
 const SIDE_FACTOR: f32 = 1.1;
 /// Panel height relative to its width (945 x 522 px in the probe).
@@ -191,6 +194,8 @@ struct State {
     panel_anchor: Option<(f32, f32)>,
     veil: Slot,
     veil_alpha: u8,
+    /// The last tick found a topmost window over the whole monitor.
+    fighting: bool,
     monitor: Option<RECT>,
     bufs: Bufs,
     regions: Vec<HitRegion>,
@@ -330,6 +335,8 @@ impl State {
             place_window(s.hwnd(), x, y, side, side, true);
             s.visible = true;
         }
+        // a game that fights for the top must not get a frame in before the first assert
+        assert_topmost(self.slots[level].hwnd());
         Ok(())
     }
 
@@ -419,6 +426,7 @@ impl State {
         }
         self.veil.visible = false;
         self.veil_alpha = 0;
+        self.fighting = false;
         self.regions.clear();
         self.panel_anchor = None;
         self.set_panel_transparent(true);
@@ -596,7 +604,8 @@ impl Handler for State {
     }
 
     fn tick_ms(&self) -> Option<u32> {
-        self.any_visible().then_some(REASSERT_MS)
+        self.any_visible()
+            .then_some(if self.fighting { FIGHT_MS } else { REASSERT_MS })
     }
 
     fn tick(&mut self) {
@@ -617,7 +626,8 @@ impl Handler for State {
             )
         };
         let ours = self.slots.iter().any(|s| s.hwnd == fg as usize);
-        if !ours && is_topmost_fighter(topmost, covers) {
+        self.fighting = !ours && is_topmost_fighter(topmost, covers);
+        if self.fighting {
             self.reassert_all();
         }
     }
@@ -657,6 +667,7 @@ impl WinOverlay {
                 panel_anchor: None,
                 veil: Slot::default(),
                 veil_alpha: 0,
+                fighting: false,
                 monitor: None,
                 bufs: b,
                 regions: Vec::new(),
