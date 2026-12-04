@@ -32,6 +32,8 @@ pub enum IssueKind {
     UnknownKey,
     BatPlaceholder,
     MissingVariant,
+    /// A `run` program was not found on this system; the slot is dim.
+    MissingProgram,
     Duplicate,
     Io,
     Fallback,

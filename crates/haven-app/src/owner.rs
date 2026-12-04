@@ -15,7 +15,7 @@ use haven_api::{
     Os, PlatformEvent, PluginId, RequestId, Severity, Sink, Stamp, ToastKind, ToastView, UiEvent,
     View, ViewMode, filter_key,
 };
-use haven_config::io::{ConfigDirs, Loaded, Source, load};
+use haven_config::io::{ConfigDirs, Loaded, Source, load_with};
 use haven_core::{
     Context, Effect, MenuMode, Msg, PluginCall, PluginEffectPlaceholder, PluginFact, State, update,
 };
@@ -997,7 +997,8 @@ impl Owner {
     /// Loads the file now (the pipe's `reload`, the tray, the `reload` builtin). Returns whether
     /// the new configuration applies at once (a menu that is open defers it).
     fn reload_now(&mut self) -> bool {
-        let loaded = load(&self.dirs, self.os);
+        let finder = Arc::clone(&self.backend.get().finder);
+        let loaded = load_with(&self.dirs, self.os, &*finder);
         self.apply_loaded(loaded);
         // a reload also gives plugins that gave up a fresh start
         let at = self.now();

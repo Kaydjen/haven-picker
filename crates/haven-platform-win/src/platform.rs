@@ -10,6 +10,7 @@ use windows_sys::Win32::UI::HiDpi::{
 use crate::cursor::WinCursor;
 use crate::displays::WinDisplays;
 use crate::env::WinEnvWatch;
+use crate::finder::WinExeFinder;
 use crate::foreground::WinForeground;
 use crate::hotkeys::WinHotkeys;
 use crate::input::WinInjector;
@@ -62,6 +63,7 @@ pub struct WinPlatform {
     pub tray: Arc<WinTray>,
     pub env: Arc<WinEnvWatch>,
     pub cursor: Arc<WinCursor>,
+    pub finder: Arc<WinExeFinder>,
 }
 
 impl WinPlatform {
@@ -87,6 +89,7 @@ impl WinPlatform {
             tray: Arc::new(WinTray::new(&shared)?),
             env: Arc::new(WinEnvWatch::new(&shared)),
             cursor: Arc::new(WinCursor::new()),
+            finder: Arc::new(WinExeFinder),
         })
     }
 }

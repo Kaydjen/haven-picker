@@ -51,6 +51,7 @@ pub fn backend(f: &FakePlatform) -> Backend {
         env: Arc::new(f.clone()),
         clipboard: Arc::new(f.clone()),
         cursor: Arc::new(f.clone()),
+        finder: Arc::new(f.clone()),
         vsync: Arc::new(|| thread::sleep(Duration::from_millis(8))),
         set_raw_factor: Arc::new(|_| {}),
         fonts_dir: windir.join("Fonts"),
@@ -90,6 +91,11 @@ pub struct Harness {
 impl Harness {
     /// Starts the app with this `config.toml`; the demo plugin is installed in `plugins/demo`.
     pub fn start(config: &str) -> Self {
+        Self::start_with(config, |_| {})
+    }
+
+    /// Like `start`, after `setup` prepared the fake platform (before the first config load).
+    pub fn start_with(config: &str, setup: impl FnOnce(&FakePlatform)) -> Self {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("config.toml"), config).unwrap();
         let plugin = dir.path().join("plugins").join("demo");
@@ -106,6 +112,7 @@ impl Harness {
         )
         .unwrap();
         let fake = FakePlatform::windows_like();
+        setup(&fake);
         let id = unique_id();
         let mut options = RunOptions::new(dir.path().to_owned(), id.clone());
         options.debounce = Duration::from_millis(100);

@@ -3,11 +3,12 @@
 //! backend (tests, `--headless`).
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
 use haven_api::Os;
-use haven_config::io::{ConfigDirs, ConfigEvent, load, watch};
+use haven_config::io::{ConfigDirs, ConfigEvent, load_with, watch};
 
 use crate::backend::Backend;
 use crate::error::AppError;
@@ -80,7 +81,8 @@ pub fn run_with(options: &RunOptions, backend: Backend) -> Result<RunOutcome, Ap
 
 fn serve(options: &RunOptions, backend: Backend) -> Result<RunOutcome, AppError> {
     let dirs = ConfigDirs::new(&options.config_dir);
-    let loaded = load(&dirs, options.os);
+    let finder = Arc::clone(&backend.finder);
+    let loaded = load_with(&dirs, options.os, &*finder);
     tracing::info!(
         source = ?loaded.source,
         menus = loaded.config.menus.len(),
@@ -114,7 +116,7 @@ fn serve(options: &RunOptions, backend: Backend) -> Result<RunOutcome, AppError>
                 .spawn(move || {
                     while let Ok(ConfigEvent::Changed) = rx.recv() {
                         tracing::info!("config.toml changed");
-                        tx.post(Inbound::Config(Box::new(load(&dirs, os))));
+                        tx.post(Inbound::Config(Box::new(load_with(&dirs, os, &*finder))));
                     }
                 });
             Some(watcher)

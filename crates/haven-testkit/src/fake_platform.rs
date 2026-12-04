@@ -7,7 +7,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use haven_api::{
-    BindingFailure, Capabilities, Clipboard, Clock, CursorVisibility, Displays, EnvWatch, FilterMode, Foreground,
+    BindingFailure, Capabilities, Clipboard, Clock, CursorVisibility, ExecutableFinder, Displays, EnvWatch, FilterMode, Foreground,
     ForegroundInfo, HotkeyBinding, HotkeyEdge, HotkeyEvent, HotkeyHost, Inject, Injector,
     Key, KeyCapture, KeyCode, KeyEvent, KeyFilter, KeyName, Launcher, Mods, MonitorInfo, Overlay,
     PixelBuffer, Placement, PlatformError, PlatformEvent, PlatformInfo, PlatformResult, Point,
@@ -77,6 +77,7 @@ struct Inner {
     clipboard: Mutex<Option<String>>,
     monitors: Mutex<Vec<MonitorInfo>>,
     cursor: Mutex<Point>,
+    missing_programs: Mutex<Vec<String>>,
 }
 
 /// The fake platform. Clones share everything; each clone implements every platform trait.
@@ -106,6 +107,7 @@ impl FakePlatform {
             clipboard: Mutex::new(None),
             monitors: Mutex::new(vec![std_monitor(1.0)]),
             cursor: Mutex::new(Point::new(960.0, 540.0)),
+            missing_programs: Mutex::new(Vec::new()),
         }))
     }
 
@@ -120,6 +122,11 @@ impl FakePlatform {
     }
 
     // ---- what a test does ----
+
+    /// Programs that "are not installed": the finder says no for these names.
+    pub fn set_missing_programs(&self, names: &[&str]) {
+        *lock(&self.0.missing_programs) = names.iter().map(|s| (*s).to_owned()).collect();
+    }
 
     /// Posts an event the way an adapter would.
     pub fn post(&self, event: PlatformEvent) {
@@ -473,6 +480,12 @@ impl EnvWatch for FakePlatform {
     }
 
     fn stop(&self) {}
+}
+
+impl ExecutableFinder for FakePlatform {
+    fn exists(&self, exe: &str) -> bool {
+        !lock(&self.0.missing_programs).iter().any(|m| m.eq_ignore_ascii_case(exe))
+    }
 }
 
 impl CursorVisibility for FakePlatform {

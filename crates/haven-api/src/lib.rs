@@ -43,9 +43,9 @@ pub use payload::{
     Placement, PointerCmd, TimerSpec, Toast, ToastKind, TrayLevel, TrayStatus,
 };
 pub use platform::{
-    Clipboard, CursorVisibility, Displays, EnvWatch, Foreground, HotkeyHost, Injector, KeyCapture,
-    Launcher, Overlay, PixelBuffer, PlatformError, PlatformInfo, PlatformResult, PointerFeed,
-    SelectionReader, Surface, Tray,
+    Clipboard, CursorVisibility, Displays, EnvWatch, ExecutableFinder, Foreground, HotkeyHost,
+    Injector, KeyCapture, Launcher, Overlay, PixelBuffer, PlatformError, PlatformInfo,
+    PlatformResult, PointerFeed, SelectionReader, Surface, Tray,
 };
 pub use theme::{DEFAULT_INNER_RADIUS, DEFAULT_RING_RADIUS, THEME_SECTIONS, ThemeConfig};
 pub use time::{Clock, Stamp};

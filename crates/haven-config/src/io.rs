@@ -7,10 +7,10 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
-use haven_api::{Config, Issue, IssueKind, Os, Scope};
+use haven_api::{Config, ExecutableFinder, Issue, IssueKind, Os, Scope};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
-use crate::{DEFAULT_CONFIG_TOML, builtin_default, parse};
+use crate::{DEFAULT_CONFIG_TOML, builtin_default, dim_missing_executables, parse};
 
 pub const CONFIG_FILE: &str = "config.toml";
 pub const LAST_GOOD_FILE: &str = "config.last-good.toml";
@@ -172,9 +172,31 @@ fn io_issue(kind: IssueKind, path: &Path, msg: impl std::fmt::Display) -> Issue 
     )
 }
 
-/// Load the configuration: `config.toml`, else the last good copy, else the built-in menu.
-/// A missing `config.toml` is created from the commented default. Never fails.
+/// Treats every program as present: nothing is dimmed.
+struct AllPresent;
+
+impl ExecutableFinder for AllPresent {
+    fn exists(&self, _: &str) -> bool {
+        true
+    }
+}
+
+/// [`load_with`] without a lookup of programs: no slot is dimmed for a missing program.
 pub fn load(dirs: &ConfigDirs, os: Os) -> Loaded {
+    load_with(dirs, os, &AllPresent)
+}
+
+/// Load the configuration: `config.toml`, else the last good copy, else the built-in menu.
+/// A missing `config.toml` is created from the commented default. Slots whose program `finder`
+/// does not find come out dim. Never fails.
+pub fn load_with(dirs: &ConfigDirs, os: Os, finder: &dyn ExecutableFinder) -> Loaded {
+    let mut loaded = load_file(dirs, os);
+    let missing = dim_missing_executables(&mut loaded.config, finder);
+    loaded.issues.extend(missing);
+    loaded
+}
+
+fn load_file(dirs: &ConfigDirs, os: Os) -> Loaded {
     let mut issues = Vec::new();
     let file = dirs.config_file();
 

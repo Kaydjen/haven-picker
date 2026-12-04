@@ -140,6 +140,14 @@ pub trait CursorVisibility: Send + Sync {
     fn show(&self);
 }
 
+/// Finds programs the way the launcher resolves them (a path, the search path with its
+/// extensions, registered application paths). Blocking filesystem and registry reads: used when
+/// a configuration is loaded, never on the way to the first frame.
+pub trait ExecutableFinder: Send + Sync {
+    /// Whether `exe` (as written in a `run` action) names something that can be started.
+    fn exists(&self, exe: &str) -> bool;
+}
+
 /// Reads and writes the clipboard text. Blocking; worker thread. Writes are tagged so clipboard
 /// history and cloud sync skip them.
 pub trait Clipboard: Send + Sync {

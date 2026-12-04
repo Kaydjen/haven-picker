@@ -25,6 +25,8 @@ mod displays;
 #[cfg(windows)]
 mod env;
 #[cfg(windows)]
+mod finder;
+#[cfg(windows)]
 mod foreground;
 #[cfg(windows)]
 mod host;
@@ -65,6 +67,8 @@ pub use cursor::WinCursor;
 pub use displays::WinDisplays;
 #[cfg(windows)]
 pub use env::WinEnvWatch;
+#[cfg(windows)]
+pub use finder::WinExeFinder;
 #[cfg(windows)]
 pub use foreground::WinForeground;
 #[cfg(windows)]

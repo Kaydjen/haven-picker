@@ -385,3 +385,41 @@ fn the_cursor_stays_when_the_option_is_off_or_the_pointer_is_raw() {
         h.quit();
     }
 }
+
+fn dim_reasons(state: &Value) -> Vec<(String, String)> {
+    state["menus"][0]["disabled_slots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            (
+                s["id"].as_str().unwrap().to_owned(),
+                s["reason"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_slot_whose_program_is_missing_is_dim_after_load_and_reload() {
+    let h = Harness::start_with(&plain(), |f| f.set_missing_programs(&["left.exe"]));
+    assert_eq!(
+        dim_reasons(&h.state()),
+        vec![("s3".to_owned(), "not found: left.exe".to_owned())]
+    );
+    assert!(
+        h.state()["issues"].as_array().unwrap().iter().any(|i| i["kind"] == "missing_program"),
+        "{}",
+        h.state()["issues"]
+    );
+    // The program gets installed; the next reload undims the slot.
+    h.fake.set_missing_programs(&[]);
+    assert!(h.req(&Request::Reload).ok);
+    h.until("the slot is usable again", || dim_reasons(&h.state()).is_empty());
+    // And one that is removed dims it on reload.
+    h.fake.set_missing_programs(&["up.exe"]);
+    assert!(h.req(&Request::Reload).ok);
+    h.until("the slot is dim", || dim_reasons(&h.state()).len() == 1);
+    assert_eq!(dim_reasons(&h.state())[0].1, "not found: up.exe");
+    h.quit();
+}

@@ -9,6 +9,7 @@
 //! - unknown keys: warnings that name the key path.
 
 pub mod defaults;
+mod exes;
 pub mod io;
 mod keys;
 mod merge;
@@ -16,4 +17,5 @@ mod parse;
 mod validate;
 
 pub use defaults::{DEFAULT_CONFIG_TOML, builtin_default};
+pub use exes::dim_missing_executables;
 pub use parse::{Parsed, parse};

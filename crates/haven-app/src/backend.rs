@@ -7,7 +7,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use haven_api::{
-    Capabilities, Clipboard, Clock, CursorVisibility, Displays, EnvWatch, Foreground, ForegroundInfo, HotkeyBinding,
+    Capabilities, Clipboard, Clock, CursorVisibility, Displays, EnvWatch, ExecutableFinder, Foreground, ForegroundInfo, HotkeyBinding,
     HotkeyHost, Injector, KeyCapture, KeyCaptureMode, KeyFilter, Launcher, MonitorInfo, Overlay,
     PixelBuffer, Placement, PlatformError, PlatformInfo, PlatformResult, Point, PointerFeed,
     PointerMode, Rect, RequestId, SelectionReader, Sink, Stamp, Surface, ToastKind, Tray,
@@ -35,6 +35,7 @@ pub struct Backend {
     pub env: Arc<dyn EnvWatch>,
     pub clipboard: Arc<dyn Clipboard>,
     pub cursor: Arc<dyn CursorVisibility>,
+    pub finder: Arc<dyn ExecutableFinder>,
     pub vsync: Vsync,
     /// Sets the pixels-per-raw-count factor of the pointer's edge rule.
     pub set_raw_factor: Arc<dyn Fn(f32) + Send + Sync>,
@@ -76,6 +77,7 @@ impl Backend {
             env: p.env.clone(),
             clipboard: p.clipboard.clone(),
             cursor: p.cursor.clone(),
+            finder: p.finder.clone(),
             vsync: Arc::new(|| {
                 let _ = haven_platform_win::vsync_wait();
             }),
@@ -110,7 +112,8 @@ impl Backend {
             tray: n.clone(),
             env: n.clone(),
             clipboard: n.clone(),
-            cursor: n,
+            cursor: n.clone(),
+            finder: n,
             vsync: Arc::new(|| std::thread::sleep(Duration::from_millis(8))),
             set_raw_factor: Arc::new(|_| {}),
             fonts_dir: windows_fonts_dir(),
@@ -365,6 +368,12 @@ impl EnvWatch for Null {
     }
 
     fn stop(&self) {}
+}
+
+impl ExecutableFinder for Null {
+    fn exists(&self, _: &str) -> bool {
+        true
+    }
 }
 
 impl CursorVisibility for Null {
