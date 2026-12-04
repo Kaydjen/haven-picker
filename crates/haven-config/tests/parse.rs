@@ -314,6 +314,27 @@ fn out_of_range_tuning_falls_back_with_a_warning() {
 }
 
 #[test]
+fn pointer_speed_defaults_to_one_and_is_range_checked() {
+    let (cfg, issues) = ok("");
+    assert!(issues.is_empty(), "{issues:?}");
+    assert_eq!(cfg.tuning.pointer_speed, 1.0);
+    let (cfg, issues) = ok("[tuning]
+pointer_speed = 2.5
+");
+    assert!(issues.is_empty(), "{issues:?}");
+    assert_eq!(cfg.tuning.pointer_speed, 2.5);
+    for bad in ["0.1", "4.5", "0.0", "-1.0"] {
+        let (cfg, issues) = ok(&format!("[tuning]
+pointer_speed = {bad}
+"));
+        assert_eq!(cfg.tuning.pointer_speed, 1.0, "{bad}");
+        assert_eq!(issues.len(), 1, "{bad}: {issues:?}");
+        assert_eq!(issues[0].path, "tuning.pointer_speed");
+        assert_eq!(issues[0].kind, IssueKind::Range);
+    }
+}
+
+#[test]
 fn launch_at_is_read_and_a_dead_zone_beyond_it_is_allowed() {
     let (cfg, issues) = ok("[tuning]\nlaunch_at = 0.4\ndead_zone = 80\n");
     assert!(issues.is_empty(), "{issues:?}");

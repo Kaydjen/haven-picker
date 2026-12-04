@@ -285,6 +285,8 @@ impl State {
         } else {
             1.0
         };
+        // The speed applies to every source (cursor, raw and edge-rule deltas alike).
+        let k = k * self.config.tuning.pointer_speed;
         self.m.p = self.m.p + Vector::new(d.delta.dx * k, d.delta.dy * k);
         self.process_pointer(d.at);
     }

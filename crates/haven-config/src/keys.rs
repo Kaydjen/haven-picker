@@ -14,6 +14,7 @@ const TUNING: &[&str] = &[
     "max_open_ms",
     "pointer_source",
     "raw_scale",
+    "pointer_speed",
     "reduce_motion",
     "same_hotkey",
     "hide_cursor",

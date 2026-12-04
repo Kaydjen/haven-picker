@@ -72,6 +72,9 @@ pub struct Tuning {
     pub pointer_source: PointerSource,
     /// Pixels per raw mouse count when the pointer comes from Raw Input (design U2).
     pub raw_scale: f32,
+    /// Multiplies the pointer motion of every source: 2 needs half the hand movement to reach a
+    /// slot. The dead zone, the move threshold and the launch point stay in wheel pixels.
+    pub pointer_speed: f32,
     pub reduce_motion: bool,
     pub same_hotkey: SameHotkey,
     /// Hide the mouse cursor while a menu is open (the hub dot shows the direction).
@@ -90,6 +93,7 @@ impl Default for Tuning {
             max_open_ms: 120_000,
             pointer_source: PointerSource::Auto,
             raw_scale: 1.0,
+            pointer_speed: 1.0,
             reduce_motion: false,
             same_hotkey: SameHotkey::Close,
             hide_cursor: true,

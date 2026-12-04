@@ -341,6 +341,45 @@ fn sticky_launches_at_the_default_launch_point_not_before() {
     });
 }
 
+/// Sticky menu with `pointer_speed`; moves `up` pixels of hand motion straight at slot 0 and
+/// checks what launched and which slot is hot.
+fn sticky_after_moving_up(speed: f32, up: f32, launched: bool, hot: Option<usize>) {
+    each_caps(|caps| {
+        let mut cfg = std_config();
+        cfg.tuning.pointer_speed = speed;
+        let mut s = Sim::with_config(caps, cfg, 1.0);
+        open_sticky(&mut s);
+        let fx = s.pointer(0.0, -up);
+        let runs = Sim::runs(&fx);
+        let want = if launched { vec!["s0.exe".to_owned()] } else { Vec::new() };
+        assert_eq!(runs, want, "speed {speed}, {up} px");
+        if !launched {
+            assert_eq!(s.state.hot(), hot, "speed {speed}, {up} px");
+        }
+    });
+}
+
+#[test]
+fn pointer_speed_two_reaches_a_slot_with_half_the_motion() {
+    // Launch point 68.4 px from the centre.
+    sticky_after_moving_up(2.0, 33.0, false, Some(0));
+    sticky_after_moving_up(2.0, 35.0, true, None);
+    sticky_after_moving_up(1.0, 35.0, false, Some(0));
+}
+
+#[test]
+fn pointer_speed_half_needs_double_the_motion() {
+    sticky_after_moving_up(0.5, 135.0, false, Some(0));
+    sticky_after_moving_up(0.5, 138.0, true, None);
+}
+
+#[test]
+fn pointer_speed_leaves_the_dead_zone_in_wheel_pixels() {
+    // Dead zone 25: 20 px of hand motion is 40 px of pointer at speed 2 (past it), 20 at speed 1.
+    sticky_after_moving_up(2.0, 20.0, false, Some(0));
+    sticky_after_moving_up(1.0, 20.0, false, None);
+}
+
 fn with_ring(inner: Option<f32>, outer: Option<f32>, scale: f32, launch_at: f32) -> haven_api::Config {
     let mut cfg = std_config();
     cfg.tuning.launch_at = launch_at;

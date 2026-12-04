@@ -61,6 +61,13 @@ fn tuning(t: &mut Tuning, issues: &mut Vec<Issue>) {
             t.raw_scale = d.raw_scale;
         },
     );
+    bad(
+        (0.25..=4.0).contains(&t.pointer_speed),
+        "pointer_speed",
+        &mut || {
+            t.pointer_speed = d.pointer_speed;
+        },
+    );
     bad(t.flash_ms <= 2000, "flash_ms", &mut || {
         t.flash_ms = d.flash_ms;
     });
