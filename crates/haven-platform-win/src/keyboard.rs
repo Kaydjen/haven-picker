@@ -175,6 +175,7 @@ impl State {
         self.install()?;
         self.filter = Some(filter);
         self.armed_at = Instant::now();
+        let sampled = held.clone();
         CTX.with(|c| {
             *c.borrow_mut() = Some(HookCtx {
                 core: HookCore::new(filter, held),
@@ -184,6 +185,16 @@ impl State {
                 last_event: Instant::now(),
             });
         });
+        // A key released between the sample and the installation sends no key-up to the hook.
+        // The hook cannot run before this call returns, so one more look closes that gap.
+        let still_down = keys_down_now();
+        if sampled.iter().any(|k| !still_down.contains(k)) {
+            CTX.with(|c| {
+                if let Some(ctx) = c.borrow_mut().as_mut() {
+                    ctx.core.forget_released(&still_down);
+                }
+            });
+        }
         Ok(())
     }
 

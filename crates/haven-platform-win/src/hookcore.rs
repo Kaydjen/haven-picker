@@ -145,6 +145,14 @@ impl HookCore {
         }
     }
 
+    /// Keys sampled at arm that are no longer down: their key-up came between the sample and the
+    /// hook's installation, so it will never be seen. Without this such a key (a modifier of the
+    /// hotkey chord) would count as held for ever.
+    pub fn forget_released(&mut self, still_down: &[u32]) {
+        self.pressed.retain(|k| still_down.contains(k));
+        self.down_at_arm.retain(|k| still_down.contains(k));
+    }
+
     /// Forgets swallowed keys (after a re-install the old key-ups may never arrive).
     pub fn reset_swallowed(&mut self) {
         self.tracker.clear();
@@ -315,6 +323,17 @@ mod tests {
         assert_eq!(c.pressed_count(), 0);
         let o = c.process(STICKY, down(0x41), &e);
         assert_eq!(o.verdict, Verdict::Swallow);
+        assert_eq!(o.event.unwrap().key, Key::Text("a".into()));
+    }
+
+    #[test]
+    fn a_key_released_before_the_hook_existed_is_forgotten() {
+        // Ctrl was down when the keys were sampled, released before the hook was installed
+        let (mut c, e) = core(vec![VK_LCONTROL, 0x7A]);
+        c.forget_released(&[0x7A]);
+        assert_eq!(c.pressed_count(), 1);
+        let o = c.process(STICKY, down(0x41), &e);
+        assert_eq!(o.verdict, Verdict::Swallow, "not a combo any more");
         assert_eq!(o.event.unwrap().key, Key::Text("a".into()));
     }
 
