@@ -12,7 +12,8 @@
 # HOW TO USE IT
 #   Change a setting:
 #     1. Find the setting below. Every setting is written as a commented line,
-#        for example:  # tap_ms = 250   (the value after "=" is the default).
+#        for example:  # tap_ms = 250   (the value after "=" is the default,
+#        unless the explanation says it is only an example).
 #     2. Copy that line into config.toml, under the same [section] header
 #        (create the header in config.toml if it is not there yet).
 #     3. Remove the "# " at the start of the line and set the value you want.
@@ -149,7 +150,7 @@
 
 # name = "haven-dark"
 #   Reserved for ready-made themes. It has no effect yet; the look comes from the
-#   settings below. Default: none.
+#   settings below. The value shown is only an example; by default it is not set.
 
 # ---- colours: [theme.color] ----
 # Every value here is a colour such as "#161616" (see UNITS at the top).
@@ -211,7 +212,8 @@
 #   Range 0 to 16. 0 = no line.
 
 # corner_radius = 0
-#   Rounding of the item corners, in pixels. Has no effect yet. Default: none.
+#   Rounding of the item corners, in pixels. Has no effect yet. The value shown is
+#   only an example; by default it is not set.
 
 # submenu_scale = 0.8
 #   Size of a smaller wheel (an item that opens more items) compared with its parent,
@@ -247,7 +249,8 @@
 #   Radius of the filled circle in the middle of the wheel, in pixels. Range 4 to 1000.
 
 # show_title = true
-#   Whether the circle shows the name of the lit item. Has no effect yet. Default: none.
+#   Whether the circle shows the name of the lit item. Has no effect yet. The value
+#   shown is only an example; by default it is not set.
 
 # ---- the search field: [theme.search] ----
 # The field appears when you start typing while a menu is open as a quick press.
@@ -301,10 +304,11 @@
 
 # size = 13
 #   Base size of the letters, in pixels. Has no effect yet; see label_font_size in
-#   [theme.item] and font_size in [theme.search]. Default: none.
+#   [theme.item] and font_size in [theme.search]. The value shown is only an example.
 
 # weight = 400
-#   Boldness of the letters: 400 = normal, 700 = bold. Has no effect yet. Default: none.
+#   Boldness of the letters: 400 = normal, 700 = bold. Has no effect yet. The value
+#   shown is only an example.
 
 # ---- effects: [theme.effect] ----
 [theme.effect]
@@ -471,19 +475,23 @@
 #   args       List of words given to the program, e.g. ["--new-window", "page.html"].
 #              A word "{selection}" is replaced by the text that was selected in the
 #              window you came from. Default: none.
-#   cwd        Folder the program starts in. Default: the folder of haven.
+#   cwd        Folder the program starts in. Default: the folder haven was started in.
 #   env        Extra environment variables, e.g. env = { MODE = "dark" }. Default: none.
 #   window     How the program's window opens: "normal", "minimized", "maximized" or
 #              "hidden" (no window). Default: "normal".
 #   elevate    true = run as administrator (Windows asks for permission). Default: false.
 #   if_running "focus", "new" or "ignore": what to do when the program already runs.
 #              Has no effect yet; a new copy is always started.
-#   wait       true = haven waits until the program ends before it goes on.
+#   wait       true = haven waits until the program ends before it starts anything
+#              else: the next step of a "chain", or the next item you choose. Use it
+#              only for short commands. Ignored together with elevate or detach.
 #              Default: false.
-#   detach     true = the program is not tied to haven and goes on if haven quits.
-#              Default: false.
-#   shell      "cmd", "sh" or "pwsh": run the line through that shell (needed for
-#              commands built into a shell). Default: none.
+#   detach     true = the program runs fully apart from haven; a console program
+#              then gets no console window. (Programs started by haven keep running
+#              when haven quits either way.) Default: false.
+#   shell      "cmd", "sh" or "pwsh": exe and args are joined into one command and
+#              handed to that shell. Needed for commands that exist only inside a
+#              shell, such as "dir" or "echo". Default: none.
 #   stdout     "nothing", "copy", "paste" or "toast": what to do with the text the
 #              program prints. Has no effect yet; the output is not collected.
 
