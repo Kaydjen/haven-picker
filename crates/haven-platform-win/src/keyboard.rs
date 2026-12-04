@@ -22,7 +22,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_KEYDOWN, WM_SYSKEYDOWN,
 };
 
-use crate::hookcore::{HookCore, HookEnv, RawKey, hook_seems_dead};
+use crate::hookcore::{HookCore, is_generic_modifier, HookEnv, RawKey, hook_seems_dead};
 use crate::host::{Handler, LoopThread, create_message_window, register_class};
 use crate::shared::{Shared, key_down};
 use crate::util::{INJECT_MARKER, SinkCell};
@@ -126,7 +126,9 @@ unsafe extern "system" fn ll_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT 
 
 /// Virtual keys that are physically down now (mouse buttons excluded).
 fn keys_down_now() -> Vec<u32> {
-    (8u32..255).filter(|vk| key_down(*vk)).collect()
+    (8u32..255)
+        .filter(|vk| !is_generic_modifier(*vk) && key_down(*vk))
+        .collect()
 }
 
 struct State {

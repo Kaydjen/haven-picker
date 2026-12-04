@@ -60,8 +60,18 @@ fn mods_of(pressed: &[u32]) -> Mods {
     }
 }
 
+/// The generic Shift/Ctrl/Alt codes (0x10-0x12): `GetAsyncKeyState` reports them, the hook never
+/// sees their key-ups (it only gets the left/right codes), so they must not be tracked.
+pub fn is_generic_modifier(vk: u32) -> bool {
+    matches!(vk, VK_SHIFT | VK_CONTROL | VK_MENU)
+}
+
 impl HookCore {
     pub fn new(filter: KeyFilter, held_at_arm: Vec<u32>) -> Self {
+        let held_at_arm: Vec<u32> = held_at_arm
+            .into_iter()
+            .filter(|vk| !is_generic_modifier(*vk))
+            .collect();
         Self {
             filter,
             tracker: SwallowTracker::new(),
@@ -288,6 +298,18 @@ mod tests {
         };
         assert_eq!(c.process(STICKY, k, &e), PASS);
         assert_eq!(c.pressed_count(), 0);
+    }
+
+    #[test]
+    fn generic_modifiers_held_at_arm_do_not_stick() {
+        // sampled as generic Ctrl plus the left one; only the left key-up ever arrives
+        let (mut c, e) = core(vec![VK_CONTROL, VK_LCONTROL]);
+        assert_eq!(c.pressed_count(), 1);
+        c.process(STICKY, up(VK_LCONTROL), &e);
+        assert_eq!(c.pressed_count(), 0);
+        let o = c.process(STICKY, down(0x41), &e);
+        assert_eq!(o.verdict, Verdict::Swallow);
+        assert_eq!(o.event.unwrap().key, Key::Text("a".into()));
     }
 
     #[test]
