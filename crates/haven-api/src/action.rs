@@ -104,6 +104,7 @@ pub enum StdoutMode {
 pub enum Builtin {
     Settings,
     Reload,
+    ShowLog,
     Quit,
     Search,
     Back,

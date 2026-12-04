@@ -1340,6 +1340,12 @@ fn tray_commands_map_to_builtins() {
         at,
     }));
     assert_eq!(Sim::builtins(&fx), vec![haven_api::Builtin::Quit]);
+    let at = s.stamp();
+    let fx = s.send(Msg::Platform(haven_api::PlatformEvent::Tray {
+        command: haven_api::TrayCommand::ShowLog,
+        at,
+    }));
+    assert_eq!(Sim::builtins(&fx), vec![haven_api::Builtin::ShowLog]);
 }
 
 #[test]

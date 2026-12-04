@@ -63,6 +63,7 @@ pub struct Completion {
 pub enum TrayCommand {
     OpenConfig,
     Reload,
+    ShowLog,
     RestartPlugin(PluginId),
     Quit,
 }

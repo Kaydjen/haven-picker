@@ -501,6 +501,19 @@ fn hovering_the_message_keeps_it_and_leaving_restarts_the_time() {
 }
 
 #[test]
+fn the_tray_show_log_item_opens_the_log_or_its_folder() {
+    let h = Harness::start(&plain());
+    h.fake.post(haven_api::PlatformEvent::Tray {
+        command: haven_api::TrayCommand::ShowLog,
+        at: haven_api::Stamp::from_ms(1),
+    });
+    assert!(h.fake.wait(WAIT, |c| c
+        .iter()
+        .any(|c| matches!(c, Call::Open(t) if t.contains("state")))));
+    h.quit();
+}
+
+#[test]
 fn the_cross_closes_the_message_at_once() {
     let h = Harness::start(&plain());
     fail_the_up_slot(&h);

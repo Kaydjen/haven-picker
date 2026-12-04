@@ -356,6 +356,7 @@ impl State {
             PlatformEvent::Tray { command, .. } => match command {
                 TrayCommand::OpenConfig => self.emit(Effect::Builtin(haven_api::Builtin::Settings)),
                 TrayCommand::Reload => self.emit(Effect::Builtin(haven_api::Builtin::Reload)),
+                TrayCommand::ShowLog => self.emit(Effect::Builtin(haven_api::Builtin::ShowLog)),
                 TrayCommand::Quit => self.emit(Effect::Builtin(haven_api::Builtin::Quit)),
                 TrayCommand::RestartPlugin(p) => self.restart_plugin(&p),
             },

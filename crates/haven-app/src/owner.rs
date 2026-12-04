@@ -1002,6 +1002,7 @@ impl Owner {
             Builtin::Reload => {
                 self.reload_now();
             }
+            Builtin::ShowLog => self.open_log(),
             Builtin::Quit => self.stopping = true,
             Builtin::Search | Builtin::Back => {}
         }
