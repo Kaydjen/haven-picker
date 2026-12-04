@@ -1,0 +1,161 @@
+//! The platform seam (design section 4). Every trait is object-safe and `Send + Sync`: methods
+//! take `&self` (adapters keep their own interior state), and adapters that produce events get a
+//! `Sink` from `attach` and only post `PlatformEvent`s, never call back into the core.
+
+use std::fmt;
+use std::sync::Arc;
+
+use crate::action::RunAction;
+use crate::config::PointerMode;
+use crate::event::Sink;
+use crate::geom::{MonitorInfo, Point, Rect};
+use crate::input::{Capabilities, ForegroundInfo, HotkeyBinding};
+use crate::keyfilter::{FilterMode, KeyFilter};
+use crate::payload::{BindingFailure, Inject, Placement, TrayStatus};
+use crate::time::Clock;
+
+/// Error of an adapter call. Adapters wrap their OS errors into it; none crosses the seam raw.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlatformError {
+    /// Short stable code (`not_supported`, `access_denied`, `os_error`, `timeout`...).
+    pub kind: String,
+    pub detail: String,
+}
+
+impl PlatformError {
+    pub fn new(kind: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            kind: kind.into(),
+            detail: detail.into(),
+        }
+    }
+
+    pub fn unsupported(what: &str) -> Self {
+        Self::new("not_supported", what)
+    }
+}
+
+impl fmt::Display for PlatformError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.kind, self.detail)
+    }
+}
+
+impl std::error::Error for PlatformError {}
+
+pub type PlatformResult<T> = Result<T, PlatformError>;
+
+/// What the backend is and can do; read once at start (and after a display change).
+pub trait PlatformInfo: Send + Sync {
+    fn capabilities(&self) -> Capabilities;
+    fn clock(&self) -> Arc<dyn Clock>;
+}
+
+/// Global menu hotkeys; emits `PlatformEvent::Hotkey` (pressed and, if supported, released).
+pub trait HotkeyHost: Send + Sync {
+    fn attach(&self, sink: Arc<dyn Sink>);
+    /// Replaces the whole registration. Returns the bindings that could not be registered (they
+    /// are also reported as `Failure`s by the adapter when it wants a toast).
+    fn set(&self, bindings: &[HotkeyBinding]) -> PlatformResult<Vec<BindingFailure>>;
+}
+
+/// Keyboard capture while a menu is open; emits `PlatformEvent::Key`.
+pub trait KeyCapture: Send + Sync {
+    fn attach(&self, sink: Arc<dyn Sink>);
+    /// Starts capturing with this decision function and initial mode. Keys already down pass
+    /// entirely; the menu hotkey chord always passes.
+    fn arm(&self, filter: KeyFilter, mode: FilterMode) -> PlatformResult<()>;
+    /// Changes the mode without reinstalling (an atomic flag the hook reads).
+    fn set_mode(&self, mode: FilterMode);
+    fn disarm(&self);
+}
+
+/// Pointer movement while a menu is open; emits `PlatformEvent::Pointer` (coalesced, ~2 ms).
+pub trait PointerFeed: Send + Sync {
+    fn attach(&self, sink: Arc<dyn Sink>);
+    fn start(&self, mode: PointerMode) -> PlatformResult<()>;
+    fn stop(&self);
+    /// Current cursor position if the backend can tell (`Capabilities::cursor_position`).
+    fn cursor_position(&self) -> Option<Point>;
+}
+
+/// Which overlay window a call is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Surface {
+    /// Wheel of a nesting level.
+    Wheel(u8),
+    /// Search field, rows, toast and card.
+    Panel,
+}
+
+/// A premultiplied BGRA pixel buffer owned by the platform; the renderer draws into it.
+pub struct PixelBuffer<'a> {
+    pub width: u32,
+    pub height: u32,
+    /// Bytes per row.
+    pub stride: usize,
+    pub data: &'a mut [u8],
+}
+
+/// Overlay windows. Events: `PlatformEvent::FocusLost`.
+pub trait Overlay: Send + Sync {
+    fn attach(&self, sink: Arc<dyn Sink>);
+    /// Shows (or moves) the wheel window of `placement.level` without taking focus.
+    fn show(&self, placement: &Placement) -> PlatformResult<()>;
+    fn hide(&self);
+    /// Dim level of the veil behind the wheel, 0 = none.
+    fn set_veil(&self, alpha: u8);
+    /// Runs `draw` with the pixel buffer of `surface` (resized by the platform to what the
+    /// last `show` asked for). Object-safe replacement for returning a borrowed buffer.
+    fn with_buffer(
+        &self,
+        surface: Surface,
+        draw: &mut dyn FnMut(PixelBuffer<'_>),
+    ) -> PlatformResult<()>;
+    /// Hands the buffer to the OS: `dirty` is the changed area (None = all), `alpha` the whole
+    /// window opacity 0..=255 (used to fade trail wheels without redrawing).
+    fn commit(&self, surface: Surface, dirty: Option<Rect>, alpha: u8) -> PlatformResult<()>;
+}
+
+/// Monitor queries; changes arrive as `EnvEvent::DisplayChanged`.
+pub trait Displays: Send + Sync {
+    fn monitors(&self) -> Vec<MonitorInfo>;
+    fn at_point(&self, p: Point) -> Option<MonitorInfo>;
+}
+
+/// Foreground application query (cached by the core at open).
+pub trait Foreground: Send + Sync {
+    fn current(&self) -> Option<ForegroundInfo>;
+}
+
+/// Reads the selected text of the foreground app. Blocking; called on a worker, never the owner.
+pub trait SelectionReader: Send + Sync {
+    fn read(&self) -> PlatformResult<String>;
+}
+
+/// Synthesises keys and text. Blocking; worker thread. Our own events are tagged so the hook
+/// skips them.
+pub trait Injector: Send + Sync {
+    /// All keys of the menu chord are physically up.
+    fn chord_released(&self) -> bool;
+    fn inject(&self, what: &Inject) -> PlatformResult<()>;
+}
+
+/// Starts programs and opens targets. Blocking up to the spawn; worker thread.
+pub trait Launcher: Send + Sync {
+    fn run(&self, action: &RunAction) -> PlatformResult<()>;
+    fn open(&self, target: &str) -> PlatformResult<()>;
+}
+
+/// Tray icon and menu; emits `PlatformEvent::Tray`.
+pub trait Tray: Send + Sync {
+    fn attach(&self, sink: Arc<dyn Sink>);
+    fn set_status(&self, status: &TrayStatus);
+}
+
+/// Session lock, desktop switch, foreground and display changes; emits `PlatformEvent::Env`.
+pub trait EnvWatch: Send + Sync {
+    fn attach(&self, sink: Arc<dyn Sink>);
+    fn start(&self) -> PlatformResult<()>;
+    fn stop(&self);
+}

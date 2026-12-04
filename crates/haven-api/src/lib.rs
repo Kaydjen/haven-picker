@@ -1,13 +1,22 @@
-//! Shared vocabulary of haven: operating system id, hotkeys, issues, actions and the
-//! configuration types. Depends on `serde` only.
+//! Shared vocabulary of haven: ids, geometry, input and view types, platform traits, the key
+//! filter, plus the OS id, hotkeys, issues, actions and configuration types. Depends on `serde` only.
 
 pub mod action;
 pub mod config;
+pub mod event;
+pub mod geom;
 pub mod hotkey;
+pub mod ids;
+pub mod input;
 pub mod issue;
+pub mod keyfilter;
 pub mod os;
+pub mod payload;
+pub mod platform;
 pub mod theme;
+pub mod time;
 pub mod value;
+pub mod view;
 
 pub use action::{ActionSpec, Builtin, IfRunning, RunAction, ShellKind, StdoutMode, WindowMode};
 pub use config::{
@@ -15,8 +24,33 @@ pub use config::{
     MIN_SLOTS, Menu, PluginEntry, PluginsConfig, PointerMode, PointerSource, Position, SameHotkey,
     Slot, Tuning, TypingMode,
 };
+pub use event::{
+    CliCommand, Completion, Component, Failure, PlatformEvent, Sink, TimerFired, TrayCommand,
+    UiEvent,
+};
+pub use geom::{DpiScale, MonitorInfo, Point, Rect, Size, Vector};
 pub use hotkey::{Hotkey, HotkeyParseError};
+pub use ids::{MenuId, MonitorId, PluginId, RequestId, SearchId, SlotId, TimerId};
+pub use input::{
+    Capabilities, EnvEvent, ForegroundInfo, FullscreenKind, HotkeyBinding, HotkeyEdge, HotkeyEvent,
+    Key, KeyCaptureMode, KeyCode, KeyEvent, KeyName, Mods, PointerDelta,
+};
 pub use issue::{Issue, IssueKind, Scope, Severity};
+pub use keyfilter::{FilterMode, KeyFilter, KeyProbe, SwallowTracker, Verdict, filter_key};
 pub use os::Os;
+pub use payload::{
+    BindingFailure, HookCmd, HotkeySet, Inject, InjectRequest, LogEntry, LogLevel, OverlayCmd,
+    Placement, PointerCmd, TimerSpec, Toast, ToastKind, TrayLevel, TrayStatus,
+};
+pub use platform::{
+    Displays, EnvWatch, Foreground, HotkeyHost, Injector, KeyCapture, Launcher, Overlay,
+    PixelBuffer, PlatformError, PlatformInfo, PlatformResult, PointerFeed, SelectionReader,
+    Surface, Tray,
+};
 pub use theme::{THEME_SECTIONS, ThemeConfig};
+pub use time::{Clock, Stamp};
 pub use value::Value;
+pub use view::{
+    AngleSpan, CardButton, CardView, Dim, DimKind, DynView, MenuView, SearchRow, SearchView,
+    SlotView, ToastView, TrailLevel, View, ViewMode,
+};

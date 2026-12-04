@@ -1,0 +1,128 @@
+//! Payload structs of core effects, shared by the core (which emits them) and the executors
+//! (app, platform, ui).
+
+use serde::{Deserialize, Serialize};
+
+use crate::geom::{MonitorInfo, Point};
+use crate::ids::{MenuId, RequestId, TimerId};
+use crate::input::HotkeyBinding;
+use crate::keyfilter::FilterMode;
+
+/// Where the wheel goes when it opens or moves.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Placement {
+    pub monitor: MonitorInfo,
+    /// Centre of the wheel, already clamped to the monitor.
+    pub centre: Point,
+    /// Outer radius in physical pixels (window size derives from it).
+    pub radius: f32,
+    /// Nesting level of the wheel (0 = root); one window per level.
+    pub level: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum OverlayCmd {
+    /// Show the wheel window (the veil is separate).
+    Show(Placement),
+    /// Move or resize an already shown level, e.g. a child wheel.
+    Place(Placement),
+    Hide,
+    /// Dim the monitor behind the wheel; 0 removes it.
+    Veil {
+        alpha: u8,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HookCmd {
+    /// Install the keyboard hook with this initial mode.
+    Arm(FilterMode),
+    SetMode(FilterMode),
+    Disarm,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PointerCmd {
+    Start(crate::config::PointerMode),
+    Stop,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerSpec {
+    pub id: TimerId,
+    pub after_ms: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToastKind {
+    Info,
+    Warning,
+    Error,
+}
+
+/// A short message near the wheel (or tray balloon when no overlay is shown).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Toast {
+    /// Dedup key: the same key is shown once per menu opening.
+    pub key: String,
+    pub kind: ToastKind,
+    pub text: String,
+}
+
+/// Keys or text to inject; the executor waits until every key of the menu chord is up.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InjectRequest {
+    pub request: RequestId,
+    pub payload: Inject,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Inject {
+    /// A key sequence in the config syntax, e.g. `Ctrl+Shift+T`.
+    Keys(String),
+    Text(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrayLevel {
+    Ok,
+    Degraded,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrayStatus {
+    pub level: TrayLevel,
+    /// Tooltip text (e.g. which plugin failed).
+    pub tooltip: String,
+    /// Plugins that can be restarted from the tray menu.
+    pub restartable: Vec<crate::ids::PluginId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogLevel {
+    Debug,
+    Info,
+    Warn,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogEntry {
+    pub level: LogLevel,
+    pub target: String,
+    pub message: String,
+}
+
+/// Replaces the registered hotkeys as a whole.
+pub type HotkeySet = Vec<HotkeyBinding>;
+
+/// A menu id with its resolved hotkey registration outcome.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BindingFailure {
+    pub menu: MenuId,
+    pub reason: String,
+}

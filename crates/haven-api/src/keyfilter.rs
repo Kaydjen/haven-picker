@@ -1,0 +1,274 @@
+//! The synchronous swallow/pass decision of the keyboard hook (design 3.4, table 4.1). Pure, so
+//! it is unit-tested here and called from the hook callback.
+
+use crate::input::{KeyName, Mods};
+
+/// What the hook does with a key, set by the owner thread at every state change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum FilterMode {
+    /// Closed, Closing, Hold, blind mode, fullscreen without opt-in, elevated foreground.
+    Off,
+    /// Sticky; `can_pop` when Backspace would pop a level (depth > 0).
+    Sticky {
+        can_pop: bool,
+    },
+    Search,
+}
+
+impl FilterMode {
+    /// Encoding for the atomic flag shared with the hook thread.
+    pub fn to_bits(self) -> u8 {
+        match self {
+            Self::Off => 0,
+            Self::Sticky { can_pop: false } => 1,
+            Self::Sticky { can_pop: true } => 2,
+            Self::Search => 3,
+        }
+    }
+
+    /// Unknown bits decode to `Off` (the safe choice: nothing is swallowed).
+    pub fn from_bits(bits: u8) -> Self {
+        match bits {
+            1 => Self::Sticky { can_pop: false },
+            2 => Self::Sticky { can_pop: true },
+            3 => Self::Search,
+            _ => Self::Off,
+        }
+    }
+}
+
+/// One key-down as the hook sees it, already classified.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyProbe {
+    pub name: KeyName,
+    pub mods: Mods,
+    /// The key belongs to the menu hotkey chord (always passes).
+    pub in_chord: bool,
+    /// The key was already down when the hook was armed (passes entirely, repeat and up).
+    pub down_at_arm: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Pass,
+    Swallow,
+}
+
+/// The hook's decision function; a plain `fn` so it can be handed to the hook thread.
+pub type KeyFilter = fn(FilterMode, &KeyProbe) -> Verdict;
+
+/// The filter implementing table 4.1.
+pub fn filter_key(mode: FilterMode, k: &KeyProbe) -> Verdict {
+    if k.in_chord || k.down_at_arm || mode == FilterMode::Off {
+        return Verdict::Pass;
+    }
+    if k.mods.is_combo() {
+        return Verdict::Pass;
+    }
+    let swallow = match mode {
+        FilterMode::Off => false,
+        FilterMode::Sticky { can_pop } => match k.name {
+            KeyName::Esc | KeyName::Printable => true,
+            KeyName::Backspace => can_pop,
+            _ => false,
+        },
+        FilterMode::Search => matches!(
+            k.name,
+            KeyName::Printable
+                | KeyName::Backspace
+                | KeyName::Up
+                | KeyName::Down
+                | KeyName::Tab
+                | KeyName::Enter
+                | KeyName::Esc
+        ),
+    };
+    if swallow {
+        Verdict::Swallow
+    } else {
+        Verdict::Pass
+    }
+}
+
+/// Remembers which virtual keys were swallowed on key-down so the matching key-up (and repeats)
+/// are swallowed too, and only those.
+#[derive(Debug, Default)]
+pub struct SwallowTracker {
+    swallowed: Vec<u32>,
+}
+
+impl SwallowTracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Key-down or repeat. A repeat of a swallowed key stays swallowed whatever the mode is now.
+    pub fn on_down(
+        &mut self,
+        vk: u32,
+        mode: FilterMode,
+        probe: &KeyProbe,
+        filter: KeyFilter,
+    ) -> Verdict {
+        if self.swallowed.contains(&vk) {
+            return Verdict::Swallow;
+        }
+        let v = filter(mode, probe);
+        if v == Verdict::Swallow {
+            self.swallowed.push(vk);
+        }
+        v
+    }
+
+    /// Key-up: swallowed only if the key-down was.
+    pub fn on_up(&mut self, vk: u32) -> Verdict {
+        if let Some(i) = self.swallowed.iter().position(|v| *v == vk) {
+            self.swallowed.swap_remove(i);
+            Verdict::Swallow
+        } else {
+            Verdict::Pass
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.swallowed.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn probe(name: KeyName) -> KeyProbe {
+        KeyProbe {
+            name,
+            mods: Mods::default(),
+            in_chord: false,
+            down_at_arm: false,
+        }
+    }
+
+    fn v(mode: FilterMode, name: KeyName) -> Verdict {
+        filter_key(mode, &probe(name))
+    }
+
+    const STICKY: FilterMode = FilterMode::Sticky { can_pop: false };
+    const STICKY_DEEP: FilterMode = FilterMode::Sticky { can_pop: true };
+
+    #[test]
+    fn off_swallows_nothing() {
+        for n in [
+            KeyName::Esc,
+            KeyName::Printable,
+            KeyName::Backspace,
+            KeyName::Enter,
+        ] {
+            assert_eq!(v(FilterMode::Off, n), Verdict::Pass);
+        }
+    }
+
+    #[test]
+    fn sticky_table() {
+        assert_eq!(v(STICKY, KeyName::Esc), Verdict::Swallow);
+        assert_eq!(v(STICKY, KeyName::Printable), Verdict::Swallow);
+        assert_eq!(v(STICKY, KeyName::Backspace), Verdict::Pass);
+        assert_eq!(v(STICKY_DEEP, KeyName::Backspace), Verdict::Swallow);
+        for n in [
+            KeyName::Tab,
+            KeyName::Up,
+            KeyName::Down,
+            KeyName::Left,
+            KeyName::Enter,
+            KeyName::F(5),
+        ] {
+            assert_eq!(v(STICKY, n), Verdict::Pass, "{n:?}");
+        }
+    }
+
+    #[test]
+    fn search_table() {
+        for n in [
+            KeyName::Printable,
+            KeyName::Backspace,
+            KeyName::Up,
+            KeyName::Down,
+            KeyName::Tab,
+            KeyName::Enter,
+            KeyName::Esc,
+        ] {
+            assert_eq!(v(FilterMode::Search, n), Verdict::Swallow, "{n:?}");
+        }
+        assert_eq!(v(FilterMode::Search, KeyName::F(1)), Verdict::Pass);
+        assert_eq!(v(FilterMode::Search, KeyName::Other), Verdict::Pass);
+    }
+
+    #[test]
+    fn combos_chord_and_held_keys_pass() {
+        for mode in [STICKY, FilterMode::Search] {
+            for mods in [
+                Mods {
+                    ctrl: true,
+                    ..Mods::default()
+                },
+                Mods {
+                    alt: true,
+                    ..Mods::default()
+                },
+                Mods {
+                    win: true,
+                    ..Mods::default()
+                },
+            ] {
+                let k = KeyProbe {
+                    mods,
+                    ..probe(KeyName::Printable)
+                };
+                assert_eq!(filter_key(mode, &k), Verdict::Pass);
+            }
+            let shifted = KeyProbe {
+                mods: Mods {
+                    shift: true,
+                    ..Mods::default()
+                },
+                ..probe(KeyName::Printable)
+            };
+            assert_eq!(filter_key(mode, &shifted), Verdict::Swallow);
+            let chord = KeyProbe {
+                in_chord: true,
+                ..probe(KeyName::Printable)
+            };
+            assert_eq!(filter_key(mode, &chord), Verdict::Pass);
+            let held = KeyProbe {
+                down_at_arm: true,
+                ..probe(KeyName::Esc)
+            };
+            assert_eq!(filter_key(mode, &held), Verdict::Pass);
+        }
+    }
+
+    #[test]
+    fn mode_bits_round_trip() {
+        for m in [FilterMode::Off, STICKY, STICKY_DEEP, FilterMode::Search] {
+            assert_eq!(FilterMode::from_bits(m.to_bits()), m);
+        }
+        assert_eq!(FilterMode::from_bits(200), FilterMode::Off);
+    }
+
+    #[test]
+    fn key_up_follows_key_down() {
+        let mut t = SwallowTracker::new();
+        let p = probe(KeyName::Printable);
+        assert_eq!(t.on_down(65, STICKY, &p, filter_key), Verdict::Swallow);
+        // repeat stays swallowed even after the mode went off
+        assert_eq!(
+            t.on_down(65, FilterMode::Off, &p, filter_key),
+            Verdict::Swallow
+        );
+        assert_eq!(t.on_up(65), Verdict::Swallow);
+        assert_eq!(t.on_up(65), Verdict::Pass);
+        // a key passed on down also passes on up
+        let tab = probe(KeyName::Tab);
+        assert_eq!(t.on_down(9, STICKY, &tab, filter_key), Verdict::Pass);
+        assert_eq!(t.on_up(9), Verdict::Pass);
+    }
+}
