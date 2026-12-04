@@ -56,6 +56,7 @@ pub struct OwnerInit {
     /// Wait before plugins that want it are started in the background.
     pub prestart_delay: Duration,
     pub note_time: Duration,
+    pub cursor_refresh: Duration,
 }
 
 /// A message about a failed action, drawn alone where the wheel was.
@@ -127,6 +128,9 @@ pub struct Owner {
     was_open: bool,
     prestart_delay: Duration,
     note_time: Duration,
+    cursor_refresh: Duration,
+    /// Number of the last hide; a refresh timer of an older one is ignored.
+    cursor_gen: u64,
     stopping: bool,
     last_tray: Option<haven_api::TrayStatus>,
     trace: Arc<Trace>,
@@ -152,6 +156,7 @@ impl Owner {
             trace,
             prestart_delay,
             note_time,
+            cursor_refresh,
         } = init;
         let clock = backend.info.clock();
         let caps = backend.info.capabilities();
@@ -214,6 +219,8 @@ impl Owner {
             was_open: false,
             prestart_delay,
             note_time,
+            cursor_refresh,
+            cursor_gen: 0,
             stopping: false,
             last_tray: None,
             trace,
@@ -577,6 +584,9 @@ impl Owner {
         }
         self.backend.get().cursor.hide();
         self.cursor_hidden = true;
+        self.cursor_gen += 1;
+        self.scheduler
+            .after(AppTimer::CursorRefresh(self.cursor_gen), self.cursor_refresh);
     }
 
     fn show_cursor(&mut self) {
@@ -970,6 +980,13 @@ impl Owner {
             AppTimer::CardTimeout(id) => {
                 if self.card.as_ref().is_some_and(|c| c.id == id) {
                     self.resolve_card(None);
+                }
+            }
+            AppTimer::CursorRefresh(generation) => {
+                if self.cursor_hidden && generation == self.cursor_gen {
+                    self.backend.get().cursor.refresh();
+                    self.scheduler
+                        .after(AppTimer::CursorRefresh(generation), self.cursor_refresh);
                 }
             }
             AppTimer::NoteHide(generation) => {

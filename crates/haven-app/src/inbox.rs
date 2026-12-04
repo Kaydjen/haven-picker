@@ -28,6 +28,9 @@ pub enum AppTimer {
     ToastHide(u64),
     /// A closable message runs out of time (its generation: a restart makes a new one).
     NoteHide(u64),
+    /// While the cursor is hidden: tell the cursor thread the app is alive (the number of the
+    /// hide it belongs to).
+    CursorRefresh(u64),
 }
 
 /// Everything the owner thread reacts to.

@@ -42,6 +42,7 @@ pub enum Call {
     ClipboardSet(String),
     CursorHide,
     CursorShow,
+    CursorRefresh,
     EnvStart,
 }
 
@@ -514,6 +515,10 @@ impl CursorVisibility for FakePlatform {
 
     fn show(&self) {
         self.record(Call::CursorShow);
+    }
+
+    fn refresh(&self) {
+        self.record(Call::CursorRefresh);
     }
 }
 

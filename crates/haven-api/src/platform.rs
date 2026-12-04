@@ -135,9 +135,15 @@ pub trait Overlay: Send + Sync {
 /// Shows and hides the mouse cursor system-wide while a menu is open. The hide must end by itself
 /// when the process dies (the Windows adapter relies on the OS for that). Both calls are
 /// idempotent and cheap; `show` is also called at start to undo anything a dead run left.
+///
+/// While the cursor is hidden the owner calls `refresh` about once a second. An adapter may give
+/// the cursor back by itself when the refreshes stop (a hung process stays alive, so the OS
+/// would not do it). `refresh` must return at once and never wait for the adapter.
 pub trait CursorVisibility: Send + Sync {
     fn hide(&self);
     fn show(&self);
+    /// "I am still alive": the cursor may stay hidden for a few seconds more.
+    fn refresh(&self) {}
 }
 
 /// Finds programs the way the launcher resolves them (a path, the search path with its

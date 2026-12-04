@@ -29,6 +29,9 @@ pub struct RunOptions {
     pub prestart_delay: Duration,
     /// How long an error message stays when the pointer is not on it.
     pub note_time: Duration,
+    /// How often a hidden cursor is vouched for (the cursor comes back by itself after a few
+    /// missed refreshes).
+    pub cursor_refresh: Duration,
 }
 
 impl RunOptions {
@@ -41,6 +44,7 @@ impl RunOptions {
             trace_latency: false,
             prestart_delay: Duration::from_secs(10),
             note_time: Duration::from_secs(5),
+            cursor_refresh: Duration::from_secs(1),
         }
     }
 }
@@ -104,6 +108,7 @@ fn serve(options: &RunOptions, backend: Backend) -> Result<RunOutcome, AppError>
         trace,
         prestart_delay: options.prestart_delay,
         note_time: options.note_time,
+        cursor_refresh: options.cursor_refresh,
     })
     .map_err(AppError::Start)?;
     let server = IpcServer::start(&options.instance, inbox.clone())?;

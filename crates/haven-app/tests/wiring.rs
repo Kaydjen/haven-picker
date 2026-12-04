@@ -307,6 +307,25 @@ fn cursor_calls(calls: &[Call]) -> Vec<&Call> {
 }
 
 #[test]
+fn a_hidden_cursor_is_refreshed_until_the_menu_closes() {
+    let h = Harness::start(&plain());
+    h.fake.press("main");
+    h.until("the menu is open", || h.state()["open_menu"] == "main");
+    assert!(
+        h.fake.wait(WAIT, |c| c.iter().filter(|c| matches!(c, Call::CursorRefresh)).count() >= 3),
+        "calls: {:?}",
+        h.fake.calls()
+    );
+    h.fake.release("main");
+    h.until("the menu is closed", || h.state()["open_menu"] == Value::Null);
+    thread::sleep(Duration::from_millis(150));
+    let after = h.fake.count(|c| matches!(c, Call::CursorRefresh));
+    thread::sleep(Duration::from_millis(250));
+    assert_eq!(h.fake.count(|c| matches!(c, Call::CursorRefresh)), after, "no refresh once shown");
+    h.quit();
+}
+
+#[test]
 fn the_cursor_hides_with_the_first_frame_and_returns_before_the_action_runs() {
     let h = Harness::start(&plain());
     h.fake.press("main");
