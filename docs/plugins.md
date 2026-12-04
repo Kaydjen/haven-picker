@@ -266,6 +266,19 @@ OS table) or it is rejected.
 The values arrive as a JSON object in `initialize.settings` and later in `settings.changed`.
 `[plugins.<id>]` also accepts `enabled = false` to turn the plugin off.
 
+Where the user writes them: in `config.toml`, in the table named with your plugin id:
+
+```toml
+[plugins.hello]
+greeting = "hi"      # one of your [[settings]]
+# enabled = false    # turns the plugin off
+```
+
+`config.toml` holds only what the user changed; the file `config-reference.toml` next to it lists
+every setting of haven (the `[plugins]` section at its end shows this table) and is rewritten by
+haven at every start. Describe your own settings in your plugin's README: the reference cannot
+know them.
+
 `[deadlines]` (all optional, milliseconds; see section 4.6 for what they do). haven honours them:
 both the process host and the supervisor use your values. A value outside the allowed range is
 moved to the nearest bound (`first_initialize_ms` and `initialize_ms` 500 to 120000, `invoke_ms`

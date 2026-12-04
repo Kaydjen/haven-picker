@@ -38,9 +38,20 @@ haven reload          reload config.toml
 haven quit            stop the running instance
 ```
 
-The configuration lives in `%APPDATA%\haven\config.toml` (Linux: `$XDG_CONFIG_HOME/haven`); a
-commented default is written on first start. `--config-dir <dir>` or the `HAVEN_CONFIG`
-environment variable select another directory. The log is `state/haven.log` inside it.
+## Configuration
+
+The settings live in `%APPDATA%\haven` (Linux: `$XDG_CONFIG_HOME/haven`); `--config-dir <dir>`
+or the `HAVEN_CONFIG` environment variable select another folder. It holds:
+
+- `config.toml`: your own settings. haven writes a short starter file once, on the first start,
+  and never changes it again. The rule: your file holds only what you changed. Delete a line to
+  get its default back. Saved changes apply the next time you open a menu; a file with a mistake
+  is ignored and the last good settings stay, with a message that names the line.
+- `config-reference.toml`: every setting with its default and a plain explanation. haven
+  rewrites it at every start, so do not edit it; copy the lines you want into `config.toml`.
+- `state\`: the log (`haven.log`) and the last good copy of `config.toml`.
+
+The tray menu has `Open config`, `Config reference` and `Show log`.
 
 ## Restart after a crash
 
