@@ -407,9 +407,9 @@ impl Owner {
             Effect::ReadSelection(r) => self.workers.submit(Job::ReadSelection(r)),
             Effect::Builtin(name) => self.builtin(name),
             Effect::Toast(t) => {
-                // An open menu shows the toast itself; otherwise it goes to the tray.
+                // An open menu shows the toast itself; otherwise the app draws it alone.
                 if self.state.mode() == MenuMode::Closed {
-                    b.tray.balloon(t.kind, &t.text);
+                    self.app_toast(t.kind, t.text);
                 }
             }
             Effect::Tray(s) => {
@@ -514,6 +514,16 @@ impl Owner {
             && let Some((_, t)) = &self.toast
         {
             v.dynamic.toast = Some(t.clone());
+        }
+        if v.dynamic.monitor.is_none() && (v.dynamic.card.is_some() || v.dynamic.toast.is_some()) {
+            // Nothing is open: a card or a toast sits on the primary monitor (its DPI and work
+            // area decide the size and the place).
+            let monitors = self.context.monitors();
+            v.dynamic.monitor = monitors
+                .iter()
+                .find(|m| m.primary)
+                .or_else(|| monitors.first())
+                .cloned();
         }
         if self
             .foreground
@@ -633,7 +643,13 @@ impl Owner {
     }
 
     fn app_toast(&mut self, kind: ToastKind, text: String) {
-        if self.state.mode() == MenuMode::Closed {
+        let exclusive = self
+            .foreground
+            .as_ref()
+            .is_some_and(|f| f.fullscreen == FullscreenKind::Exclusive);
+        if self.state.mode() == MenuMode::Closed && exclusive {
+            // a window would take the game out of exclusive full screen: the tray balloon
+            // (the OS may still hide it when the user switched notifications off)
             self.backend.get().tray.balloon(kind, &text);
             return;
         }

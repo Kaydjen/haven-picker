@@ -475,15 +475,15 @@ impl Render {
         committed
     }
 
-    /// Nothing open: only a card may be on screen.
+    /// Nothing open: only a card or a toast may be on screen.
     fn frame_closed(&mut self, b: &Backend, dynv: &DynView) -> bool {
-        let Some(card) = &dynv.card else {
+        if dynv.card.is_none() && dynv.toast.is_none() {
             if self.panel_only {
                 b.overlay.hide();
                 self.after_hide(b);
             }
             return false;
-        };
+        }
         let dpi = dynv.monitor.as_ref().map_or(1.0, |m| m.dpi_scale.0.max(0.1));
         let work = dynv
             .monitor
@@ -511,7 +511,8 @@ impl Render {
             "panel buffer",
         );
         let Some(frame) = out else { return false };
-        self.sync_card_regions(b, card.card, frame.buttons);
+        let card = dynv.card.as_ref().map_or(RequestId(0), |c| c.card);
+        self.sync_card_regions(b, card, frame.buttons);
         if frame.dirty.is_some() {
             log(b.overlay.commit(Surface::Panel, None, 255), "commit panel");
             self.panel_on = true;

@@ -166,7 +166,12 @@ impl State {
             *d = s;
         }
         // SAFETY: a fully initialised notification struct.
-        unsafe { Shell_NotifyIconW(NIM_MODIFY, &raw const nid) };
+        let ok = unsafe { Shell_NotifyIconW(NIM_MODIFY, &raw const nid) };
+        if ok == 0 {
+            tracing::warn!(target: "tray", "balloon was refused by the shell: {text}");
+        } else {
+            tracing::debug!(target: "tray", "balloon sent: {text}");
+        }
     }
 
     fn command(&self, c: TrayCommand) {
