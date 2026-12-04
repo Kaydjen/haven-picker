@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use haven_api::{PlatformError, PlatformResult, SelectionReader};
+use haven_api::{Clipboard, PlatformError, PlatformResult, SelectionReader};
 use windows_sys::Win32::Foundation::{GlobalFree, HANDLE};
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
@@ -241,6 +241,26 @@ impl SelectionReader for WinSelection {
             write_tagged(&saved)?;
         }
         Ok(text)
+    }
+}
+
+/// `Clipboard`: Unicode text only; writes carry the exclusion markers.
+#[derive(Debug, Default)]
+pub struct WinClipboard;
+
+impl Clipboard for WinClipboard {
+    fn get(&self) -> PlatformResult<Option<String>> {
+        // `None` for an empty clipboard or one without text; a busy clipboard is `None` too.
+        Ok(read_unicode_text())
+    }
+
+    fn set(&self, text: &str) -> PlatformResult<()> {
+        let mut bytes: Vec<u8> = text
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        bytes.extend([0, 0]);
+        write_tagged(&vec![(CF_UNICODETEXT, bytes)])
     }
 }
 

@@ -1,0 +1,1006 @@
+//! The owner thread: the one inbox, the core's `State`, and the executor of every effect.
+//! Nothing else touches the state. It never blocks on the OS: launching, injecting, reading the
+//! selection and the clipboard go to the worker pool, drawing goes to the render thread.
+
+use std::collections::{HashMap, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use crossbeam_channel as xb;
+use haven_api::{
+    ActionSpec, Builtin, CardButton, CardView, Clock, CliCommand, Completion, Component, Config,
+    Failure, ForegroundInfo, FullscreenKind, Inject, InjectRequest, Issue, LogLevel,
+    Os, PlatformEvent, PluginId, RequestId, Severity, Sink, Stamp, ToastKind, ToastView, UiEvent,
+    View, ViewMode, filter_key,
+};
+use haven_config::io::{ConfigDirs, Loaded, Source, load};
+use haven_core::{Context, Effect, MenuMode, Msg, PluginEffectPlaceholder, PluginFact, State, update};
+use haven_host::Host;
+use haven_protocol::host_api::{HostRequest, MenuItem};
+use haven_protocol::rpc::{Id, RpcError};
+use haven_protocol::PluginId as HostId;
+use serde_json::{Value, json};
+
+use crate::backend::{Backend, SharedBackend};
+use crate::inbox::{AppSink, AppTimer, ContextSource, Inbound, Inbox, Trace};
+use crate::ipc::{Request, Response};
+use crate::plugins::{Bridge, CallOut, Out, api_id, host_id, ok};
+use crate::render::{RenderCmd, RenderHandle};
+use crate::scheduler::Scheduler;
+use crate::state::{Snapshot, to_json};
+use crate::workers::{Job, Reply, Workers};
+
+/// How long a card nobody answers stays.
+const CARD_MS: u64 = 30_000;
+/// How long a plugin's toast stays over an open menu.
+const TOAST_MS: u64 = 1400;
+/// Ids the app makes up for its own requests start here, far from the core's counter.
+const OWN_IDS: u64 = 1 << 48;
+/// How long `quit` waits for the plugins to end by themselves.
+const QUIT_WAIT: Duration = Duration::from_millis(1200);
+/// Actions that start actions stop here.
+const MAX_DEPTH: u8 = 4;
+
+/// Everything `Owner::new` needs from the outside.
+pub struct OwnerInit {
+    pub backend: Backend,
+    pub inbox: Inbox,
+    pub rx: xb::Receiver<Inbound>,
+    pub dirs: ConfigDirs,
+    pub os: Os,
+    pub trace: Arc<Trace>,
+    /// Wait before plugins that want it are started in the background.
+    pub prestart_delay: Duration,
+}
+
+struct Card {
+    id: RequestId,
+    plugin: HostId,
+    call_id: Option<Id>,
+    title: String,
+    body: String,
+    buttons: Vec<CardButton>,
+    /// `Some` for `host.menu.show`: the rows, to run the action of the chosen one.
+    items: Option<Vec<MenuItem>>,
+    timer: u64,
+}
+
+pub struct Owner {
+    state: State,
+    backend: SharedBackend,
+    rx: xb::Receiver<Inbound>,
+    clock: Arc<dyn Clock>,
+    scheduler: Scheduler,
+    workers: Workers,
+    render: RenderHandle,
+    bridge: Bridge,
+    context: Arc<ContextSource>,
+    sink: Arc<dyn Sink>,
+    dirs: ConfigDirs,
+    os: Os,
+    source: Source,
+    issues: Vec<Issue>,
+    queue: VecDeque<Msg>,
+    last_view: View,
+    foreground: Option<ForegroundInfo>,
+    hotkeys: Vec<haven_api::HotkeyBinding>,
+    restarts: HashMap<String, u32>,
+    card: Option<Card>,
+    toast: Option<(u64, ToastView)>,
+    next_id: u64,
+    was_open: bool,
+    prestart_delay: Duration,
+    stopping: bool,
+    last_tray: Option<haven_api::TrayStatus>,
+    trace: Arc<Trace>,
+}
+
+fn level(l: LogLevel) -> tracing::Level {
+    match l {
+        LogLevel::Debug => tracing::Level::DEBUG,
+        LogLevel::Info => tracing::Level::INFO,
+        LogLevel::Warn => tracing::Level::WARN,
+        LogLevel::Error => tracing::Level::ERROR,
+    }
+}
+
+impl Owner {
+    pub fn new(init: OwnerInit) -> Result<Self, String> {
+        let OwnerInit {
+            backend,
+            inbox,
+            rx,
+            dirs,
+            os,
+            trace,
+            prestart_delay,
+        } = init;
+        let clock = backend.info.clock();
+        let caps = backend.info.capabilities();
+        let shared = SharedBackend::new(backend);
+        let context = ContextSource::new(shared.clone());
+        let sink: Arc<dyn Sink> = Arc::new(AppSink {
+            inbox: inbox.clone(),
+            context: Arc::clone(&context),
+            trace: Arc::clone(&trace),
+        });
+        let host_inbox = inbox.clone();
+        let host = Arc::new(
+            Host::new(move |id, ev| host_inbox.post(Inbound::Host(id, ev)))
+                .map_err(|e| format!("cannot start the plugin host: {e}"))?,
+        );
+        let scheduler = Scheduler::start(inbox.clone(), Arc::clone(&clock));
+        let workers = Workers::start(
+            shared.clone(),
+            Arc::clone(&host),
+            inbox.clone(),
+            Arc::clone(&clock),
+        );
+        let render = RenderHandle::start(
+            shared.clone(),
+            inbox.clone(),
+            Arc::clone(&clock),
+            Arc::clone(&trace),
+            dirs.config_dir.clone(),
+        );
+        Ok(Self {
+            state: State::new(caps),
+            backend: shared,
+            rx,
+            clock,
+            scheduler,
+            workers,
+            render,
+            bridge: Bridge::new(host),
+            context,
+            sink,
+            dirs,
+            os,
+            source: Source::BuiltIn,
+            issues: Vec::new(),
+            queue: VecDeque::new(),
+            last_view: View::closed(),
+            foreground: None,
+            hotkeys: Vec::new(),
+            restarts: HashMap::new(),
+            card: None,
+            toast: None,
+            next_id: OWN_IDS,
+            was_open: false,
+            prestart_delay,
+            stopping: false,
+            last_tray: None,
+            trace,
+        })
+    }
+
+    fn now(&self) -> Stamp {
+        self.clock.now()
+    }
+
+    fn new_id(&mut self) -> RequestId {
+        self.next_id += 1;
+        RequestId(self.next_id)
+    }
+
+    // ---- start and stop ----
+
+    /// Attaches the adapters, applies the first configuration, finds the plugins.
+    pub fn boot(&mut self, loaded: Loaded) {
+        let b = self.backend.get();
+        b.attach_all(&self.sink);
+        if let Err(e) = b.env.start() {
+            tracing::warn!(target: "effect", "environment watch not started: {e}");
+        }
+        self.queue.push_back(Msg::Context(Context {
+            cursor: None,
+            foreground: None,
+            monitors: Some(b.displays.monitors()),
+        }));
+        self.source = loaded.source;
+        self.issues = loaded.issues;
+        let dir_cfg = loaded.config.plugins.dir.clone();
+        self.queue
+            .push_back(Msg::Config(Ok(Arc::new(loaded.config))));
+        self.drain();
+
+        let dirs = Bridge::plugin_dirs(&self.dirs.config_dir, dir_cfg.as_deref());
+        let (facts, problems) = self.bridge.discover(&dirs);
+        for p in problems {
+            tracing::warn!(target: "plugin", "{p}");
+        }
+        for (id, fact) in facts {
+            self.plugin_fact(&id, fact);
+        }
+        self.drain();
+        for (i, id) in self.bridge.prestart_ids().into_iter().enumerate() {
+            let after = self.prestart_delay + Duration::from_millis(400 * i as u64);
+            self.scheduler.after(AppTimer::Prestart(id), after);
+        }
+    }
+
+    pub fn run(mut self) {
+        while !self.stopping {
+            let Ok(item) = self.rx.recv() else { break };
+            let outcome = catch_unwind(AssertUnwindSafe(|| self.handle(item)));
+            if outcome.is_err() {
+                tracing::error!(target: "owner", "a message made the owner thread panic; carrying on");
+                self.queue.clear();
+            }
+        }
+        self.shutdown();
+    }
+
+    fn shutdown(&mut self) {
+        tracing::info!("haven stopping");
+        let b = self.backend.get();
+        b.keys.disarm();
+        b.pointer.stop();
+        let _ = b.hotkeys.set(&[]);
+        self.render.send(RenderCmd::Overlay(haven_api::OverlayCmd::Hide));
+        self.render.stop();
+        let host = Arc::clone(self.bridge.host());
+        host.quit_all();
+        let ids = self.bridge.known();
+        let end = Instant::now() + QUIT_WAIT;
+        while Instant::now() < end && ids.iter().any(|i| host.is_running(&host_id(i))) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.scheduler.stop();
+        self.workers.shutdown();
+        b.env.stop();
+    }
+
+    // ---- inbox ----
+
+    fn handle(&mut self, item: Inbound) {
+        match item {
+            Inbound::Msg(m) => self.queue.push_back(m),
+            Inbound::Timer(t) => self.queue.push_back(Msg::Timer(t)),
+            Inbound::Host(id, ev) => self.host_event(&id, ev),
+            Inbound::Cli { request, reply } => {
+                let r = self.cli(request);
+                let _ = reply.send(r);
+            }
+            Inbound::Config(loaded) => {
+                self.apply_loaded(*loaded);
+            }
+            Inbound::App(t, at) => self.app_timer(t, at),
+            Inbound::Stop => self.stopping = true,
+        }
+        self.drain();
+    }
+
+    /// Runs the queued messages through the core, and what their effects queue in turn.
+    fn drain(&mut self) {
+        while let Some(m) = self.queue.pop_front() {
+            if self.intercept(&m) {
+                continue;
+            }
+            let fx = update(&mut self.state, m);
+            for e in fx {
+                self.effect(e);
+            }
+        }
+    }
+
+    /// What the app handles itself; `true` = the core does not see the message.
+    fn intercept(&mut self, m: &Msg) -> bool {
+        match m {
+            Msg::Context(c) => {
+                if c.foreground.is_some() {
+                    self.foreground.clone_from(&c.foreground);
+                }
+                false
+            }
+            Msg::Platform(PlatformEvent::Ui { event, .. }) => {
+                self.ui_event(event);
+                true
+            }
+            Msg::Platform(PlatformEvent::ThreadDied { name, at }) => {
+                !self.thread_died(name, *at)
+            }
+            _ => false,
+        }
+    }
+
+    // ---- effects ----
+
+    fn effect_failed(&mut self, source: Component, kind: &str, detail: impl std::fmt::Display) {
+        let detail = detail.to_string();
+        tracing::warn!(target: "effect", "{source:?} {kind}: {detail}");
+        let at = self.now();
+        self.queue.push_back(Msg::Platform(PlatformEvent::Failed(Failure {
+            source,
+            kind: kind.to_owned(),
+            detail,
+            at,
+        })));
+    }
+
+    fn effect(&mut self, e: Effect) {
+        let b = self.backend.get();
+        match e {
+            Effect::Present(v) => self.present(*v),
+            Effect::Overlay(cmd) => {
+                let hide = matches!(cmd, haven_api::OverlayCmd::Hide);
+                self.render.send(RenderCmd::Overlay(cmd));
+                if hide && (self.card.is_some() || self.toast.is_some()) {
+                    self.push_view();
+                }
+            }
+            Effect::Hook(cmd) => {
+                let r = match cmd {
+                    haven_api::HookCmd::Arm(mode) => b.keys.arm(filter_key, mode),
+                    haven_api::HookCmd::SetMode(mode) => {
+                        b.keys.set_mode(mode);
+                        Ok(())
+                    }
+                    haven_api::HookCmd::Disarm => {
+                        b.keys.disarm();
+                        Ok(())
+                    }
+                };
+                if let Err(err) = r {
+                    self.effect_failed(Component::KeyCapture, "key_capture", err);
+                }
+            }
+            Effect::Pointer(cmd) => match cmd {
+                haven_api::PointerCmd::Start(mode) => {
+                    if let Err(err) = b.pointer.start(mode) {
+                        self.effect_failed(Component::Pointer, "pointer", err);
+                    }
+                }
+                haven_api::PointerCmd::Stop => b.pointer.stop(),
+            },
+            Effect::SetHotkeys(set) => self.set_hotkeys(&b, set),
+            Effect::SetTimer(t) => self.scheduler.set(t.id, t.after_ms),
+            Effect::CancelTimer(id) => self.scheduler.cancel(id),
+            Effect::Plugin(p) => self.plugin_effect(p),
+            Effect::Run(a) => self.workers.submit(Job::Run(a)),
+            Effect::Open(t) => self.workers.submit(Job::Open(t)),
+            Effect::Inject(r) => self.workers.submit(Job::Inject(r)),
+            Effect::ReadSelection(r) => self.workers.submit(Job::ReadSelection(r)),
+            Effect::Builtin(name) => self.builtin(name),
+            Effect::Toast(t) => {
+                // An open menu shows the toast itself; otherwise it goes to the tray.
+                if self.state.mode() == MenuMode::Closed {
+                    b.tray.balloon(t.kind, &t.text);
+                }
+            }
+            Effect::Tray(s) => {
+                b.tray.set_status(&s);
+                self.last_tray = Some(s);
+            }
+            Effect::Log(entry) => match level(entry.level) {
+                tracing::Level::DEBUG => {
+                    tracing::debug!(target: "core", "{}: {}", entry.target, entry.message);
+                }
+                tracing::Level::INFO => {
+                    tracing::info!(target: "core", "{}: {}", entry.target, entry.message);
+                }
+                tracing::Level::WARN => {
+                    tracing::warn!(target: "core", "{}: {}", entry.target, entry.message);
+                }
+                _ => tracing::error!(target: "core", "{}: {}", entry.target, entry.message),
+            },
+        }
+    }
+
+    /// Registers the hotkeys. A combination that cannot be had keeps the menu's old one (the
+    /// adapter does that) and is reported as a failure, which the core turns into a toast.
+    fn set_hotkeys(&mut self, b: &Backend, set: Vec<haven_api::HotkeyBinding>) {
+        match b.hotkeys.set(&set) {
+            Ok(failures) => {
+                for f in failures {
+                    self.effect_failed(
+                        Component::Hotkeys,
+                        "hotkey_registration",
+                        format!("{}: {}", f.menu, f.reason),
+                    );
+                }
+            }
+            Err(e) => self.effect_failed(Component::Hotkeys, "hotkey_registration", e),
+        }
+        self.hotkeys = set;
+        self.config_applied(b);
+    }
+
+    /// Runs once for every applied configuration (the core emits `SetHotkeys` for each).
+    fn config_applied(&mut self, b: &Backend) {
+        let cfg = Arc::clone(self.state.config());
+        self.state.set_raw_scale(cfg.tuning.raw_scale);
+        (b.set_raw_factor)(cfg.tuning.raw_scale);
+        self.render.send(RenderCmd::Settings {
+            reduce_motion: cfg.tuning.reduce_motion,
+            flash_ms: cfg.tuning.flash_ms,
+        });
+        let mut dpis: Vec<f32> = self
+            .context
+            .monitors()
+            .iter()
+            .map(|m| m.dpi_scale.0)
+            .collect();
+        dpis.sort_by(f32::total_cmp);
+        dpis.dedup_by(|a, c| (*a - *c).abs() < 1e-3);
+        self.render.send(RenderCmd::Prewarm {
+            menus: self.state.root_views(),
+            dpis,
+        });
+        for id in self.bridge.known() {
+            let settings = self.bridge.settings(id.as_str(), cfg.plugins.entries.get(id.as_str()));
+            self.bridge.settings_changed(&id, settings);
+        }
+    }
+
+    // ---- views ----
+
+    fn present(&mut self, view: View) {
+        let open = view.menu.is_some() && view.dynamic.mode != ViewMode::Closed;
+        if open && !self.was_open && self.card.is_some() {
+            // A menu opened over a card nobody answered: the card is dropped.
+            self.resolve_card(None);
+        }
+        self.was_open = open;
+        self.last_view = view;
+        self.push_view();
+    }
+
+    /// Sends the core's last view with the app's own card and toast laid over it.
+    fn push_view(&mut self) {
+        let mut v = self.last_view.clone();
+        if v.dynamic.card.is_none()
+            && let Some(c) = &self.card
+        {
+            v.dynamic.card = Some(CardView {
+                card: c.id,
+                title: c.title.clone(),
+                body: c.body.clone(),
+                buttons: c.buttons.clone(),
+            });
+        }
+        if v.dynamic.toast.is_none()
+            && let Some((_, t)) = &self.toast
+        {
+            v.dynamic.toast = Some(t.clone());
+        }
+        if self
+            .foreground
+            .as_ref()
+            .is_some_and(|f| f.fullscreen != FullscreenKind::None)
+        {
+            // No dimming behind a game or video: it would flash the whole screen.
+            v.dynamic.veil = false;
+        }
+        self.render.present(v);
+    }
+
+    // ---- cards ----
+
+    fn show_card(
+        &mut self,
+        plugin: HostId,
+        call_id: Option<Id>,
+        title: String,
+        body: String,
+        buttons: Vec<CardButton>,
+        items: Option<Vec<MenuItem>>,
+    ) {
+        self.resolve_card(None);
+        let id = self.new_id();
+        let timer = self
+            .scheduler
+            .after(AppTimer::CardTimeout(id), Duration::from_millis(CARD_MS));
+        self.card = Some(Card {
+            id,
+            plugin,
+            call_id,
+            title,
+            body,
+            buttons,
+            items,
+            timer,
+        });
+        self.push_view();
+    }
+
+    /// Ends the active card and answers the plugin that asked for it.
+    fn resolve_card(&mut self, clicked: Option<&str>) {
+        let Some(card) = self.card.take() else { return };
+        self.scheduler.cancel_app(card.timer);
+        let host = Arc::clone(self.bridge.host());
+        let reply = match &card.items {
+            Some(_) => json!({ "selected": clicked }),
+            None => json!({ "clicked": clicked }),
+        };
+        if let Some(id) = card.call_id.clone()
+            && let Err(e) = host.respond(&card.plugin, id, Ok(reply))
+        {
+            tracing::debug!(target: "plugin", "{}: card answer not delivered: {e}", card.plugin);
+        }
+        if let (Some(items), Some(chosen)) = (&card.items, clicked)
+            && let Some(item) = items.iter().find(|i| i.id == chosen)
+            && let Some(action) = item.action.clone()
+        {
+            match serde_json::from_value::<ActionSpec>(action) {
+                Ok(spec) => self.perform(spec, 0),
+                Err(e) => tracing::warn!(target: "plugin", "menu row {chosen}: {e}"),
+            }
+        }
+        self.push_view();
+    }
+
+    fn ui_event(&mut self, event: &UiEvent) {
+        let (card, button) = match event {
+            UiEvent::CardButton { card, button } => (*card, Some(button.as_str())),
+            UiEvent::CardDismissed { card } => (*card, None),
+        };
+        if self.card.as_ref().is_some_and(|c| c.id == card) {
+            self.resolve_card(button);
+        }
+    }
+
+    fn app_toast(&mut self, kind: ToastKind, text: String) {
+        if self.state.mode() == MenuMode::Closed {
+            self.backend.get().tray.balloon(kind, &text);
+            return;
+        }
+        self.next_id += 1;
+        let n = self.next_id;
+        self.toast = Some((n, ToastView { kind, text }));
+        self.scheduler
+            .after(AppTimer::ToastHide(n), Duration::from_millis(TOAST_MS));
+        self.push_view();
+    }
+
+    fn app_timer(&mut self, t: AppTimer, at: Stamp) {
+        match t {
+            AppTimer::Prestart(id) => self.plugin_fact(&id, PluginFact::Prestart),
+            AppTimer::CardTimeout(id) => {
+                if self.card.as_ref().is_some_and(|c| c.id == id) {
+                    self.resolve_card(None);
+                }
+            }
+            AppTimer::ToastHide(n) => {
+                if self.toast.as_ref().is_some_and(|(k, _)| *k == n) {
+                    self.toast = None;
+                    self.push_view();
+                }
+            }
+        }
+        let _ = at;
+    }
+
+    // ---- actions ----
+
+    fn builtin(&mut self, name: Builtin) {
+        match name {
+            Builtin::Settings => {
+                let file = self.dirs.config_file();
+                self.workers.submit(Job::Open(file.display().to_string()));
+            }
+            Builtin::Reload => {
+                self.reload_now();
+            }
+            Builtin::Quit => self.stopping = true,
+            Builtin::Search | Builtin::Back => {}
+        }
+    }
+
+    /// Runs an action that does not come from a slot (a plugin's request or a search row).
+    fn perform(&mut self, spec: ActionSpec, depth: u8) {
+        if depth > MAX_DEPTH {
+            tracing::warn!(target: "effect", "actions nest too deep; the rest is dropped");
+            return;
+        }
+        match spec {
+            ActionSpec::Run(r) => self.workers.submit(Job::Run(r)),
+            ActionSpec::Open { target } => self.workers.submit(Job::Open(target)),
+            ActionSpec::Keys { keys } => {
+                let request = self.new_id();
+                self.workers.submit(Job::Inject(InjectRequest {
+                    request,
+                    payload: Inject::Keys(keys),
+                }));
+            }
+            ActionSpec::Text { text } => {
+                let request = self.new_id();
+                self.workers.submit(Job::Inject(InjectRequest {
+                    request,
+                    payload: Inject::Text(text),
+                }));
+            }
+            ActionSpec::Chain { steps } => {
+                for s in steps {
+                    self.perform(s, depth + 1);
+                }
+            }
+            ActionSpec::Submenu { .. } => {
+                tracing::warn!(target: "effect", "a submenu cannot be opened from a plugin request");
+            }
+            ActionSpec::Builtin { name, .. } => self.builtin(name),
+            ActionSpec::Plugin {
+                plugin,
+                action,
+                params,
+            } => self.perform_plugin(&PluginId::new(plugin), action, params, depth),
+        }
+    }
+
+    /// `{type = "plugin"}` outside a slot: the plugin must already run (nothing queues).
+    fn perform_plugin(
+        &mut self,
+        plugin: &PluginId,
+        action: String,
+        params: std::collections::BTreeMap<String, haven_api::Value>,
+        depth: u8,
+    ) {
+        let declarative = self.bridge.is_declarative(plugin);
+        if !declarative && !self.bridge.host().is_ready(&host_id(plugin)) {
+            self.app_toast(ToastKind::Warning, format!("plugin {plugin} is not running"));
+            return;
+        }
+        let req = self.new_id();
+        let call = haven_core::PluginCall::Invoke {
+            action,
+            params,
+            selection: None,
+        };
+        let fg = self.foreground.as_ref().map(|f| f.exe.clone());
+        match self.bridge.call(plugin, req, call, fg) {
+            CallOut::Sent => {}
+            CallOut::Perform(spec) => self.perform(spec, depth + 1),
+            CallOut::Failed(msg) => self.app_toast(ToastKind::Warning, format!("{plugin}: {msg}")),
+        }
+    }
+
+    // ---- plugins ----
+
+    fn plugin_fact(&mut self, plugin: &PluginId, fact: PluginFact) {
+        let at = self.now();
+        self.queue.push_back(Msg::Plugin(haven_core::PluginMsgPlaceholder {
+            plugin: plugin.clone(),
+            at,
+            fact,
+        }));
+    }
+
+    fn plugin_effect(&mut self, e: PluginEffectPlaceholder) {
+        match e {
+            PluginEffectPlaceholder::Spawn { plugin, restart } => {
+                let cfg = Arc::clone(self.state.config());
+                let settings = self
+                    .bridge
+                    .settings(plugin.as_str(), cfg.plugins.entries.get(plugin.as_str()));
+                match self.bridge.spawn(&plugin, restart, settings, &self.dirs) {
+                    Ok(true) => {}
+                    // No process to wait for: a declarative plugin is ready at once.
+                    Ok(false) => self.plugin_fact(&plugin, PluginFact::Ready),
+                    Err(e) => {
+                        self.effect_failed(Component::Launcher, "plugin_spawn", format!("{plugin}: {e}"));
+                        self.plugin_fact(&plugin, PluginFact::Exited { code: None });
+                    }
+                }
+            }
+            PluginEffectPlaceholder::Call { plugin, req, call } => {
+                let fg = self.foreground.as_ref().map(|f| f.exe.clone());
+                match self.bridge.call(&plugin, req, call, fg) {
+                    CallOut::Sent => {}
+                    CallOut::Perform(spec) => {
+                        self.perform(spec, 0);
+                        self.plugin_fact(&plugin, PluginFact::Response { req });
+                    }
+                    CallOut::Failed(msg) => {
+                        tracing::warn!(target: "effect", "{plugin}: call not sent: {msg}");
+                        self.plugin_fact(&plugin, PluginFact::Error { req, msg });
+                    }
+                }
+            }
+            PluginEffectPlaceholder::Cancel { plugin, req } => self.bridge.cancel(&plugin, req),
+            PluginEffectPlaceholder::Kill { plugin } => self.bridge.kill(&plugin),
+        }
+    }
+
+    fn host_event(&mut self, id: &HostId, ev: haven_host::HostEvent) {
+        let plugin = api_id(id);
+        for out in self.bridge.event(id, ev) {
+            match out {
+                Out::Fact(f) => self.plugin_fact(&plugin, f),
+                Out::Call {
+                    plugin: p,
+                    call_id,
+                    call,
+                } => self.host_call(&p, call_id, call),
+                Out::Protocol(detail) => {
+                    tracing::warn!(target: "plugin", "{plugin} broke the protocol: {detail}");
+                }
+            }
+        }
+    }
+
+    fn answer(&self, plugin: &HostId, call_id: Option<Id>, outcome: Result<Value, RpcError>) {
+        if let Some(id) = call_id
+            && let Err(e) = self.bridge.host().respond(plugin, id, outcome)
+        {
+            tracing::debug!(target: "plugin", "{plugin}: answer not delivered: {e}");
+        }
+    }
+
+    /// The host API: what a plugin may ask of haven (the host already checked its rights).
+    fn host_call(&mut self, plugin: &HostId, call_id: Option<Id>, call: HostRequest) {
+        let reply = || Reply {
+            plugin: plugin.clone(),
+            call_id: call_id.clone(),
+        };
+        match call {
+            HostRequest::Toast { text, kind } => {
+                let kind = match kind {
+                    haven_protocol::ToastKind::Info => ToastKind::Info,
+                    haven_protocol::ToastKind::Warn => ToastKind::Warning,
+                    haven_protocol::ToastKind::Error => ToastKind::Error,
+                };
+                self.app_toast(kind, text);
+                self.answer(plugin, call_id, Ok(ok()));
+            }
+            HostRequest::Open { target } => {
+                self.workers.submit(Job::Open(target));
+                self.answer(plugin, call_id, Ok(ok()));
+            }
+            HostRequest::ClipboardGet => self.workers.submit(Job::PluginClipboardGet(reply())),
+            HostRequest::ClipboardSet { text } => {
+                self.workers.submit(Job::PluginClipboardSet(reply(), text));
+            }
+            HostRequest::SelectionGet => self.workers.submit(Job::PluginSelection(reply())),
+            HostRequest::Paste { text } => self.workers.submit(Job::PluginPaste(reply(), text)),
+            HostRequest::Perform { action } => match serde_json::from_value::<ActionSpec>(action) {
+                Ok(spec) => {
+                    self.perform(spec, 0);
+                    self.answer(plugin, call_id, Ok(ok()));
+                }
+                Err(e) => self.answer(
+                    plugin,
+                    call_id,
+                    Err(RpcError::invalid_params(format!("not an action: {e}"))),
+                ),
+            },
+            HostRequest::MenuShow { items } => {
+                if items.is_empty() || items.len() > haven_protocol::host_api::MAX_CARD_BUTTONS {
+                    self.answer(
+                        plugin,
+                        call_id,
+                        Err(RpcError::invalid_params("a menu has 1 to 3 items")),
+                    );
+                    return;
+                }
+                let buttons = items
+                    .iter()
+                    .map(|i| CardButton {
+                        id: i.id.clone(),
+                        label: i.label.clone(),
+                    })
+                    .collect();
+                self.show_card(plugin.clone(), call_id, String::new(), String::new(), buttons, Some(items));
+            }
+            HostRequest::CardShow {
+                title,
+                body,
+                buttons,
+            } => {
+                let buttons = buttons
+                    .into_iter()
+                    .map(|b| CardButton {
+                        id: b.id,
+                        label: b.label,
+                    })
+                    .collect();
+                self.show_card(plugin.clone(), call_id, title, body, buttons, None);
+            }
+            HostRequest::Log { level, message } => {
+                let id = plugin;
+                match level {
+                    haven_protocol::LogLevel::Debug => tracing::debug!(target: "plugin", "{id}: {message}"),
+                    haven_protocol::LogLevel::Info => tracing::info!(target: "plugin", "{id}: {message}"),
+                    haven_protocol::LogLevel::Warn => tracing::warn!(target: "plugin", "{id}: {message}"),
+                    haven_protocol::LogLevel::Error => tracing::error!(target: "plugin", "{id}: {message}"),
+                }
+                self.answer(plugin, call_id, Ok(ok()));
+            }
+        }
+    }
+
+    // ---- configuration ----
+
+    /// Loads the file now (the pipe's `reload`, the tray, the `reload` builtin). Returns whether
+    /// the new configuration applies at once (a menu that is open defers it).
+    fn reload_now(&mut self) -> bool {
+        let loaded = load(&self.dirs, self.os);
+        self.apply_loaded(loaded);
+        !self.state.reload_pending()
+    }
+
+    /// A freshly read configuration. Only a clean read of `config.toml` replaces the running
+    /// one; a broken file keeps what runs, and the core shows why.
+    fn apply_loaded(&mut self, loaded: Loaded) {
+        for issue in &loaded.issues {
+            match issue.severity {
+                Severity::Error => tracing::error!("config: {issue}"),
+                Severity::Warning => tracing::warn!("config: {issue}"),
+            }
+        }
+        tracing::info!(source = ?loaded.source, menus = loaded.config.menus.len(), "config loaded");
+        self.source = loaded.source;
+        self.issues.clone_from(&loaded.issues);
+        let msg = if loaded.source == Source::ConfigFile {
+            if **self.state.config() == loaded.config && !self.state.reload_pending() {
+                return;
+            }
+            Msg::Config(Ok(Arc::new(loaded.config)))
+        } else {
+            Msg::Config(Err(loaded.issues))
+        };
+        self.queue.push_back(msg);
+        self.drain();
+    }
+
+    // ---- the pipe ----
+
+    fn cli(&mut self, request: Request) -> Response {
+        match request {
+            Request::State => Response::ok(self.snapshot()),
+            Request::Quit => {
+                self.stopping = true;
+                Response::ok(json!({ "quitting": true }))
+            }
+            Request::Reload => {
+                let applied = self.reload_now();
+                Response::ok(json!({
+                    "applied": applied,
+                    "deferred": !applied,
+                    "source": self.source,
+                    "issues": self.issues.len(),
+                }))
+            }
+            Request::Close => {
+                self.command(CliCommand::Close);
+                Response::ok(json!({ "open_menu": self.state.open_menu_id().map(|m| m.as_str().to_owned()) }))
+            }
+            Request::Open { menu } => self.open(&menu),
+        }
+    }
+
+    fn command(&mut self, command: CliCommand) {
+        self.trace.mark_start();
+        self.queue.push_back(Msg::Context(self.context.context()));
+        let at = self.now();
+        self.queue.push_back(Msg::Command { command, at });
+        self.drain();
+    }
+
+    fn open(&mut self, menu: &str) -> Response {
+        let config: Arc<Config> = Arc::clone(self.state.config());
+        let Some(found) = config.menus.get(menu) else {
+            return Response::err(format!("unknown menu `{menu}`"));
+        };
+        if let Some(reason) = &found.disabled {
+            return Response::err(format!("menu `{menu}` is disabled: {reason}"));
+        }
+        let was_open = self.state.open_menu_id().is_some_and(|m| m.as_str() == menu);
+        self.command(CliCommand::Open {
+            menu: menu.into(),
+        });
+        let now_open = self.state.open_menu_id().map(|m| m.as_str().to_owned());
+        let action = if was_open {
+            "closed"
+        } else if now_open.as_deref() == Some(menu) {
+            "opened"
+        } else {
+            return Response::err(format!("menu `{menu}` could not be opened"));
+        };
+        tracing::info!(menu, action, "open command");
+        Response::ok(json!({ "action": action, "menu": menu, "open_menu": now_open }))
+    }
+
+    fn snapshot(&self) -> Value {
+        let plugins: Vec<Value> = self
+            .state
+            .plugin_states()
+            .into_iter()
+            .map(|(id, st, err)| json!({ "id": id, "state": format!("{st:?}"), "error": err }))
+            .collect();
+        let caps = self.state.capabilities();
+        to_json(&Snapshot {
+            config_dir: &self.dirs.config_dir,
+            config: self.state.config(),
+            source: self.source,
+            issues: &self.issues,
+            open_menu: self.state.open_menu_id().map(haven_api::MenuId::as_str),
+            reload_pending: self.state.reload_pending(),
+            plugins,
+            capabilities: json!({
+                "hotkey_release": caps.hotkey_release,
+                "cursor_position": caps.cursor_position,
+                "raw_input": caps.raw_input,
+                "foreground_app": caps.foreground_app,
+                "selection": caps.selection,
+            }),
+        })
+    }
+
+    // ---- thread supervision ----
+
+    /// An adapter thread ended. The first time it is built again and the menu closes; the second
+    /// time the core hears of it (it marks the tray) and a toast tells the user. Returns
+    /// whether the core must see the message.
+    fn thread_died(&mut self, name: &str, at: Stamp) -> bool {
+        tracing::error!(target: "effect", "thread {name} died");
+        if name == "haven-render" {
+            return true;
+        }
+        let n = self.restarts.entry(name.to_owned()).or_insert(0);
+        *n += 1;
+        if *n > 1 {
+            self.effect_failed(
+                Component::EnvWatch,
+                "thread_died",
+                format!("{name} stopped again; restart haven to bring it back"),
+            );
+            return true;
+        }
+        let old = self.backend.get();
+        let Some(rebuild) = old.rebuild.clone() else {
+            return true;
+        };
+        match rebuild(name, &old) {
+            Ok(new) => {
+                new.attach_all(&self.sink);
+                self.backend.replace(new.clone());
+                match name {
+                    "haven-hotkeys" => {
+                        if let Err(e) = new.hotkeys.set(&self.hotkeys) {
+                            tracing::warn!(target: "effect", "hotkeys not registered again: {e}");
+                        }
+                    }
+                    "haven-env" => {
+                        if let Err(e) = new.env.start() {
+                            tracing::warn!(target: "effect", "environment watch not started again: {e}");
+                        }
+                    }
+                    "haven-tray" => {
+                        if let Some(s) = &self.last_tray {
+                            new.tray.set_status(s);
+                        }
+                    }
+                    "haven-pointer" => {
+                        let raw = self.state.config().tuning.raw_scale;
+                        (new.set_raw_factor)(raw);
+                    }
+                    _ => {}
+                }
+                tracing::warn!(target: "effect", "{name} restarted");
+                // Whatever was open lost its input: close it.
+                self.queue.push_back(Msg::Command {
+                    command: CliCommand::Close,
+                    at,
+                });
+                self.queue.push_back(Msg::Platform(PlatformEvent::Done(Completion {
+                    source: Component::EnvWatch,
+                    kind: "thread_restarted".to_owned(),
+                    detail: name.to_owned(),
+                    at,
+                })));
+                false
+            }
+            Err(e) => {
+                self.effect_failed(Component::EnvWatch, "thread_died", format!("{name}: {e}"));
+                true
+            }
+        }
+    }
+}
+
+/// Where the log of a plugin's stderr is (for the tray and the docs).
+pub fn plugin_log(dirs: &ConfigDirs, id: &str) -> PathBuf {
+    dirs.state_dir().join("plugins").join(format!("{id}.log"))
+}

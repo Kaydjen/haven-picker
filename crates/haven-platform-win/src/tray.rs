@@ -5,7 +5,8 @@ use std::ptr;
 use std::sync::Arc;
 
 use haven_api::{
-    Clock, PluginId, PlatformEvent, PlatformResult, Sink, Tray, TrayCommand, TrayLevel, TrayStatus,
+    Clock, PluginId, PlatformEvent, PlatformResult, Sink, ToastKind, Tray, TrayCommand, TrayLevel,
+    TrayStatus,
 };
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
@@ -13,7 +14,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     GetDC, ReleaseDC,
 };
 use windows_sys::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_ERROR, NIIF_INFO, NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
     Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -146,6 +147,24 @@ impl State {
 
     fn modify(&self) {
         let nid = self.nid();
+        // SAFETY: a fully initialised notification struct.
+        unsafe { Shell_NotifyIconW(NIM_MODIFY, &raw const nid) };
+    }
+
+    fn balloon(&self, kind: ToastKind, text: &str) {
+        let mut nid = self.nid();
+        nid.uFlags |= NIF_INFO;
+        nid.dwInfoFlags = match kind {
+            ToastKind::Info => NIIF_INFO,
+            ToastKind::Warning => NIIF_WARNING,
+            ToastKind::Error => NIIF_ERROR,
+        };
+        for (d, s) in nid.szInfoTitle.iter_mut().zip("haven".encode_utf16()) {
+            *d = s;
+        }
+        for (d, s) in nid.szInfo.iter_mut().zip(text.encode_utf16().take(255)) {
+            *d = s;
+        }
         // SAFETY: a fully initialised notification struct.
         unsafe { Shell_NotifyIconW(NIM_MODIFY, &raw const nid) };
     }
@@ -298,6 +317,11 @@ impl Tray for WinTray {
             s.status = st;
             s.modify();
         });
+    }
+
+    fn balloon(&self, kind: ToastKind, text: &str) {
+        let text = text.to_owned();
+        self.thread.run(move |s| s.balloon(kind, &text));
     }
 }
 

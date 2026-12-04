@@ -1,0 +1,439 @@
+//! The bridge between the core's plugin supervisor and `haven-host`: finds plugins, starts
+//! their processes, turns the core's calls into protocol requests and the host's events into the
+//! core's facts. It decides nothing (restarts, deadlines and crash counting are the core's).
+
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use haven_api::{ActionSpec, PluginId, RequestId, SearchId, SearchRow};
+use haven_config::io::ConfigDirs;
+use haven_core::{PluginCall, PluginFact};
+use haven_host::{
+    Deadlines, Host, HostError, HostEvent, SpawnSpec, discover as discover_plugins,
+};
+use haven_protocol::host_api::HostRequest;
+use haven_protocol::rpc::Id;
+use haven_protocol::{
+    ActionInvokeParams, InvokeContext, Manifest, PluginId as HostId, PluginKind, RequestKind, SearchItem,
+    SearchQueryParams,
+};
+use serde_json::{Value, json};
+
+/// Most rows asked from one plugin per search.
+const SEARCH_LIMIT: u32 = 20;
+
+pub fn host_id(id: &PluginId) -> HostId {
+    HostId::new(id.as_str())
+}
+
+pub fn api_id(id: &HostId) -> PluginId {
+    PluginId::new(id.as_str())
+}
+
+struct Found {
+    manifest: Manifest,
+    dir: PathBuf,
+}
+
+/// A search row with its score and its action (as the plugin sent it).
+type Scored = (f64, SearchRow, Value);
+
+enum Tracked {
+    Invoke(RequestId),
+    Search(RequestId, u64),
+}
+
+/// What the owner does after the bridge looked at a host event.
+pub enum Out {
+    Fact(PluginFact),
+    /// A `host.*` call of the plugin to answer.
+    Call {
+        plugin: HostId,
+        call_id: Option<Id>,
+        call: HostRequest,
+    },
+    /// The plugin broke the protocol (it is killed; the exit follows).
+    Protocol(String),
+}
+
+/// What the owner does after the bridge looked at a call of the core.
+pub enum CallOut {
+    /// The request is on its way; its answer comes back as host events.
+    Sent,
+    /// The plugin has no process: run this action in the app, then answer the request.
+    Perform(ActionSpec),
+    /// The call failed before it was sent.
+    Failed(String),
+}
+
+pub struct Bridge {
+    host: Arc<Host>,
+    found: BTreeMap<String, Found>,
+    handles: HashMap<u64, (String, Tracked)>,
+    /// Rows of a running search, kept until the plugin says `done` (the core takes one batch).
+    batches: HashMap<(String, u64), Vec<Scored>>,
+    /// Actions of the rows handed to the core, by their position: what `Activate` runs.
+    row_actions: HashMap<(String, u64), Vec<Value>>,
+    settings_sent: HashMap<String, Value>,
+}
+
+impl Bridge {
+    pub fn new(host: Arc<Host>) -> Self {
+        Self {
+            host,
+            found: BTreeMap::new(),
+            handles: HashMap::new(),
+            batches: HashMap::new(),
+            row_actions: HashMap::new(),
+            settings_sent: HashMap::new(),
+        }
+    }
+
+    pub fn host(&self) -> &Arc<Host> {
+        &self.host
+    }
+
+    /// Plugin directories in priority order: the configured one, `<config>/plugins`, and
+    /// `<exe dir>/plugins`.
+    pub fn plugin_dirs(config_dir: &Path, configured: Option<&str>) -> Vec<PathBuf> {
+        let mut dirs = Vec::new();
+        if let Some(d) = configured.filter(|d| !d.is_empty()) {
+            dirs.push(PathBuf::from(d));
+        }
+        dirs.push(config_dir.join("plugins"));
+        if let Some(exe_dir) = std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().map(Path::to_path_buf))
+        {
+            dirs.push(exe_dir.join("plugins"));
+        }
+        dirs
+    }
+
+    /// Scans the directories; returns what the core must be told, and the manifests that could
+    /// not be used (for the log).
+    pub fn discover(&mut self, dirs: &[PathBuf]) -> (Vec<(PluginId, PluginFact)>, Vec<String>) {
+        let found = discover_plugins(dirs);
+        let mut facts = Vec::new();
+        for p in found.plugins {
+            let m = &p.manifest;
+            let rpc = m.kind == PluginKind::Rpc;
+            // Only a resident plugin answers search queries (declarative search is not run).
+            let searchable = rpc && m.search.is_some();
+            facts.push((
+                PluginId::new(&m.id),
+                PluginFact::Discovered {
+                    prestart: m.prestart() && rpc,
+                    searchable,
+                    keyword: m.keyword.clone(),
+                    selection_actions: Vec::new(),
+                },
+            ));
+            self.found.insert(
+                m.id.clone(),
+                Found {
+                    manifest: p.manifest,
+                    dir: p.dir,
+                },
+            );
+        }
+        let issues = found
+            .issues
+            .iter()
+            .map(|i| format!("{}: {}", i.dir.display(), i.message))
+            .collect();
+        (facts, issues)
+    }
+
+    pub fn is_declarative(&self, id: &PluginId) -> bool {
+        self.found
+            .get(id.as_str())
+            .is_some_and(|f| f.manifest.kind == PluginKind::Declarative)
+    }
+
+    pub fn known(&self) -> Vec<PluginId> {
+        self.found.keys().map(|k| PluginId::new(k.as_str())).collect()
+    }
+
+    pub fn prestart_ids(&self) -> Vec<PluginId> {
+        self.found
+            .values()
+            .filter(|f| f.manifest.kind == PluginKind::Rpc && f.manifest.prestart())
+            .map(|f| PluginId::new(&f.manifest.id))
+            .collect()
+    }
+
+    /// The settings object of a plugin: manifest defaults overlaid with `[plugins.<id>]`.
+    pub fn settings(&self, id: &str, entry: Option<&haven_api::PluginEntry>) -> Value {
+        let mut map = serde_json::Map::new();
+        if let Some(f) = self.found.get(id) {
+            for s in &f.manifest.settings {
+                if let Some(d) = &s.default {
+                    map.insert(s.key.clone(), d.clone());
+                }
+            }
+        }
+        if let Some(e) = entry {
+            for (k, v) in &e.settings {
+                if let Ok(v) = serde_json::to_value(v) {
+                    map.insert(k.clone(), v);
+                }
+            }
+        }
+        Value::Object(map)
+    }
+
+    /// Starts the process of `id`. A declarative plugin has none: it is ready at once.
+    pub fn spawn(
+        &mut self,
+        id: &PluginId,
+        restart: bool,
+        settings: Value,
+        dirs: &ConfigDirs,
+    ) -> Result<bool, String> {
+        let f = self
+            .found
+            .get(id.as_str())
+            .ok_or_else(|| format!("plugin {id} is not installed"))?;
+        if f.manifest.kind == PluginKind::Declarative {
+            return Ok(false);
+        }
+        let mut spec = SpawnSpec::from_manifest(&f.manifest, &f.dir).map_err(|e| e.to_string())?;
+        spec.first_start = !restart;
+        spec.deadlines = if restart {
+            spec.deadlines
+        } else {
+            Deadlines { ..spec.deadlines }
+        };
+        spec.settings = settings.clone();
+        let log_dir = dirs.state_dir().join("plugins");
+        if fs::create_dir_all(&log_dir).is_ok() {
+            spec.stderr_log = Some(log_dir.join(format!("{id}.log")));
+        }
+        self.settings_sent.insert(id.to_string(), settings);
+        self.host.spawn(spec).map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+
+    /// Sends `settings.changed` to the running plugins whose settings differ from what they
+    /// were started or last told with.
+    pub fn settings_changed(&mut self, id: &PluginId, now: Value) {
+        let hid = host_id(id);
+        if !self.host.is_ready(&hid) {
+            return;
+        }
+        if self.settings_sent.get(id.as_str()) != Some(&now) {
+            if let Err(e) = self.host.settings_changed(&hid, now.clone()) {
+                tracing::warn!(target: "plugin", "{id}: settings not delivered: {e}");
+            }
+            self.settings_sent.insert(id.to_string(), now);
+        }
+    }
+
+    // ---- calls of the core ----
+
+    pub fn call(
+        &mut self,
+        plugin: &PluginId,
+        req: RequestId,
+        call: PluginCall,
+        foreground: Option<String>,
+    ) -> CallOut {
+        let hid = host_id(plugin);
+        let declarative = self.is_declarative(plugin);
+        match call {
+            PluginCall::Invoke {
+                action,
+                params,
+                selection,
+            } => {
+                if declarative {
+                    return self.declared_action(plugin, &action);
+                }
+                let params = serde_json::to_value(&params).unwrap_or(Value::Null);
+                let p = ActionInvokeParams {
+                    action,
+                    params,
+                    context: InvokeContext {
+                        selection,
+                        query: None,
+                        cwd: None,
+                        foreground,
+                    },
+                };
+                match self.host.invoke(&hid, &p) {
+                    Ok(h) => {
+                        self.handles.insert(h, (plugin.to_string(), Tracked::Invoke(req)));
+                        CallOut::Sent
+                    }
+                    Err(e) => CallOut::Failed(e.to_string()),
+                }
+            }
+            PluginCall::Search { search, query } => {
+                if declarative {
+                    return CallOut::Failed("a declarative plugin has no search".to_owned());
+                }
+                let p = SearchQueryParams {
+                    search_id: search.0,
+                    query,
+                    limit: SEARCH_LIMIT,
+                    scope: None,
+                };
+                match self.host.search(&hid, &p) {
+                    Ok(h) => {
+                        self.handles.insert(h, (plugin.to_string(), Tracked::Search(req, search.0)));
+                        CallOut::Sent
+                    }
+                    Err(e) => CallOut::Failed(e.to_string()),
+                }
+            }
+            PluginCall::Activate { search, item } => {
+                let action = self
+                    .row_actions
+                    .get(&(plugin.to_string(), search.0))
+                    .and_then(|rows| rows.get(item))
+                    .cloned();
+                match action.map(serde_json::from_value::<ActionSpec>) {
+                    Some(Ok(spec)) => CallOut::Perform(spec),
+                    Some(Err(e)) => CallOut::Failed(format!("the row has no usable action: {e}")),
+                    None => CallOut::Failed("the row is gone".to_owned()),
+                }
+            }
+        }
+    }
+
+    /// The action a declarative plugin lists under `action` (what its manifest says).
+    fn declared_action(&self, plugin: &PluginId, action: &str) -> CallOut {
+        let Some(found) = self.found.get(plugin.as_str()) else {
+            return CallOut::Failed(format!("plugin {plugin} is not installed"));
+        };
+        let Some(a) = found.manifest.actions.iter().find(|a| a.id == action) else {
+            return CallOut::Failed(format!("plugin {plugin} has no action {action}"));
+        };
+        match a.action.clone().map(serde_json::from_value::<ActionSpec>) {
+            Some(Ok(spec)) => CallOut::Perform(spec),
+            Some(Err(e)) => CallOut::Failed(format!("action {action}: {e}")),
+            None => CallOut::Failed(format!("action {action} has nothing to run")),
+        }
+    }
+
+    pub fn cancel(&mut self, plugin: &PluginId, req: RequestId) {
+        let handle = self.handles.iter().find_map(|(h, (_, t))| match t {
+            Tracked::Invoke(r) | Tracked::Search(r, _) if *r == req => Some(*h),
+            _ => None,
+        });
+        if let Some(h) = handle {
+            self.handles.remove(&h);
+            self.host.cancel(&host_id(plugin), h);
+        }
+    }
+
+    pub fn kill(&self, plugin: &PluginId) {
+        self.host.kill(&host_id(plugin));
+    }
+
+    /// A new search replaces the rows of the old ones.
+    pub fn forget_search(&mut self, keep: u64) {
+        self.row_actions.retain(|(_, s), _| *s >= keep);
+    }
+
+    // ---- events of the host ----
+
+    pub fn event(&mut self, plugin: &HostId, event: HostEvent) -> Vec<Out> {
+        let pid = plugin.to_string();
+        match event {
+            HostEvent::Ready { .. } => vec![Out::Fact(PluginFact::Ready)],
+            HostEvent::Exited { code, .. } => {
+                self.handles.retain(|_, (p, _)| *p != pid);
+                self.batches.retain(|(p, _), _| *p != pid);
+                vec![Out::Fact(PluginFact::Exited { code })]
+            }
+            HostEvent::Response { request, kind, .. } => {
+                match (self.handles.remove(&request).map(|(_, t)| t), kind) {
+                    (Some(Tracked::Invoke(req)), _) => {
+                        vec![Out::Fact(PluginFact::Response { req })]
+                    }
+                    _ => Vec::new(),
+                }
+            }
+            HostEvent::Error {
+                request,
+                kind,
+                error,
+            } => self.error(request, &kind, &error),
+            HostEvent::SearchItems {
+                search_id,
+                items,
+                done,
+            } => self.search_items(&pid, search_id, items, done),
+            HostEvent::HostCall { call_id, call } => vec![Out::Call {
+                plugin: plugin.clone(),
+                call_id,
+                call,
+            }],
+            HostEvent::ProtocolError { detail } => vec![Out::Protocol(detail)],
+        }
+    }
+
+    fn error(&mut self, request: u64, kind: &RequestKind, error: &HostError) -> Vec<Out> {
+        let tracked = self.handles.remove(&request).map(|(_, t)| t);
+        let Some(Tracked::Invoke(req) | Tracked::Search(req, _)) = tracked else {
+            if matches!(kind, RequestKind::Initialize) {
+                tracing::warn!(target: "plugin", "initialize failed: {error}");
+            }
+            return Vec::new();
+        };
+        match error {
+            HostError::Deadline { .. } => vec![Out::Fact(PluginFact::Timeout { req })],
+            // The process ended under the request: the exit that follows drops it.
+            HostError::PluginGone => Vec::new(),
+            other => vec![Out::Fact(PluginFact::Error {
+                req,
+                msg: other.to_string(),
+            })],
+        }
+    }
+
+    fn search_items(
+        &mut self,
+        pid: &str,
+        search_id: u64,
+        items: Vec<SearchItem>,
+        done: bool,
+    ) -> Vec<Out> {
+        let key = (pid.to_owned(), search_id);
+        let batch = self.batches.entry(key.clone()).or_default();
+        for i in items {
+            let row = SearchRow {
+                title: i.title,
+                subtitle: i.subtitle,
+                plugin: pid.to_owned(),
+                icon: i.icon,
+                dim: false,
+            };
+            batch.push((i.score, row, i.action));
+        }
+        if !done {
+            return Vec::new();
+        }
+        let mut rows = self.batches.remove(&key).unwrap_or_default();
+        rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+        // The search request ends with this event; its handle is not needed any more.
+        self.handles
+            .retain(|_, (p, t)| !(p == pid && matches!(t, Tracked::Search(_, s) if *s == search_id)));
+        let (items, actions): (Vec<_>, Vec<_>) =
+            rows.into_iter().map(|(_, row, action)| (row, action)).unzip();
+        self.row_actions.insert(key, actions);
+        vec![Out::Fact(PluginFact::SearchItems {
+            search: SearchId(search_id),
+            items,
+        })]
+    }
+}
+
+/// Reply to a `host.*` call that needs no work.
+pub fn ok() -> Value {
+    json!({ "ok": true })
+}

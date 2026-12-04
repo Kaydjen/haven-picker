@@ -1,8 +1,16 @@
-//! haven application: logging, single instance, pipe CLI and the (for now windowless) runtime.
+//! haven application: logging, single instance, pipe CLI and the runtime that wires the core,
+//! the platform adapters, the renderers and the plugin host together.
 
 pub mod app;
+pub mod backend;
 pub mod error;
+pub mod inbox;
 pub mod instance;
 pub mod ipc;
 pub mod logging;
+pub mod owner;
+pub mod plugins;
+pub mod render;
+pub mod scheduler;
 pub mod state;
+pub mod workers;

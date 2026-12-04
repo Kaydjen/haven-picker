@@ -11,6 +11,9 @@ pub struct Snapshot<'a> {
     pub issues: &'a [Issue],
     pub open_menu: Option<&'a str>,
     pub reload_pending: bool,
+    /// One entry per installed plugin: id, supervisor state, last error.
+    pub plugins: Vec<Value>,
+    pub capabilities: Value,
 }
 
 pub fn to_json(s: &Snapshot<'_>) -> Value {
@@ -46,5 +49,7 @@ pub fn to_json(s: &Snapshot<'_>) -> Value {
         "reload_pending": s.reload_pending,
         "menus": menus,
         "issues": s.issues,
+        "plugins": s.plugins,
+        "capabilities": s.capabilities,
     })
 }

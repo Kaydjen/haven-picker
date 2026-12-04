@@ -58,6 +58,13 @@ fn tuning(t: &mut Tuning, issues: &mut Vec<Issue>) {
     bad(t.settle_ms <= 1000, "settle_ms", &mut || {
         t.settle_ms = d.settle_ms;
     });
+    bad(
+        (0.05..=20.0).contains(&t.raw_scale),
+        "raw_scale",
+        &mut || {
+            t.raw_scale = d.raw_scale;
+        },
+    );
     bad(t.flash_ms <= 2000, "flash_ms", &mut || {
         t.flash_ms = d.flash_ms;
     });

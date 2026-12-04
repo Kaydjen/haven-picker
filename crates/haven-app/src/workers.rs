@@ -1,0 +1,214 @@
+//! The worker pool (two threads): everything that may block on the OS leaves the owner thread
+//! through here: launching, opening, injecting, reading the selection, the clipboard.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use crossbeam_channel as xb;
+use haven_api::{
+    Clock, Completion, Component, Failure, Inject, InjectRequest, PlatformEvent, RequestId,
+    RunAction,
+};
+use haven_core::{Msg, SelectionDone};
+use haven_host::Host;
+use haven_protocol::rpc::{Id, RpcError};
+use haven_protocol::PluginId as HostPluginId;
+use serde_json::{Value, json};
+
+use crate::backend::SharedBackend;
+use crate::inbox::Inbox;
+
+/// How long an injection waits for the menu chord to be released.
+const CHORD_WAIT: Duration = Duration::from_millis(600);
+
+/// Where the answer of a plugin's host call goes.
+#[derive(Debug, Clone)]
+pub struct Reply {
+    pub plugin: HostPluginId,
+    pub call_id: Option<Id>,
+}
+
+pub enum Job {
+    Run(RunAction),
+    Open(String),
+    Inject(InjectRequest),
+    /// The selection for the core (a slot action that needs it).
+    ReadSelection(RequestId),
+    /// `host.selection.get`.
+    PluginSelection(Reply),
+    PluginClipboardGet(Reply),
+    PluginClipboardSet(Reply, String),
+    /// `host.paste`.
+    PluginPaste(Reply, String),
+}
+
+struct Ctx {
+    backend: SharedBackend,
+    host: Arc<Host>,
+    inbox: Inbox,
+    clock: Arc<dyn Clock>,
+}
+
+pub struct Workers {
+    tx: Option<xb::Sender<Job>>,
+    joins: Vec<JoinHandle<()>>,
+}
+
+impl Workers {
+    pub fn start(
+        backend: SharedBackend,
+        host: Arc<Host>,
+        inbox: Inbox,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
+        let (tx, rx) = xb::unbounded::<Job>();
+        let ctx = Arc::new(Ctx {
+            backend,
+            host,
+            inbox,
+            clock,
+        });
+        let joins = (0..2)
+            .filter_map(|i| {
+                let rx = rx.clone();
+                let ctx = Arc::clone(&ctx);
+                thread::Builder::new()
+                    .name(format!("haven-worker-{i}"))
+                    .spawn(move || {
+                        while let Ok(job) = rx.recv() {
+                            let c = Arc::clone(&ctx);
+                            if catch_unwind(AssertUnwindSafe(|| c.run(job))).is_err() {
+                                ctx.fail(Component::Launcher, "worker_panic", "a worker job panicked");
+                            }
+                        }
+                    })
+                    .ok()
+            })
+            .collect();
+        Self { tx: Some(tx), joins }
+    }
+
+    pub fn submit(&self, job: Job) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(job);
+        }
+    }
+
+    /// Stops accepting jobs and waits for the running ones.
+    pub fn shutdown(&mut self) {
+        self.tx = None;
+        for j in self.joins.drain(..) {
+            let _ = j.join();
+        }
+    }
+}
+
+impl Ctx {
+    fn fail(&self, source: Component, kind: &str, detail: impl Into<String>) {
+        let detail = detail.into();
+        tracing::warn!(target: "effect", "{source:?} {kind}: {detail}");
+        self.inbox.msg(Msg::Platform(PlatformEvent::Failed(Failure {
+            source,
+            kind: kind.to_owned(),
+            detail,
+            at: self.clock.now(),
+        })));
+    }
+
+    fn done(&self, source: Component, kind: &str, detail: &str) {
+        self.inbox.msg(Msg::Platform(PlatformEvent::Done(Completion {
+            source,
+            kind: kind.to_owned(),
+            detail: detail.to_owned(),
+            at: self.clock.now(),
+        })));
+    }
+
+    fn answer(&self, reply: &Reply, outcome: Result<Value, RpcError>) {
+        if let Some(id) = &reply.call_id
+            && let Err(e) = self.host.respond(&reply.plugin, id.clone(), outcome)
+        {
+            tracing::debug!(target: "plugin", "{}: answer not delivered: {e}", reply.plugin);
+        }
+    }
+
+    fn wait_chord(&self) -> bool {
+        let injector = self.backend.get().injector;
+        let start = Instant::now();
+        while !injector.chord_released() {
+            if start.elapsed() > CHORD_WAIT {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        true
+    }
+
+    fn inject(&self, what: &Inject) -> Result<(), String> {
+        if !self.wait_chord() {
+            return Err("the menu hotkey is still held, nothing was sent".to_owned());
+        }
+        self.backend
+            .get()
+            .injector
+            .inject(what)
+            .map_err(|e| e.to_string())
+    }
+
+    fn run(&self, job: Job) {
+        let b = self.backend.get();
+        match job {
+            Job::Run(action) => match b.launcher.run(&action) {
+                Ok(()) => self.done(Component::Launcher, "run", &action.exe),
+                Err(e) => self.fail(Component::Launcher, "launch", format!("{}: {e}", action.exe)),
+            },
+            Job::Open(target) => match b.launcher.open(&target) {
+                Ok(()) => self.done(Component::Launcher, "open", &target),
+                Err(e) => self.fail(Component::Launcher, "open", format!("{target}: {e}")),
+            },
+            Job::Inject(req) => match self.inject(&req.payload) {
+                Ok(()) => self.done(Component::Injector, "inject", ""),
+                Err(e) => self.fail(Component::Injector, "inject", e),
+            },
+            Job::ReadSelection(request) => {
+                let result = b.selection.read().map_err(|e| e.to_string());
+                self.inbox.msg(Msg::Selection(SelectionDone {
+                    request,
+                    result,
+                    at: self.clock.now(),
+                }));
+            }
+            Job::PluginSelection(reply) => {
+                let outcome = match b.selection.read() {
+                    Ok(t) if t.is_empty() => Ok(json!({ "text": null })),
+                    Ok(t) => Ok(json!({ "text": t })),
+                    Err(e) => Err(RpcError::internal(format!("cannot read the selection: {e}"))),
+                };
+                self.answer(&reply, outcome);
+            }
+            Job::PluginClipboardGet(reply) => {
+                let outcome = match b.clipboard.get() {
+                    Ok(t) => Ok(json!({ "text": t })),
+                    Err(e) => Err(RpcError::internal(format!("clipboard: {e}"))),
+                };
+                self.answer(&reply, outcome);
+            }
+            Job::PluginClipboardSet(reply, text) => {
+                let outcome = match b.clipboard.set(&text) {
+                    Ok(()) => Ok(json!({ "ok": true })),
+                    Err(e) => Err(RpcError::internal(format!("clipboard: {e}"))),
+                };
+                self.answer(&reply, outcome);
+            }
+            Job::PluginPaste(reply, text) => {
+                let outcome = match self.inject(&Inject::Text(text)) {
+                    Ok(()) => Ok(json!({ "ok": true })),
+                    Err(e) => Err(RpcError::internal(e)),
+                };
+                self.answer(&reply, outcome);
+            }
+        }
+    }
+}

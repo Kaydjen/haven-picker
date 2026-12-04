@@ -15,6 +15,10 @@ pub enum AppError {
     NotRunning(String),
     #[error("communication with the running instance failed: {0}")]
     Ipc(String),
+    #[error("cannot start the platform: {0}")]
+    Platform(String),
+    #[error("cannot start haven: {0}")]
+    Start(String),
     #[error("cannot open log file {path}: {source}")]
     Log {
         path: PathBuf,

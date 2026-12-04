@@ -9,9 +9,10 @@ use crate::action::RunAction;
 use crate::config::PointerMode;
 use crate::event::Sink;
 use crate::geom::{MonitorInfo, Point, Rect};
+use crate::ids::RequestId;
 use crate::input::{Capabilities, ForegroundInfo, HotkeyBinding};
 use crate::keyfilter::{FilterMode, KeyFilter};
-use crate::payload::{BindingFailure, Inject, Placement, TrayStatus};
+use crate::payload::{BindingFailure, Inject, Placement, ToastKind, TrayStatus};
 use crate::time::Clock;
 
 /// Error of an adapter call. Adapters wrap their OS errors into it; none crosses the seam raw.
@@ -115,6 +116,25 @@ pub trait Overlay: Send + Sync {
     /// Hands the buffer to the OS: `dirty` is the changed area (None = all), `alpha` the whole
     /// window opacity 0..=255 (used to fade trail wheels without redrawing).
     fn commit(&self, surface: Surface, dirty: Option<Rect>, alpha: u8) -> PlatformResult<()>;
+    /// Sets the pixel size of a surface. The renderer decides the size (it knows the ring and the
+    /// panel layout); the platform only owns the buffer and the window. A wheel is resized before
+    /// its `show`; the panel may be resized any time and keeps its place below (or above) the
+    /// wheel.
+    fn resize(&self, surface: Surface, width: u32, height: u32) -> PlatformResult<()>;
+    /// Shows the panel alone, centred horizontally on `anchor` and inside `work_area` (a card
+    /// after the menu closed). The panel needs a buffer (`resize`) and a `commit` first.
+    fn show_panel(&self, work_area: Rect, anchor: Point) -> PlatformResult<()>;
+    /// Makes the panel clickable with these card buttons (rectangles in panel pixels), or
+    /// click-through again with an empty list. A click arrives as `UiEvent::CardButton`.
+    fn set_card_regions(&self, card: RequestId, buttons: &[(String, Rect)]);
+}
+
+/// Reads and writes the clipboard text. Blocking; worker thread. Writes are tagged so clipboard
+/// history and cloud sync skip them.
+pub trait Clipboard: Send + Sync {
+    /// The current text, `None` when the clipboard holds none.
+    fn get(&self) -> PlatformResult<Option<String>>;
+    fn set(&self, text: &str) -> PlatformResult<()>;
 }
 
 /// Monitor queries; changes arrive as `EnvEvent::DisplayChanged`.
@@ -151,6 +171,8 @@ pub trait Launcher: Send + Sync {
 pub trait Tray: Send + Sync {
     fn attach(&self, sink: Arc<dyn Sink>);
     fn set_status(&self, status: &TrayStatus);
+    /// A short notification next to the tray (used when no overlay can show a toast).
+    fn balloon(&self, kind: ToastKind, text: &str);
 }
 
 /// Session lock, desktop switch, foreground and display changes; emits `PlatformEvent::Env`.

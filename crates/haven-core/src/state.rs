@@ -15,7 +15,7 @@ use haven_api::{
 
 use crate::menu::Machine;
 use crate::msg::{Context, Effect, Msg};
-use crate::plugins::Plugins;
+use crate::plugins::{PluginState, Plugins};
 use crate::resolve::{ResolvedAction, ResolvedMenu, Wheel, resolve_config};
 use crate::search::SearchSession;
 
@@ -151,6 +151,26 @@ impl State {
 
     pub fn config(&self) -> &Arc<Config> {
         &self.config
+    }
+
+    /// The static view of every top-level wheel, plugin state laid over it (the renderer builds
+    /// its caches from these ahead of the first open).
+    pub fn root_views(&self) -> Vec<Arc<MenuView>> {
+        self.menus.values().map(|m| self.wheel_view(&m.wheel)).collect()
+    }
+
+    /// Plugin ids the supervisor knows with their state, for diagnostics.
+    pub fn plugin_states(&self) -> Vec<(PluginId, PluginState, Option<String>)> {
+        self.plugins
+            .map
+            .iter()
+            .filter(|(_, s)| s.installed)
+            .map(|(id, s)| (id.clone(), s.state, s.last_error.clone()))
+            .collect()
+    }
+
+    pub fn capabilities(&self) -> Capabilities {
+        self.caps
     }
 
     pub(crate) fn emit(&mut self, e: Effect) {

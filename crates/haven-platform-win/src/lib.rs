@@ -52,6 +52,8 @@ mod shared;
 mod tray;
 #[cfg(windows)]
 mod util;
+#[cfg(windows)]
+mod vsync;
 
 #[cfg(windows)]
 pub use clock::{QpcClock, qpc_to_ms};
@@ -78,10 +80,12 @@ pub use pipe::{current_user_sid, pipe_sddl, pipe_security_descriptor, sddl_for_s
 #[cfg(windows)]
 pub use platform::{WinPlatform, init_process};
 #[cfg(windows)]
-pub use pointer::WinPointer;
+pub use pointer::{EdgeRule, WinPointer};
 #[cfg(windows)]
-pub use selection::{WinSelection, restore_allowed, snapshot, write_tagged};
+pub use selection::{WinClipboard, WinSelection, restore_allowed, snapshot, write_tagged};
 #[cfg(windows)]
 pub use shared::Shared;
 #[cfg(windows)]
 pub use tray::{WinTray, render_icon_bgra};
+#[cfg(windows)]
+pub use vsync::vsync_wait;

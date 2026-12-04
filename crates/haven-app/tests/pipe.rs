@@ -11,7 +11,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use haven_app::app::{RunOptions, RunOutcome, run};
+use haven_app::app::{RunOptions, RunOutcome, run_with};
+use haven_app::backend::Backend;
 use haven_app::error::AppError;
 use haven_app::instance::InstanceId;
 use haven_app::ipc::{Request, Response, send};
@@ -52,7 +53,7 @@ impl Instance {
         let id = unique_id();
         let mut options = RunOptions::new(dir.path().to_owned(), id.clone());
         options.debounce = Duration::from_millis(100);
-        let thread = thread::spawn(move || run(&options));
+        let thread = thread::spawn(move || run_with(&options, Backend::headless()));
         wait_ready(&id);
         Self {
             id,
@@ -146,7 +147,10 @@ fn a_second_start_with_the_same_id_does_nothing() {
     let inst = Instance::start();
     let other_dir = tempfile::tempdir().unwrap();
     let options = RunOptions::new(other_dir.path().to_owned(), inst.id.clone());
-    assert_eq!(run(&options).unwrap(), RunOutcome::AlreadyRunning);
+    assert_eq!(
+        run_with(&options, Backend::headless()).unwrap(),
+        RunOutcome::AlreadyRunning
+    );
     // The first instance is untouched and nothing was written for the second one.
     assert_eq!(inst.state()["menus"][0]["id"], "main");
     assert!(fs::read_dir(other_dir.path()).unwrap().next().is_none());
@@ -258,7 +262,7 @@ fn the_cli_binary_talks_to_a_running_instance() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("not running"));
 
-    let mut server = haven(dir.path(), &id, &[])
+    let mut server = haven(dir.path(), &id, &["--headless"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -288,7 +292,7 @@ fn the_cli_binary_talks_to_a_running_instance() {
     );
 
     // A second plain start is a no-op: exits 0 at once, leaves a line in the log.
-    let mut second = haven(dir.path(), &id, &[])
+    let mut second = haven(dir.path(), &id, &["--headless"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()

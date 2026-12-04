@@ -1,0 +1,608 @@
+//! The render thread: owns the overlay surfaces' pixels. It receives overlay commands in order
+//! and the newest `View` through a latest-wins mailbox, draws the wheel of every level and the
+//! panel with the `haven-ui` renderers, commits dirty rectangles, and ticks at the display rate
+//! only while something animates. At rest it sleeps on a condition variable (0 % CPU).
+
+use std::collections::VecDeque;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use haven_api::{
+    Clock, Component, DynView, Failure, MenuView, OverlayCmd, Placement, PlatformEvent, Point,
+    Rect, RequestId, Surface, ThemeConfig, View, ViewMode,
+};
+use haven_core::Msg;
+use haven_ui::panel::PanelRenderer;
+use haven_ui::{DirFontSource, FsIcons, Fonts, Theme, WheelRenderer};
+
+use crate::backend::{Backend, SharedBackend};
+use crate::inbox::{Inbox, Trace};
+
+/// Wheel windows of the platform (levels 0..=3).
+const LEVELS: usize = 4;
+/// Derived (DPI-scaled) menus kept for reuse.
+const DERIVED_CAP: usize = 16;
+
+pub enum RenderCmd {
+    Overlay(OverlayCmd),
+    /// Build the caches of these menus at these DPI scales while idle.
+    Prewarm { menus: Vec<Arc<MenuView>>, dpis: Vec<f32> },
+    Settings { reduce_motion: bool, flash_ms: u32 },
+    /// Where plugin and config icons are looked up.
+    IconBase(std::path::PathBuf),
+}
+
+#[derive(Default)]
+struct Mailbox {
+    cmds: Vec<RenderCmd>,
+    view: Option<Box<View>>,
+    quit: bool,
+}
+
+struct Shared {
+    m: Mutex<Mailbox>,
+    cv: Condvar,
+}
+
+/// The owner thread's handle to the render thread.
+pub struct RenderHandle {
+    shared: Arc<Shared>,
+    join: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl RenderHandle {
+    pub fn start(
+        backend: SharedBackend,
+        inbox: Inbox,
+        clock: Arc<dyn Clock>,
+        trace: Arc<Trace>,
+        icon_base: std::path::PathBuf,
+    ) -> Self {
+        let shared = Arc::new(Shared {
+            m: Mutex::new(Mailbox::default()),
+            cv: Condvar::new(),
+        });
+        let s = Arc::clone(&shared);
+        let join = thread::Builder::new()
+            .name("haven-render".into())
+            .spawn(move || Render::new(s, backend, inbox, clock, trace, icon_base).run())
+            .ok();
+        Self {
+            shared,
+            join: Mutex::new(join),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Mailbox> {
+        self.shared.m.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn send(&self, cmd: RenderCmd) {
+        self.lock().cmds.push(cmd);
+        self.shared.cv.notify_one();
+    }
+
+    /// Replaces the frame request still waiting (latest wins).
+    pub fn present(&self, view: View) {
+        self.lock().view = Some(Box::new(view));
+        self.shared.cv.notify_one();
+    }
+
+    pub fn stop(&self) {
+        self.lock().quit = true;
+        self.shared.cv.notify_one();
+        let join = self.join.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(j) = join {
+            let _ = j.join();
+        }
+    }
+}
+
+impl Drop for RenderHandle {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+struct Derived {
+    src: Arc<MenuView>,
+    dpi: f32,
+    out: Arc<MenuView>,
+}
+
+struct Render {
+    shared: Arc<Shared>,
+    backend: SharedBackend,
+    inbox: Inbox,
+    clock: Arc<dyn Clock>,
+    trace: Arc<Trace>,
+    wheel: Option<WheelRenderer>,
+    panel: Option<PanelRenderer>,
+    fonts: Option<Arc<Fonts>>,
+    view: Option<View>,
+    theme: Theme,
+    theme_key: Option<(String, u64)>,
+    placements: [Option<Placement>; LEVELS],
+    shown: [bool; LEVELS],
+    last_alpha: [Option<u8>; LEVELS],
+    /// Highest level that was drawn (to clear levels the core popped).
+    drawn_to: usize,
+    panel_size: (u32, u32),
+    panel_buttons: Vec<(String, Rect)>,
+    panel_only: bool,
+    derived: Vec<Derived>,
+    prewarm: VecDeque<(Arc<MenuView>, f32)>,
+    animating: bool,
+    reduce_motion: bool,
+    flash_ms: u32,
+    icon_base: Option<std::path::PathBuf>,
+    started: Instant,
+    panics: u32,
+}
+
+fn fail(inbox: &Inbox, clock: &dyn Clock, kind: &str, detail: String) {
+    tracing::warn!(target: "render", "{kind}: {detail}");
+    inbox.msg(Msg::Platform(PlatformEvent::Failed(Failure {
+        source: Component::Render,
+        kind: kind.to_owned(),
+        detail,
+        at: clock.now(),
+    })));
+}
+
+impl Render {
+    fn new(
+        shared: Arc<Shared>,
+        backend: SharedBackend,
+        inbox: Inbox,
+        clock: Arc<dyn Clock>,
+        trace: Arc<Trace>,
+        icon_base: std::path::PathBuf,
+    ) -> Self {
+        Self {
+            shared,
+            backend,
+            inbox,
+            clock,
+            trace,
+            wheel: None,
+            panel: None,
+            fonts: None,
+            view: None,
+            theme: Theme::default(),
+            theme_key: None,
+            placements: std::array::from_fn(|_| None),
+            shown: [false; LEVELS],
+            last_alpha: [None; LEVELS],
+            drawn_to: 0,
+            panel_size: (0, 0),
+            panel_buttons: Vec::new(),
+            panel_only: false,
+            derived: Vec::new(),
+            prewarm: VecDeque::new(),
+            animating: false,
+            reduce_motion: false,
+            flash_ms: 110,
+            icon_base: Some(icon_base),
+            started: Instant::now(),
+            panics: 0,
+        }
+    }
+
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// Loads fonts and builds the renderers. Must run on this thread (Slint is thread-bound).
+    fn init_renderers(&mut self) {
+        let dir = self.backend.get().fonts_dir;
+        let fonts = Fonts::load(&DirFontSource::new(dir), "Segoe UI", &["Segoe UI Symbol"]);
+        let fonts = match fonts {
+            Ok(f) => Arc::new(f),
+            Err(e) => {
+                fail(&self.inbox, &*self.clock, "fonts", format!("{e}; the menu cannot be drawn"));
+                return;
+            }
+        };
+        let icons = || {
+            Box::new(FsIcons {
+                base: self.icon_base.clone(),
+            })
+        };
+        let mut wheel = WheelRenderer::new(Arc::clone(&fonts), icons());
+        wheel.set_reduce_motion(self.reduce_motion);
+        wheel.set_flash_ms(self.flash_ms);
+        self.wheel = Some(wheel);
+        match PanelRenderer::new(Arc::clone(&fonts), icons()) {
+            Ok(p) => self.panel = Some(p),
+            Err(e) => fail(&self.inbox, &*self.clock, "panel", e.to_string()),
+        }
+        self.fonts = Some(fonts);
+    }
+
+    fn run(mut self) {
+        self.init_renderers();
+        loop {
+            let (cmds, view, quit) = {
+                let mut g = self.shared.m.lock().unwrap_or_else(PoisonError::into_inner);
+                while !g.quit
+                    && g.cmds.is_empty()
+                    && g.view.is_none()
+                    && !self.animating
+                    && self.prewarm.is_empty()
+                {
+                    g = self.shared.cv.wait(g).unwrap_or_else(PoisonError::into_inner);
+                }
+                (std::mem::take(&mut g.cmds), g.view.take(), g.quit)
+            };
+            if quit {
+                return;
+            }
+            let outcome = catch_unwind(AssertUnwindSafe(|| self.step(cmds, view)));
+            if outcome.is_err() {
+                self.recover();
+            }
+        }
+    }
+
+    /// A panic in a frame: forget what was drawn and carry on (the one restart); a second one
+    /// is reported as a dead thread.
+    fn recover(&mut self) {
+        self.panics += 1;
+        tracing::error!(target: "render", "the render thread panicked ({} time)", self.panics);
+        self.view = None;
+        self.animating = false;
+        self.placements = std::array::from_fn(|_| None);
+        self.shown = [false; LEVELS];
+        let b = self.backend.get();
+        let _ = catch_unwind(AssertUnwindSafe(|| b.overlay.hide()));
+        if self.panics > 1 {
+            self.inbox.msg(Msg::Platform(PlatformEvent::ThreadDied {
+                name: "haven-render".to_owned(),
+                at: self.clock.now(),
+            }));
+        }
+    }
+
+    fn step(&mut self, cmds: Vec<RenderCmd>, view: Option<Box<View>>) {
+        let b = self.backend.get();
+        let mut touched = view.is_some();
+        for c in cmds {
+            touched = true;
+            self.command(&b, c);
+        }
+        if let Some(v) = view {
+            self.set_view(*v);
+        }
+        if touched || self.animating {
+            let committed = self.frame(&b);
+            if committed || self.animating {
+                pace(&b);
+            }
+        } else if let Some((menu, dpi)) = self.prewarm.pop_front() {
+            self.warm(&menu, dpi);
+        }
+    }
+
+    fn command(&mut self, b: &Backend, c: RenderCmd) {
+        match c {
+            RenderCmd::Overlay(OverlayCmd::Show(p) | OverlayCmd::Place(p)) => {
+                let level = usize::from(p.level);
+                if level < LEVELS {
+                    self.placements[level] = Some(p);
+                }
+            }
+            RenderCmd::Overlay(OverlayCmd::Hide) => {
+                b.overlay.hide();
+                self.after_hide(b);
+            }
+            RenderCmd::Overlay(OverlayCmd::Veil { alpha }) => b.overlay.set_veil(alpha),
+            RenderCmd::Prewarm { menus, dpis } => {
+                self.prewarm.clear();
+                for m in menus {
+                    for d in &dpis {
+                        self.prewarm.push_back((m.clone(), *d));
+                    }
+                }
+            }
+            RenderCmd::Settings { reduce_motion, flash_ms } => {
+                self.reduce_motion = reduce_motion;
+                self.flash_ms = flash_ms;
+                if let Some(w) = &mut self.wheel {
+                    w.set_reduce_motion(reduce_motion);
+                    w.set_flash_ms(flash_ms);
+                }
+            }
+            RenderCmd::IconBase(dir) => {
+                if self.icon_base.as_ref() != Some(&dir) {
+                    self.icon_base = Some(dir);
+                    // The renderers took their icon source at creation: build them again.
+                    self.init_renderers();
+                    self.after_hide(b);
+                }
+            }
+        }
+    }
+
+    fn set_view(&mut self, v: View) {
+        if let Some(m) = &v.menu {
+            let key = (m.id.to_string(), m.theme_rev);
+            if self.theme_key.as_ref() != Some(&key) {
+                self.theme = Theme::resolve(&m.theme);
+                self.theme_key = Some(key);
+            }
+        }
+        self.view = Some(v);
+    }
+
+    /// Windows are hidden: forget what they showed, and feed the renderers a closed frame so the
+    /// next open plays its open animation again.
+    fn after_hide(&mut self, b: &Backend) {
+        self.placements = std::array::from_fn(|_| None);
+        self.shown = [false; LEVELS];
+        self.last_alpha = [None; LEVELS];
+        self.drawn_to = 0;
+        self.panel_size = (0, 0);
+        self.panel_buttons.clear();
+        self.panel_only = false;
+        self.animating = false;
+        let closed = View::closed();
+        let now = self.now_ms();
+        if let Some(w) = &mut self.wheel {
+            for level in 0..LEVELS {
+                let lv = u8::try_from(level).unwrap_or(0);
+                let _ = b.overlay.with_buffer(Surface::Wheel(lv), &mut |mut buf| {
+                    w.frame_level(&closed, level, now, &mut buf);
+                });
+            }
+        }
+        if let Some(p) = &mut self.panel {
+            let theme = &self.theme;
+            let _ = b.overlay.with_buffer(Surface::Panel, &mut |mut buf| {
+                p.render(&DynView::default(), theme, 1.0, &mut buf);
+            });
+        }
+    }
+
+    // ---- scaling ----
+
+    /// The menu with the monitor's DPI folded into its scale (the core's views carry the user
+    /// scale only; the renderer's scale is physical pixels per logical pixel).
+    fn derive(&mut self, src: &Arc<MenuView>, dpi: f32) -> Arc<MenuView> {
+        if (dpi - 1.0).abs() < 1e-3 {
+            return Arc::clone(src);
+        }
+        if let Some(d) = self
+            .derived
+            .iter()
+            .find(|d| Arc::ptr_eq(&d.src, src) && (d.dpi - dpi).abs() < 1e-3)
+        {
+            return Arc::clone(&d.out);
+        }
+        let mut m = (**src).clone();
+        m.scale *= dpi;
+        let out = Arc::new(m);
+        if self.derived.len() >= DERIVED_CAP {
+            self.derived.remove(0);
+        }
+        self.derived.push(Derived {
+            src: Arc::clone(src),
+            dpi,
+            out: Arc::clone(&out),
+        });
+        out
+    }
+
+    fn scaled(&mut self, v: &View, dpi: f32) -> View {
+        let mut out = v.clone();
+        out.menu = v.menu.as_ref().map(|m| self.derive(m, dpi));
+        for (t, src) in out.dynamic.trail.iter_mut().zip(&v.dynamic.trail) {
+            t.menu = self.derive(&src.menu, dpi);
+        }
+        // The renderer multiplies the dot's offset by the wheel scale; the core's pointer is in
+        // physical pixels already, so it is divided here.
+        if let Some(m) = &out.menu {
+            let k = m.scale.max(0.01);
+            let c = out.dynamic.centre;
+            let d = out.dynamic.dot;
+            out.dynamic.dot = Point::new(c.x + (d.x - c.x) / k, c.y + (d.y - c.y) / k);
+        }
+        out
+    }
+
+    fn warm(&mut self, menu: &Arc<MenuView>, dpi: f32) {
+        let m = self.derive(menu, dpi);
+        if let Some(w) = &mut self.wheel {
+            w.prepare(&m);
+        }
+    }
+
+    // ---- frames ----
+
+    /// Draws and commits what changed. Returns whether anything was committed.
+    fn frame(&mut self, b: &Backend) -> bool {
+        let Some(view) = self.view.take() else {
+            self.animating = false;
+            return false;
+        };
+        let committed = if view.dynamic.mode == ViewMode::Closed || view.menu.is_none() {
+            self.animating = false;
+            self.frame_closed(b, &view.dynamic)
+        } else {
+            self.frame_open(b, &view)
+        };
+        self.view = Some(view);
+        committed
+    }
+
+    /// Nothing open: only a card may be on screen.
+    fn frame_closed(&mut self, b: &Backend, dynv: &DynView) -> bool {
+        let Some(card) = &dynv.card else {
+            if self.panel_only {
+                b.overlay.hide();
+                self.after_hide(b);
+            }
+            return false;
+        };
+        let dpi = dynv.monitor.as_ref().map_or(1.0, |m| m.dpi_scale.0.max(0.1));
+        let work = dynv
+            .monitor
+            .as_ref()
+            .map_or(Rect::new(0.0, 0.0, 1920.0, 1040.0), |m| m.work_area);
+        let theme = Theme::resolve(&ThemeConfig::default());
+        let Some(panel) = &mut self.panel else {
+            return false;
+        };
+        let (w, h) = panel.layout(dynv, &theme).size_px(dpi);
+        if (w, h) != self.panel_size {
+            log(b.overlay.resize(Surface::Panel, w, h), "resize panel");
+            self.panel_size = (w, h);
+        }
+        if !self.panel_only {
+            let anchor = Point::new(work.x + work.w / 2.0, work.y + work.h * 0.62);
+            log(b.overlay.show_panel(work, anchor), "show panel");
+            self.panel_only = true;
+        }
+        let mut out = None;
+        log(
+            b.overlay.with_buffer(Surface::Panel, &mut |mut buf| {
+                out = Some(panel.render(dynv, &theme, dpi, &mut buf));
+            }),
+            "panel buffer",
+        );
+        let Some(frame) = out else { return false };
+        self.sync_card_regions(b, card.card, frame.buttons);
+        if frame.dirty.is_some() {
+            log(b.overlay.commit(Surface::Panel, None, 255), "commit panel");
+            return true;
+        }
+        false
+    }
+
+    fn sync_card_regions(&mut self, b: &Backend, card: RequestId, buttons: Vec<(String, Rect)>) {
+        if buttons != self.panel_buttons {
+            b.overlay.set_card_regions(card, &buttons);
+            self.panel_buttons = buttons;
+        }
+    }
+
+    fn frame_open(&mut self, b: &Backend, view: &View) -> bool {
+        let dynv = &view.dynamic;
+        let dpi = dynv.monitor.as_ref().map_or(1.0, |m| m.dpi_scale.0.max(0.1));
+        let sv = self.scaled(view, dpi);
+        let now = self.now_ms();
+        let active = sv.dynamic.trail.len().min(LEVELS - 1);
+        self.panel_only = false;
+        let mut committed = false;
+        let mut animating = false;
+        let top = active.max(self.drawn_to).min(LEVELS - 1);
+        for level in 0..=top {
+            let lv = u8::try_from(level).unwrap_or(0);
+            let menu = if level == active {
+                sv.menu.clone()
+            } else {
+                sv.dynamic.trail.get(level).map(|t| t.menu.clone())
+            };
+            if let (Some(p), Some(m)) = (self.placements[level].take(), &menu) {
+                let side = u32::try_from(WheelRenderer::extent(m) * 2).unwrap_or(16);
+                log(b.overlay.resize(Surface::Wheel(lv), side, side), "resize wheel");
+                log(b.overlay.show(&p), "show wheel");
+                self.shown[level] = true;
+                self.last_alpha[level] = None;
+                if level == 0 {
+                    let alpha = if sv.dynamic.veil {
+                        (self.theme.veil_opacity.clamp(0.0, 1.0) * 255.0).round() as u8
+                    } else {
+                        0
+                    };
+                    b.overlay.set_veil(alpha);
+                }
+            }
+            if !self.shown[level] {
+                continue;
+            }
+            let Some(wheel) = &mut self.wheel else {
+                continue;
+            };
+            let builds = wheel.cache_stats().builds;
+            let mut out = None;
+            log(
+                b.overlay.with_buffer(Surface::Wheel(lv), &mut |mut buf| {
+                    out = Some(wheel.frame_level(&sv, level, now, &mut buf));
+                }),
+                "wheel buffer",
+            );
+            let Some(o) = out else { continue };
+            if wheel.cache_stats().builds > builds && level == active {
+                tracing::warn!(target: "render", "hot_path_miss: layers built on the open path");
+            }
+            animating |= !o.done_animating;
+            let first = self.last_alpha[level].is_none();
+            if o.dirty.is_some() || self.last_alpha[level] != Some(o.alpha) {
+                let r = b.overlay.commit(Surface::Wheel(lv), o.dirty, o.alpha);
+                log(r, "commit wheel");
+                self.last_alpha[level] = Some(o.alpha);
+                committed = true;
+                if first
+                    && level == 0
+                    && let Some(us) = self.trace.finish()
+                {
+                    tracing::info!(target: "latency", "hotkey_to_first_frame_us={us}");
+                }
+            }
+        }
+        self.drawn_to = active;
+        committed |= self.frame_panel(b, &sv, dpi);
+        self.animating = animating;
+        committed
+    }
+
+    fn frame_panel(&mut self, b: &Backend, sv: &View, dpi: f32) -> bool {
+        let Some(panel) = &mut self.panel else {
+            return false;
+        };
+        let dynv = &sv.dynamic;
+        let (w, h) = panel.layout(dynv, &self.theme).size_px(dpi);
+        if !panel.layout(dynv, &self.theme).is_empty() && (w, h) != self.panel_size {
+            log(b.overlay.resize(Surface::Panel, w, h), "resize panel");
+            self.panel_size = (w, h);
+        }
+        let mut out = None;
+        let theme = &self.theme;
+        log(
+            b.overlay.with_buffer(Surface::Panel, &mut |mut buf| {
+                out = Some(panel.render(dynv, theme, dpi, &mut buf));
+            }),
+            "panel buffer",
+        );
+        let Some(frame) = out else { return false };
+        let card = dynv.card.as_ref().map(|c| c.card);
+        match card {
+            Some(c) => self.sync_card_regions(b, c, frame.buttons),
+            None => self.sync_card_regions(b, RequestId(0), Vec::new()),
+        }
+        if frame.dirty.is_some() {
+            log(b.overlay.commit(Surface::Panel, None, 255), "commit panel");
+            return true;
+        }
+        false
+    }
+}
+
+/// Waits for the next display frame; a compositor that returns at once does not make us spin.
+fn pace(b: &Backend) {
+    let t = Instant::now();
+    (b.vsync)();
+    if t.elapsed() < Duration::from_millis(2) {
+        thread::sleep(Duration::from_millis(4));
+    }
+}
+
+fn log(r: haven_api::PlatformResult<()>, what: &str) {
+    if let Err(e) = r {
+        // `not_shown` and `no_buffer` are normal around hides and closes.
+        tracing::debug!(target: "render", "{what}: {e}");
+    }
+}

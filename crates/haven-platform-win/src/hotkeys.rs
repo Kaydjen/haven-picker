@@ -86,53 +86,33 @@ impl State {
     }
 
     fn set(&mut self, bindings: &[HotkeyBinding]) -> Vec<BindingFailure> {
-        let mut failures = Vec::new();
-        let mut next: Vec<Reg> = Vec::new();
-        // new registrations first, a combination we already hold is kept as it is
-        for b in bindings {
-            let fail = |reason: &str| BindingFailure {
-                menu: b.menu.clone(),
-                reason: reason.to_owned(),
-            };
-            let Some(chord) = hotkey_chord(&b.hotkey) else {
-                failures.push(fail(&format!("unknown key `{}`", b.hotkey.key)));
-                continue;
-            };
-            if next.iter().any(|r| r.chord == chord) {
-                failures.push(fail("the same hotkey is used by another menu"));
-                continue;
-            }
-            if let Some(i) = self.regs.iter().position(|r| r.chord == chord) {
-                let mut r = self.regs.swap_remove(i);
-                r.menu = b.menu.clone();
-                next.push(r);
-                continue;
-            }
-            let id = self.next_id;
-            self.next_id += 1;
-            // SAFETY: `hwnd` is this thread's window; plain registration call.
-            let ok = unsafe { RegisterHotKey(self.hwnd, id, mod_flags(chord), chord.key) } != 0;
-            if ok {
-                next.push(Reg {
-                    id,
-                    menu: b.menu.clone(),
-                    chord,
-                });
-            } else {
-                let e = last_error("RegisterHotKey");
-                let reason = if e.detail.ends_with(ERROR_HOTKEY_ALREADY_REGISTERED) {
-                    format!("`{}` is already used by another program", b.hotkey)
+        let hwnd = self.hwnd;
+        let mut next_id = self.next_id;
+        let (regs, failures) = rebind(
+            std::mem::take(&mut self.regs),
+            bindings,
+            |chord| {
+                let id = next_id;
+                next_id += 1;
+                // SAFETY: `hwnd` is this thread's window; plain registration call.
+                if unsafe { RegisterHotKey(hwnd, id, mod_flags(chord), chord.key) } != 0 {
+                    Ok(id)
                 } else {
-                    e.detail
-                };
-                failures.push(fail(&reason));
-            }
-        }
-        for old in self.regs.drain(..) {
-            // SAFETY: unregisters an id this thread registered.
-            unsafe { UnregisterHotKey(self.hwnd, old.id) };
-        }
-        self.regs = next;
+                    let e = last_error("RegisterHotKey");
+                    Err(if e.detail.ends_with(ERROR_HOTKEY_ALREADY_REGISTERED) {
+                        "already used by another program".to_owned()
+                    } else {
+                        e.detail
+                    })
+                }
+            },
+            |id| {
+                // SAFETY: unregisters an id this thread registered.
+                unsafe { UnregisterHotKey(hwnd, id) };
+            },
+        );
+        self.next_id = next_id;
+        self.regs = regs;
         if self
             .held
             .as_ref()
@@ -144,6 +124,65 @@ impl State {
             .set_chords(self.regs.iter().map(|r| r.chord).collect());
         failures
     }
+}
+
+/// Computes the new registrations. New combinations are registered first; a combination that is
+/// already held is kept as it is. A binding whose new combination cannot be registered keeps the
+/// old combination of that menu (and is reported), so a typo in the config never leaves a menu
+/// without a hotkey. Pure apart from the two callbacks, so the rule is tested without the OS.
+fn rebind(
+    old: Vec<Reg>,
+    bindings: &[HotkeyBinding],
+    mut register: impl FnMut(Chord) -> Result<i32, String>,
+    mut unregister: impl FnMut(i32),
+) -> (Vec<Reg>, Vec<BindingFailure>) {
+    let mut old = old;
+    let mut failures = Vec::new();
+    let mut failed_menus: Vec<MenuId> = Vec::new();
+    let mut next: Vec<Reg> = Vec::new();
+    for b in bindings {
+        let mut fail = |reason: String| {
+            failures.push(BindingFailure {
+                menu: b.menu.clone(),
+                reason,
+            });
+            failed_menus.push(b.menu.clone());
+        };
+        let Some(chord) = hotkey_chord(&b.hotkey) else {
+            fail(format!("unknown key `{}`", b.hotkey.key));
+            continue;
+        };
+        if next.iter().any(|r| r.chord == chord) {
+            fail("the same hotkey is used by another menu".to_owned());
+            continue;
+        }
+        if let Some(i) = old.iter().position(|r| r.chord == chord) {
+            let mut r = old.swap_remove(i);
+            r.menu = b.menu.clone();
+            next.push(r);
+            continue;
+        }
+        match register(chord) {
+            Ok(id) => next.push(Reg {
+                id,
+                menu: b.menu.clone(),
+                chord,
+            }),
+            Err(why) => fail(format!("`{}` {why}", b.hotkey)),
+        }
+    }
+    for menu in failed_menus {
+        let kept = old
+            .iter()
+            .position(|r| r.menu == menu && !next.iter().any(|n| n.chord == r.chord));
+        if let Some(i) = kept {
+            next.push(old.swap_remove(i));
+        }
+    }
+    for gone in old {
+        unregister(gone.id);
+    }
+    (next, failures)
 }
 
 impl Handler for State {
@@ -225,5 +264,105 @@ impl HotkeyHost for WinHotkeys {
         self.thread
             .call(move |s| s.set(&owned))
             .map_err(|e| PlatformError::new(e.kind, format!("hotkeys: {}", e.detail)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keymap::ChordMods;
+
+    fn binding(menu: &str, hotkey: &str) -> HotkeyBinding {
+        HotkeyBinding {
+            menu: menu.into(),
+            hotkey: hotkey.parse().unwrap(),
+        }
+    }
+
+    fn reg(id: i32, menu: &str, hotkey: &str) -> Reg {
+        Reg {
+            id,
+            menu: menu.into(),
+            chord: hotkey_chord(&hotkey.parse().unwrap()).unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_new_combination_replaces_the_old_one() {
+        let mut taken = Vec::new();
+        let mut freed = Vec::new();
+        let (regs, failures) = rebind(
+            vec![reg(1, "main", "Ctrl+Alt+Space")],
+            &[binding("main", "Ctrl+Alt+F9")],
+            |_| {
+                taken.push(());
+                Ok(2)
+            },
+            |id| freed.push(id),
+        );
+        assert_eq!(failures, Vec::new());
+        assert_eq!(regs.len(), 1);
+        assert_eq!(regs[0].id, 2);
+        assert_eq!(freed, vec![1]);
+    }
+
+    #[test]
+    fn a_failing_new_combination_keeps_the_old_binding() {
+        let mut freed = Vec::new();
+        let (regs, failures) = rebind(
+            vec![reg(1, "main", "Ctrl+Alt+Space")],
+            &[binding("main", "Ctrl+Alt+F9")],
+            |_| Err("already used by another program".to_owned()),
+            |id| freed.push(id),
+        );
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].menu, MenuId::from("main"));
+        assert!(failures[0].reason.contains("already used"));
+        assert_eq!(regs.len(), 1, "the old binding survives");
+        assert_eq!(regs[0].id, 1);
+        assert_eq!(freed, Vec::new());
+    }
+
+    #[test]
+    fn an_unchanged_combination_is_not_registered_again() {
+        let (regs, failures) = rebind(
+            vec![reg(1, "main", "Ctrl+Alt+Space")],
+            &[binding("main", "Ctrl+Alt+Space")],
+            |_| panic!("must not register"),
+            |_| panic!("must not unregister"),
+        );
+        assert_eq!(failures, Vec::new());
+        assert_eq!(regs[0].id, 1);
+    }
+
+    #[test]
+    fn the_same_combination_for_two_menus_fails_the_second() {
+        let mut ids = 10;
+        let (regs, failures) = rebind(
+            Vec::new(),
+            &[binding("a", "Ctrl+F5"), binding("b", "Ctrl+F5")],
+            |_| {
+                ids += 1;
+                Ok(ids)
+            },
+            |_| {},
+        );
+        assert_eq!(regs.len(), 1);
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].menu, MenuId::from("b"));
+        let _ = ChordMods::default();
+    }
+
+    #[test]
+    fn a_removed_menu_is_unregistered() {
+        let mut freed = Vec::new();
+        let (regs, _) = rebind(
+            vec![reg(1, "a", "Ctrl+F5"), reg(2, "b", "Ctrl+F6")],
+            &[binding("a", "Ctrl+F5")],
+            |_| Ok(9),
+            |id| freed.push(id),
+        );
+        assert_eq!(regs.len(), 1);
+        assert_eq!(freed, vec![2]);
     }
 }

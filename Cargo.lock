@@ -1457,6 +1457,7 @@ name = "haven-app"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "crossbeam-channel",
  "haven-api",
  "haven-config",
  "haven-core",

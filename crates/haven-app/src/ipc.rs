@@ -4,7 +4,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -15,7 +15,7 @@ use interprocess::local_socket::{
 use interprocess::os::windows::local_socket::ListenerOptionsExt;
 use serde::{Deserialize, Serialize};
 
-use crate::app::Event;
+use crate::inbox::{Inbound, Inbox};
 use crate::error::AppError;
 use crate::instance::InstanceId;
 
@@ -26,6 +26,7 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Request {
     Open { menu: String },
+    Close,
     State,
     Reload,
     Quit,
@@ -96,7 +97,7 @@ pub struct IpcServer {
 }
 
 impl IpcServer {
-    pub fn start(id: &InstanceId, events: Sender<Event>) -> Result<Self, AppError> {
+    pub fn start(id: &InstanceId, events: Inbox) -> Result<Self, AppError> {
         let name = socket_name(id).map_err(|source| AppError::Listen {
             name: id.pipe_name().into(),
             source,
@@ -164,7 +165,7 @@ impl IpcServer {
     }
 }
 
-fn handle(stream: Stream, events: &Sender<Event>) {
+fn handle(stream: Stream, events: &Inbox) {
     let mut line = String::new();
     let read = BufReader::new((&stream).take(MAX_REQUEST_BYTES)).read_line(&mut line);
     let response = match read {
@@ -184,11 +185,9 @@ fn handle(stream: Stream, events: &Sender<Event>) {
     }
 }
 
-fn dispatch(request: Request, events: &Sender<Event>) -> Response {
+fn dispatch(request: Request, events: &Inbox) -> Response {
     let (reply, wait) = mpsc::channel();
-    if events.send(Event::Command { request, reply }).is_err() {
-        return Response::err("haven is shutting down");
-    }
+    events.post(Inbound::Cli { request, reply });
     wait.recv_timeout(REPLY_TIMEOUT)
         .unwrap_or_else(|_| Response::err("the running instance did not answer"))
 }

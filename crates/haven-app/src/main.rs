@@ -3,7 +3,8 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use haven_api::Os;
-use haven_app::app::{RunOptions, RunOutcome, run};
+use haven_app::app::{RunOptions, RunOutcome, run, run_with};
+use haven_app::backend::Backend;
 use haven_app::instance::InstanceId;
 use haven_app::ipc::{Request, send};
 use haven_app::logging;
@@ -18,6 +19,12 @@ struct Cli {
     /// Name suffix to run a separate instance (testing)
     #[arg(long, global = true, hide = true, value_name = "NAME")]
     instance: Option<String>,
+    /// Log the time from each hotkey to the first frame handed to the OS
+    #[arg(long)]
+    trace_latency: bool,
+    /// Run without windows, hotkeys or input (tests)
+    #[arg(long, hide = true)]
+    headless: bool,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -26,6 +33,8 @@ struct Cli {
 enum Command {
     /// Open the menu, or close it if it is already open
     Open { menu: String },
+    /// Close the open menu
+    Close,
     /// Print the state of the running instance as JSON
     State,
     /// Reload the configuration
@@ -40,6 +49,7 @@ fn main() -> ExitCode {
     match cli.command {
         None => start(&cli, id),
         Some(Command::Open { menu }) => command(&id, &Request::Open { menu }),
+        Some(Command::Close) => command(&id, &Request::Close),
         Some(Command::State) => command(&id, &Request::State),
         Some(Command::Reload) => command(&id, &Request::Reload),
         Some(Command::Quit) => command(&id, &Request::Quit),
@@ -64,7 +74,14 @@ fn start(cli: &Cli, id: InstanceId) -> ExitCode {
     ) {
         eprintln!("haven: {e}; logging to stderr");
     }
-    match run(&RunOptions::new(config_dir, id)) {
+    let mut options = RunOptions::new(config_dir, id);
+    options.trace_latency = cli.trace_latency;
+    let result = if cli.headless {
+        run_with(&options, Backend::headless())
+    } else {
+        run(&options)
+    };
+    match result {
         Ok(RunOutcome::Quit | RunOutcome::AlreadyRunning) => ExitCode::SUCCESS,
         Err(e) => {
             tracing::error!("{e}");

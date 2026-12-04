@@ -16,7 +16,7 @@ use crate::keyboard::WinKeyCapture;
 use crate::launcher::WinLauncher;
 use crate::overlay::WinOverlay;
 use crate::pointer::WinPointer;
-use crate::selection::WinSelection;
+use crate::selection::{WinClipboard, WinSelection};
 use crate::shared::Shared;
 use crate::tray::WinTray;
 
@@ -45,6 +45,8 @@ impl PlatformInfo for WinInfo {
 /// The Windows backend: one adapter per platform trait, sharing a clock and the registered
 /// menu chords.
 pub struct WinPlatform {
+    /// Clock and menu chords shared by the adapters (for rebuilding one of them).
+    pub shared: Arc<Shared>,
     pub info: Arc<WinInfo>,
     pub hotkeys: Arc<WinHotkeys>,
     pub keys: Arc<WinKeyCapture>,
@@ -53,6 +55,7 @@ pub struct WinPlatform {
     pub displays: Arc<WinDisplays>,
     pub foreground: Arc<WinForeground>,
     pub selection: Arc<WinSelection>,
+    pub clipboard: Arc<WinClipboard>,
     pub injector: Arc<WinInjector>,
     pub launcher: Arc<WinLauncher>,
     pub tray: Arc<WinTray>,
@@ -65,6 +68,7 @@ impl WinPlatform {
     pub fn new() -> PlatformResult<Self> {
         let shared = Shared::new();
         Ok(Self {
+            shared: Arc::clone(&shared),
             info: Arc::new(WinInfo {
                 shared: Arc::clone(&shared),
             }),
@@ -75,6 +79,7 @@ impl WinPlatform {
             displays: Arc::new(WinDisplays),
             foreground: Arc::new(WinForeground),
             selection: Arc::new(WinSelection::new(&shared)),
+            clipboard: Arc::new(WinClipboard),
             injector: Arc::new(WinInjector::new(&shared)),
             launcher: Arc::new(WinLauncher),
             tray: Arc::new(WinTray::new(&shared)?),

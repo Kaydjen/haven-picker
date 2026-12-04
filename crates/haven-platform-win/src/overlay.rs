@@ -7,7 +7,7 @@ use std::ptr;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use haven_api::{
-    Overlay, PixelBuffer, Placement, PlatformError, PlatformEvent, PlatformResult, Rect,
+    Overlay, PixelBuffer, Placement, PlatformError, PlatformEvent, PlatformResult, Point, Rect,
     RequestId, Sink, Surface, UiEvent,
 };
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
@@ -181,6 +181,14 @@ impl Slot {
 
 struct State {
     slots: [Slot; SLOTS],
+    /// Sizes the renderer asked for (`Overlay::resize`); wins over the derived defaults.
+    sizes: [Option<(i32, i32)>; SLOTS],
+    /// Window of wheel level 0 as last shown: left, top, side.
+    wheel0: (i32, i32, i32),
+    /// Work area of the monitor of the last show.
+    work: Rect,
+    /// Set while the panel is shown alone: its centre point.
+    panel_anchor: Option<(f32, f32)>,
     veil: Slot,
     veil_alpha: u8,
     monitor: Option<RECT>,
@@ -293,7 +301,7 @@ impl State {
             return Err(PlatformError::new("invalid", "wheel level too deep"));
         }
         self.ensure_window(level)?;
-        let side = wheel_side(p.radius);
+        let side = self.sizes[level].map_or_else(|| wheel_side(p.radius), |s| s.0);
         self.ensure_dib(level, side, side)?;
         let x = (p.centre.x - side as f32 / 2.0).round() as i32;
         let y = (p.centre.y - side as f32 / 2.0).round() as i32;
@@ -304,7 +312,10 @@ impl State {
                 right: p.monitor.rect.right() as i32,
                 bottom: p.monitor.rect.bottom() as i32,
             });
-            self.prepare_panel(side, x, y, &p.monitor.work_area)?;
+            self.wheel0 = (x, y, side);
+            self.work = p.monitor.work_area;
+            self.panel_anchor = None;
+            self.prepare_panel(side)?;
         }
         self.apply_veil();
         let s = &mut self.slots[level];
@@ -322,21 +333,65 @@ impl State {
         Ok(())
     }
 
-    /// Sizes the panel buffer and puts the panel below the wheel (above when there is no room).
-    fn prepare_panel(&mut self, side: i32, x: i32, y: i32, work: &Rect) -> PlatformResult<()> {
+    /// Sizes the panel buffer (the renderer's size, else the derived default) and places it.
+    fn prepare_panel(&mut self, side: i32) -> PlatformResult<()> {
         self.ensure_window(SLOT_PANEL)?;
-        let (pw, ph) = panel_size(side);
+        let (pw, ph) = self.sizes[SLOT_PANEL].unwrap_or_else(|| panel_size(side));
         self.ensure_dib(SLOT_PANEL, pw, ph)?;
-        let bottom = work.bottom() as i32;
-        let below = y + side;
-        let py = if below + ph <= bottom { below } else { (y - ph).max(work.y as i32) };
-        let px = x.clamp(work.x as i32, (work.right() as i32 - pw).max(work.x as i32));
+        self.layout_panel();
+        Ok(())
+    }
+
+    /// Puts the panel below the wheel (above when there is no room), or around its anchor when
+    /// it is shown alone.
+    fn layout_panel(&mut self) {
+        let Some((pw, ph)) = self.bufs()[SLOT_PANEL].as_ref().map(|d| (d.w, d.h)) else {
+            return;
+        };
+        let work = self.work;
+        let (lo_x, hi_x) = (work.x as i32, (work.right() as i32 - pw).max(work.x as i32));
+        let (lo_y, hi_y) = (work.y as i32, (work.bottom() as i32 - ph).max(work.y as i32));
+        let (px, py) = if let Some((ax, ay)) = self.panel_anchor {
+            (
+                (ax as i32 - pw / 2).clamp(lo_x, hi_x),
+                (ay as i32 - ph / 2).clamp(lo_y, hi_y),
+            )
+        } else {
+            let (x, y, side) = self.wheel0;
+            let below = y + side;
+            let py = if below + ph <= work.bottom() as i32 {
+                below
+            } else {
+                (y - ph).max(lo_y)
+            };
+            (x.clamp(lo_x, hi_x), py)
+        };
         let s = &mut self.slots[SLOT_PANEL];
-        if s.visible && (s.x != px || s.y != py) {
-            place_window(s.hwnd(), px, py, pw, ph, false);
-        }
         s.x = px;
         s.y = py;
+        if s.visible {
+            place_window(s.hwnd(), px, py, pw, ph, false);
+        }
+    }
+
+    fn resize(&mut self, slot: usize, w: i32, h: i32) -> PlatformResult<()> {
+        let (w, h) = (w.max(1), h.max(1));
+        self.sizes[slot] = Some((w, h));
+        self.ensure_window(slot)?;
+        self.ensure_dib(slot, w, h)?;
+        if slot == SLOT_PANEL {
+            // The old frame no longer fits: the next commit is a full one.
+            self.slots[slot].committed = false;
+            self.layout_panel();
+        }
+        Ok(())
+    }
+
+    fn show_panel(&mut self, work: &Rect, anchor: (f32, f32)) -> PlatformResult<()> {
+        self.ensure_window(SLOT_PANEL)?;
+        self.work = *work;
+        self.panel_anchor = Some(anchor);
+        self.layout_panel();
         Ok(())
     }
 
@@ -355,6 +410,7 @@ impl State {
         self.veil.visible = false;
         self.veil_alpha = 0;
         self.regions.clear();
+        self.panel_anchor = None;
         self.set_panel_transparent(true);
     }
 
@@ -585,6 +641,10 @@ impl WinOverlay {
         let thread = LoopThread::spawn("haven-overlay", Arc::clone(&sink), shared.clock(), move || {
             State {
                 slots: [Slot::default(); SLOTS],
+                sizes: [None; SLOTS],
+                wheel0: (0, 0, 0),
+                work: Rect::default(),
+                panel_anchor: None,
                 veil: Slot::default(),
                 veil_alpha: 0,
                 monitor: None,
@@ -656,6 +716,32 @@ impl Overlay for WinOverlay {
     fn commit(&self, surface: Surface, dirty: Option<Rect>, alpha: u8) -> PlatformResult<()> {
         let slot = slot_of(surface)?;
         self.thread.call(move |s| s.commit(slot, dirty, alpha))?
+    }
+
+    fn resize(&self, surface: Surface, width: u32, height: u32) -> PlatformResult<()> {
+        let slot = slot_of(surface)?;
+        let (w, h) = (
+            i32::try_from(width).unwrap_or(i32::MAX),
+            i32::try_from(height).unwrap_or(i32::MAX),
+        );
+        self.thread.call(move |s| s.resize(slot, w, h))?
+    }
+
+    fn show_panel(&self, work_area: Rect, anchor: Point) -> PlatformResult<()> {
+        self.thread
+            .call(move |s| s.show_panel(&work_area, (anchor.x, anchor.y)))?
+    }
+
+    fn set_card_regions(&self, card: RequestId, buttons: &[(String, Rect)]) {
+        let regions = buttons
+            .iter()
+            .map(|(button, rect)| HitRegion {
+                rect: *rect,
+                card,
+                button: button.clone(),
+            })
+            .collect();
+        self.set_panel_regions(regions);
     }
 }
 

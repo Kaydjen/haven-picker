@@ -13,6 +13,7 @@ const TUNING: &[&str] = &[
     "flash_ms",
     "max_open_ms",
     "pointer_source",
+    "raw_scale",
     "reduce_motion",
     "same_hotkey",
 ];

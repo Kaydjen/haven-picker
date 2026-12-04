@@ -66,6 +66,8 @@ pub struct Tuning {
     pub flash_ms: u32,
     pub max_open_ms: u32,
     pub pointer_source: PointerSource,
+    /// Pixels per raw mouse count when the pointer comes from Raw Input (design U2).
+    pub raw_scale: f32,
     pub reduce_motion: bool,
     pub same_hotkey: SameHotkey,
 }
@@ -81,6 +83,7 @@ impl Default for Tuning {
             flash_ms: 110,
             max_open_ms: 120_000,
             pointer_source: PointerSource::Auto,
+            raw_scale: 1.0,
             reduce_motion: false,
             same_hotkey: SameHotkey::Close,
         }

@@ -43,7 +43,7 @@ pub use payload::{
     Placement, PointerCmd, TimerSpec, Toast, ToastKind, TrayLevel, TrayStatus,
 };
 pub use platform::{
-    Displays, EnvWatch, Foreground, HotkeyHost, Injector, KeyCapture, Launcher, Overlay,
+    Clipboard, Displays, EnvWatch, Foreground, HotkeyHost, Injector, KeyCapture, Launcher, Overlay,
     PixelBuffer, PlatformError, PlatformInfo, PlatformResult, PointerFeed, SelectionReader,
     Surface, Tray,
 };

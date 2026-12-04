@@ -1,26 +1,20 @@
-//! The running instance: loads the config, serves the pipe, reloads on change, stays until `quit`.
+//! The running instance: single-instance lock, config load, the owner thread with everything it
+//! drives, the pipe, the config watcher. `run` uses the real platform; `run_with` takes any
+//! backend (tests, `--headless`).
 
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::Duration;
 
-use haven_api::{Config, Issue, Os, Severity};
-use haven_config::io::{ConfigDirs, ConfigEvent, Source, load, watch};
-use serde_json::json;
+use haven_api::Os;
+use haven_config::io::{ConfigDirs, ConfigEvent, load, watch};
 
+use crate::backend::Backend;
 use crate::error::AppError;
+use crate::inbox::{Inbound, Inbox, Trace};
 use crate::instance::{InstanceId, InstanceLock, PlatformLock};
-use crate::ipc::{IpcServer, Request, Response};
-use crate::state::{Snapshot, to_json};
-
-pub enum Event {
-    Command {
-        request: Request,
-        reply: Sender<Response>,
-    },
-    ConfigChanged,
-}
+use crate::ipc::IpcServer;
+use crate::owner::{Owner, OwnerInit};
 
 #[derive(Debug, Clone)]
 pub struct RunOptions {
@@ -28,6 +22,10 @@ pub struct RunOptions {
     pub instance: InstanceId,
     pub os: Os,
     pub debounce: Duration,
+    /// Log the time from each hotkey to the first frame handed to the OS (`--trace-latency`).
+    pub trace_latency: bool,
+    /// Wait before plugins that want it start in the background.
+    pub prestart_delay: Duration,
 }
 
 impl RunOptions {
@@ -37,6 +35,8 @@ impl RunOptions {
             instance,
             os: Os::current(),
             debounce: Duration::from_millis(150),
+            trace_latency: false,
+            prestart_delay: Duration::from_secs(10),
         }
     }
 }
@@ -49,143 +49,72 @@ pub enum RunOutcome {
     AlreadyRunning,
 }
 
-struct Runtime {
-    dirs: ConfigDirs,
-    os: Os,
-    config: Config,
-    source: Source,
-    issues: Vec<Issue>,
-    open_menu: Option<String>,
-    reload_pending: bool,
-}
-
-impl Runtime {
-    fn reload(&mut self) {
-        let loaded = load(&self.dirs, self.os);
-        log_issues(&loaded.issues);
-        tracing::info!(source = ?loaded.source, menus = loaded.config.menus.len(), "config loaded");
-        self.config = loaded.config;
-        self.source = loaded.source;
-        self.issues = loaded.issues;
-        self.reload_pending = false;
-        if let Some(open) = &self.open_menu {
-            if self
-                .config
-                .menus
-                .get(open)
-                .is_none_or(|m| m.disabled.is_some())
-            {
-                self.open_menu = None;
-            }
-        }
-    }
-
-    /// A reload while a menu is open waits until it closes.
-    fn request_reload(&mut self) -> bool {
-        if self.open_menu.is_some() {
-            self.reload_pending = true;
-            false
-        } else {
-            self.reload();
-            true
-        }
-    }
-
-    fn handle(&mut self, request: Request) -> (Response, bool) {
-        match request {
-            Request::Open { menu } => (self.toggle(&menu), false),
-            Request::State => (Response::ok(self.snapshot()), false),
-            Request::Reload => {
-                let applied = self.request_reload();
-                let data = json!({ "applied": applied, "deferred": !applied, "source": self.source, "issues": self.issues.len() });
-                (Response::ok(data), false)
-            }
-            Request::Quit => (Response::ok(json!({ "quitting": true })), true),
-        }
-    }
-
-    fn toggle(&mut self, menu: &str) -> Response {
-        let Some(found) = self.config.menus.get(menu) else {
-            return Response::err(format!("unknown menu `{menu}`"));
-        };
-        if let Some(reason) = &found.disabled {
-            return Response::err(format!("menu `{menu}` is disabled: {reason}"));
-        }
-        let action = if self.open_menu.as_deref() == Some(menu) {
-            self.open_menu = None;
-            "closed"
-        } else {
-            self.open_menu = Some(menu.to_owned());
-            "opened"
-        };
-        tracing::info!(menu, action, "open command");
-        if self.open_menu.is_none() && self.reload_pending {
-            self.reload();
-        }
-        Response::ok(json!({ "action": action, "menu": menu, "open_menu": self.open_menu }))
-    }
-
-    fn snapshot(&self) -> serde_json::Value {
-        to_json(&Snapshot {
-            config_dir: &self.dirs.config_dir,
-            config: &self.config,
-            source: self.source,
-            issues: &self.issues,
-            open_menu: self.open_menu.as_deref(),
-            reload_pending: self.reload_pending,
-        })
-    }
-}
-
-fn log_issues(issues: &[Issue]) {
-    for issue in issues {
-        match issue.severity {
-            Severity::Error => tracing::error!("config: {issue}"),
-            Severity::Warning => tracing::warn!("config: {issue}"),
-        }
-    }
-}
-
-/// Run an instance until it receives `quit`. Blocks the calling thread.
+/// Run an instance on the real platform until it receives `quit`. Blocks the calling thread.
+#[cfg(windows)]
 pub fn run(options: &RunOptions) -> Result<RunOutcome, AppError> {
+    // The lock comes first: a second start must not touch the desktop.
+    let Some(lock) = <PlatformLock as InstanceLock>::acquire(&options.instance)? else {
+        tracing::info!("another instance is already running; nothing to do");
+        return Ok(RunOutcome::AlreadyRunning);
+    };
+    let backend = Backend::windows().map_err(|e| AppError::Platform(e.to_string()))?;
+    let outcome = serve(options, backend);
+    drop(lock);
+    outcome
+}
+
+/// Without a real backend there is nothing to run.
+#[cfg(not(windows))]
+pub fn run(options: &RunOptions) -> Result<RunOutcome, AppError> {
+    run_with(options, Backend::headless())
+}
+
+/// Run an instance with the given backend until it receives `quit`.
+pub fn run_with(options: &RunOptions, backend: Backend) -> Result<RunOutcome, AppError> {
     let Some(_lock) = <PlatformLock as InstanceLock>::acquire(&options.instance)? else {
         tracing::info!("another instance is already running; nothing to do");
         return Ok(RunOutcome::AlreadyRunning);
     };
+    serve(options, backend)
+}
 
+fn serve(options: &RunOptions, backend: Backend) -> Result<RunOutcome, AppError> {
     let dirs = ConfigDirs::new(&options.config_dir);
     let loaded = load(&dirs, options.os);
-    log_issues(&loaded.issues);
     tracing::info!(
         source = ?loaded.source,
         menus = loaded.config.menus.len(),
         dir = %dirs.config_dir.display(),
         "haven started"
     );
-    let mut runtime = Runtime {
-        dirs,
+
+    let (inbox, rx) = Inbox::channel();
+    let trace = Trace::new(options.trace_latency);
+    let mut owner = Owner::new(OwnerInit {
+        backend,
+        inbox: inbox.clone(),
+        rx,
+        dirs: dirs.clone(),
         os: options.os,
-        config: loaded.config,
-        source: loaded.source,
-        issues: loaded.issues,
-        open_menu: None,
-        reload_pending: false,
-    };
+        trace,
+        prestart_delay: options.prestart_delay,
+    })
+    .map_err(AppError::Start)?;
+    let server = IpcServer::start(&options.instance, inbox.clone())?;
+    owner.boot(loaded);
 
-    let (events_tx, events) = mpsc::channel();
-    let server = IpcServer::start(&options.instance, events_tx.clone())?;
-
-    // Keep the watcher alive for the whole run.
+    // Keep the watcher alive for the whole run. It reads and parses on its own thread; the owner
+    // only applies the result.
     let _watcher = match watch(&options.config_dir, options.debounce) {
         Ok((watcher, rx)) => {
-            let tx = events_tx.clone();
+            let tx: Inbox = inbox.clone();
+            let os = options.os;
             let _ = thread::Builder::new()
-                .name("config-events".into())
+                .name("haven-config".into())
                 .spawn(move || {
                     while let Ok(ConfigEvent::Changed) = rx.recv() {
-                        if tx.send(Event::ConfigChanged).is_err() {
-                            break;
-                        }
+                        tracing::info!("config.toml changed");
+                        tx.post(Inbound::Config(Box::new(load(&dirs, os))));
                     }
                 });
             Some(watcher)
@@ -195,25 +124,9 @@ pub fn run(options: &RunOptions) -> Result<RunOutcome, AppError> {
             None
         }
     };
-    drop(events_tx);
+    drop(inbox);
 
-    while let Ok(event) = events.recv() {
-        match event {
-            Event::ConfigChanged => {
-                tracing::info!("config.toml changed");
-                runtime.request_reload();
-            }
-            Event::Command { request, reply } => {
-                let (response, quit) = runtime.handle(request);
-                let _ = reply.send(response);
-                if quit {
-                    break;
-                }
-            }
-        }
-    }
-
-    tracing::info!("haven stopping");
+    owner.run();
     server.shutdown();
     Ok(RunOutcome::Quit)
 }
