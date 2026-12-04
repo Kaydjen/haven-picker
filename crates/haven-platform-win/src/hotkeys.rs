@@ -76,6 +76,7 @@ impl State {
         if let Some(old) = self.held.take() {
             self.emit(old.menu, HotkeyEdge::Released);
         }
+        self.shared.set_active_chord(Some(chord));
         self.emit(menu.clone(), HotkeyEdge::Pressed);
         // One check right here covers a tap shorter than any setup.
         if chord_held(chord) {

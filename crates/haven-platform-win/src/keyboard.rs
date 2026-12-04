@@ -190,6 +190,7 @@ impl State {
     fn disarm(&mut self) {
         self.remove();
         self.filter = None;
+        self.shared.set_active_chord(None);
         CTX.with(|c| *c.borrow_mut() = None);
     }
 }
