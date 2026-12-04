@@ -1,0 +1,21 @@
+# Declarative plugin: a manifest only, no resident process and no executable. Its actions use
+# the same shapes as slots in config.toml. A one-shot search command (JSON lines on stdout)
+# could be added under [search]; this example has none.
+id = "demo-declarative"
+name = "Demo (declarative)"
+version = "0.1.0"
+protocol_version = 0
+kind = "declarative"
+keyword = "dd"
+
+[[actions]]
+id = "docs"
+label = "Open the docs"
+glyph = "D"
+action = { type = "open", target = "https://example.com" }
+
+[[actions]]
+id = "say-hello"
+label = "Say hello"
+glyph = "H"
+action = { type = "run", exe = "cmd", args = ["/c", "echo", "hello"], window = "hidden", stdout = "toast" }

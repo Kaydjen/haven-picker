@@ -221,6 +221,12 @@ name = "haven-host"
 version = "0.1.0"
 dependencies = [
  "haven-protocol",
+ "libc",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "toml",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -237,6 +243,8 @@ name = "haven-plugin-demo"
 version = "0.1.0"
 dependencies = [
  "haven-plugin-sdk",
+ "serde_json",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -244,11 +252,17 @@ name = "haven-plugin-sdk"
 version = "0.1.0"
 dependencies = [
  "haven-protocol",
+ "serde_json",
 ]
 
 [[package]]
 name = "haven-protocol"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "toml",
+]
 
 [[package]]
 name = "haven-testkit"
@@ -257,7 +271,10 @@ dependencies = [
  "haven-api",
  "haven-core",
  "haven-host",
+ "haven-protocol",
  "haven-ui",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
