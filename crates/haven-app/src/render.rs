@@ -271,6 +271,7 @@ impl Render {
 
     fn step(&mut self, cmds: Vec<RenderCmd>, view: Option<Box<View>>) {
         let b = self.backend.get();
+        let builds_before = self.wheel.as_ref().map_or(0, |w| w.cache_stats().builds);
         let mut touched = view.is_some();
         for c in cmds {
             touched = true;
@@ -287,6 +288,10 @@ impl Render {
             }
         } else if let Some((menu, dpi)) = self.prewarm.pop_front() {
             self.warm(&menu, dpi);
+        }
+        let built = self.wheel.as_ref().is_some_and(|w| w.cache_stats().builds > builds_before);
+        if built {
+            self.release_fonts();
         }
     }
 
@@ -415,6 +420,17 @@ impl Render {
             out.dynamic.dot = Point::new(c.x + (d.x - c.x) / k, c.y + (d.y - c.y) / k);
         }
         out
+    }
+
+    /// Layers are built; the bold face and the fallbacks are parsed again when the next build
+    /// needs them.
+    fn release_fonts(&self) {
+        if self.prewarm.is_empty()
+            && let Some(f) = &self.fonts
+            && f.has_idle_to_release()
+        {
+            f.release_idle();
+        }
     }
 
     /// Builds the trail looks the last frame asked for and draws again with them.

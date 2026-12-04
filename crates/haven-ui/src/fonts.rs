@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use fontdue::{Font, FontSettings};
 use tiny_skia::Pixmap;
@@ -102,23 +102,60 @@ impl fmt::Display for FontError {
 
 impl std::error::Error for FontError {}
 
-/// A fallback font for glyphs the primary family lacks. Parsing a big symbol font costs tens of
-/// megabytes, so it is parsed on the first character that needs it, and shared by the regular
-/// and the bold chain.
-struct Fallback {
-    bytes: Vec<u8>,
-    font: OnceLock<Option<Font>>,
+/// A font parsed on demand and dropped by [`Fonts::release_idle`]: a parsed font costs 5 to 15
+/// times its file in memory, and the bold face and the symbol fallback are needed only while
+/// layers are built (or when a glyph is missing).
+struct Lazy {
+    bytes: Arc<Vec<u8>>,
+    slot: Mutex<Option<Arc<Font>>>,
 }
 
-impl Fallback {
-    fn font(&self) -> Option<&Font> {
-        self.font.get_or_init(|| parse(&self.bytes).ok()).as_ref()
+impl Lazy {
+    fn new(bytes: Arc<Vec<u8>>) -> Self {
+        Self {
+            bytes,
+            slot: Mutex::new(None),
+        }
+    }
+
+    fn get(&self) -> Option<Arc<Font>> {
+        let mut g = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+        if g.is_none() {
+            *g = parse(&self.bytes).ok().map(Arc::new);
+        }
+        g.clone()
+    }
+
+    fn release(&self) {
+        *self.slot.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    fn loaded(&self) -> bool {
+        self.slot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
     }
 }
 
+enum Primary {
+    Resident(Arc<Font>),
+    /// The bold face, and the regular one to draw with if the bold bytes do not parse.
+    Lazy(Lazy, Arc<Font>),
+}
+
 struct Chain {
-    primary: Font,
-    fallbacks: Vec<Arc<Fallback>>,
+    primary: Primary,
+    fallbacks: Vec<Arc<Lazy>>,
+}
+
+impl Chain {
+    fn primary(&self) -> Arc<Font> {
+        match &self.primary {
+            Primary::Resident(f) => Arc::clone(f),
+            Primary::Lazy(l, regular) => l.get().unwrap_or_else(|| Arc::clone(regular)),
+        }
+    }
 }
 
 /// Regular and bold chains (primary family first, then fallbacks for missing glyphs).
@@ -156,29 +193,26 @@ impl Fonts {
             .font_bytes(family, false)
             .ok_or_else(|| FontError(format!("no font '{family}'")))?;
         let bld = src.font_bytes(family, true).unwrap_or_else(|| reg.clone());
-        let fallbacks: Vec<Arc<Fallback>> = fallbacks
+        let fallbacks: Vec<Arc<Lazy>> = fallbacks
             .iter()
             .filter_map(|fb| src.font_bytes(fb, false))
-            .map(|bytes| {
-                Arc::new(Fallback {
-                    bytes,
-                    font: OnceLock::new(),
-                })
-            })
+            .map(|bytes| Arc::new(Lazy::new(Arc::new(bytes))))
             .collect();
+        let (reg, bld) = (Arc::new(reg), Arc::new(bld));
+        let regular_font = Arc::new(parse(&reg)?);
         let regular = Chain {
-            primary: parse(&reg)?,
+            primary: Primary::Resident(Arc::clone(&regular_font)),
             fallbacks: fallbacks.clone(),
         };
         let bold = Chain {
-            primary: parse(&bld)?,
+            primary: Primary::Lazy(Lazy::new(Arc::clone(&bld)), regular_font),
             fallbacks,
         };
         Ok(Self {
             regular,
             bold,
-            primary_regular: Arc::new(reg),
-            primary_bold: Arc::new(bld),
+            primary_regular: reg,
+            primary_bold: bld,
             family: family.to_owned(),
         })
     }
@@ -199,17 +233,36 @@ impl Fonts {
         if bold { &self.bold } else { &self.regular }
     }
 
-    fn face(&self, c: char, bold: bool) -> &Font {
+    /// The font that draws `c` (the primary one when no font has the glyph).
+    fn face(&self, c: char, bold: bool) -> Arc<Font> {
         let chain = self.chain(bold);
-        if chain.primary.lookup_glyph_index(c) != 0 {
-            return &chain.primary;
+        let primary = chain.primary();
+        if primary.lookup_glyph_index(c) != 0 {
+            return primary;
         }
         chain
             .fallbacks
             .iter()
-            .filter_map(|f| f.font())
+            .filter_map(|f| f.get())
             .find(|f| f.lookup_glyph_index(c) != 0)
-            .unwrap_or(&chain.primary)
+            .unwrap_or(primary)
+    }
+
+    /// Drops the parsed bold face and fallbacks (they are parsed again when needed). Call when
+    /// the layers are built and nothing asks for them for a while.
+    pub fn release_idle(&self) {
+        if let Primary::Lazy(l, _) = &self.bold.primary {
+            l.release();
+        }
+        for f in &self.regular.fallbacks {
+            f.release();
+        }
+    }
+
+    /// Whether something that [`Self::release_idle`] would drop is parsed now.
+    pub fn has_idle_to_release(&self) -> bool {
+        let bold = matches!(&self.bold.primary, Primary::Lazy(l, _) if l.loaded());
+        bold || self.regular.fallbacks.iter().any(|f| f.loaded())
     }
 
     pub fn advance(&self, c: char, px: f32, bold: bool) -> f32 {
@@ -243,7 +296,7 @@ impl Fonts {
     /// Distance from the baseline up to the visual centre of lower-case text.
     pub fn centre_shift(&self, px: f32, bold: bool) -> f32 {
         self.chain(bold)
-            .primary
+            .primary()
             .horizontal_line_metrics(px)
             .map_or(px * 0.35, |m| f32::midpoint(m.ascent, m.descent))
     }
