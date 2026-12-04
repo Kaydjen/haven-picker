@@ -8,7 +8,7 @@
 //! cursor is hidden, and when none arrives for [`STALE`] the cursor thread shows the cursor by
 //! itself.
 //!
-//! Hide saves a copy of each of the 13 system cursors and puts a transparent one in their place;
+//! Hide saves a copy of each of the 16 system cursors and puts a transparent one in their place;
 //! show puts the copies back (or, when that fails, reloads the user's cursor scheme). All of it
 //! runs on one thread of its own; show is posted and not waited for, so launching an action is
 //! not delayed by it.
@@ -96,7 +96,8 @@ impl Watchdog {
 
 /// The system cursors that are swapped (the `OCR_*` ids; `LoadCursor` takes the same numbers
 /// as `IDC_*`).
-const CURSOR_IDS: [u32; 13] = [
+/// Help, pin and person have no `OCR_*` name in the bindings; Windows 10 and later have them.
+const CURSOR_IDS: [u32; 16] = [
     OCR_NORMAL,
     OCR_IBEAM,
     OCR_WAIT,
@@ -110,6 +111,9 @@ const CURSOR_IDS: [u32; 13] = [
     OCR_NO,
     OCR_HAND,
     OCR_APPSTARTING,
+    32651, // help
+    32671, // pin
+    32672, // person
 ];
 
 /// Reloads the user's cursor scheme from the registry: every swapped cursor is back. Safe to
@@ -448,11 +452,11 @@ mod tests {
     }
 
     #[test]
-    fn there_are_13_distinct_cursor_ids() {
+    fn there_are_16_distinct_cursor_ids() {
         let mut ids = CURSOR_IDS.to_vec();
         ids.sort_unstable();
         ids.dedup();
-        assert_eq!(ids.len(), 13);
+        assert_eq!(ids.len(), 16);
     }
 
     #[test]
