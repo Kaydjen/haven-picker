@@ -244,9 +244,10 @@ impl LayerCache {
         self.map.clear();
     }
 
-    /// Returns the cached layers or builds them. Older revisions of the same menu and DPI are
-    /// dropped at once (they can never be asked for again); then the LRU cap is enforced, never
-    /// evicting the entry just returned.
+    /// Returns the cached layers or builds them. Older revisions of the same wheel (same menu,
+    /// DPI and wheel identity, the high half of `slot_rev`) and everything of an older theme
+    /// revision are dropped at once (they can never be asked for again); wheels of other levels
+    /// of the menu stay. Then the LRU cap is enforced, never evicting the entry just returned.
     pub fn get_or_build(
         &mut self,
         key: &CacheKey,
@@ -261,7 +262,11 @@ impl LayerCache {
         let stale: Vec<CacheKey> = self
             .map
             .keys()
-            .filter(|k| k.menu == key.menu && k.dpi_bits == key.dpi_bits)
+            .filter(|k| {
+                k.menu == key.menu
+                    && k.dpi_bits == key.dpi_bits
+                    && (k.theme_rev != key.theme_rev || k.slot_rev >> 32 == key.slot_rev >> 32)
+            })
             .cloned()
             .collect();
         for k in stale {
@@ -317,6 +322,22 @@ mod tests {
 
     fn key(m: &str, dpi: f32, t: u64, s: u64) -> CacheKey {
         CacheKey::new(&MenuId::new(m), dpi, t, s)
+    }
+
+    #[test]
+    fn levels_of_one_menu_do_not_evict_each_other() {
+        let mut c = LayerCache::new(1000);
+        let (parent, child) = (key("a", 1.0, 1, 7 << 32), key("a", 1.0, 1, 9 << 32));
+        c.get_or_build(&parent, || dummy(10));
+        c.get_or_build(&child, || dummy(10));
+        assert_eq!(c.stats().entries, 2);
+        // a newer revision of the child replaces only the child's old one
+        c.get_or_build(&key("a", 1.0, 1, (9 << 32) | 1), || dummy(10));
+        assert_eq!(c.stats().entries, 2);
+        assert!(c.contains(&parent));
+        // a new theme revision drops them all
+        c.get_or_build(&key("a", 1.0, 2, 7 << 32), || dummy(10));
+        assert_eq!(c.stats().entries, 1);
     }
 
     #[test]

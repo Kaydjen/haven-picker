@@ -478,7 +478,7 @@ impl State {
             .iter()
             .map(|s| s.dim.as_ref().map_or(0, |d| mix_rev(&[d.kind as u64 + 1])))
             .collect();
-        view.slot_rev = mix_rev(&[view.slot_rev, mix_rev(&dims)]);
+        view.slot_rev = (view.slot_rev & !0xFFFF_FFFF) | (mix_rev(&dims) & 0xFFFF_FFFF);
         Arc::new(view)
     }
 

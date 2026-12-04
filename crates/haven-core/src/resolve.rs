@@ -230,7 +230,8 @@ fn build_wheel(slots: &[Slot], p: &WheelParams<'_>, depth: usize) -> Wheel {
         view: Arc::new(MenuView {
             id: p.id.clone(),
             theme_rev: p.rev,
-            slot_rev: mix_rev(&[p.rev, p.path]),
+            // high half: which wheel (level) of the menu; low half: revision of its look
+            slot_rev: mix_rev(&[p.path]) << 32,
             theme: p.theme.clone(),
             scale: p.scale,
             inner: p.inner,

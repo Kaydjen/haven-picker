@@ -231,7 +231,8 @@ pub fn trail_view(menu: &MenuView) -> MenuView {
         s.icon = None;
         s.quick_key = None;
     }
-    m.slot_rev = m.slot_rev.rotate_left(17) ^ 0x7472_6169_6c00_0001;
+    // another wheel identity (high half), the same look revision (low half)
+    m.slot_rev ^= 0x7472_6169 << 32;
     m
 }
 
