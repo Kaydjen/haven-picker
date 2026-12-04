@@ -186,6 +186,15 @@ fn parent_levels_are_faded_by_constant_alpha_without_animation() {
     assert!(p.has_accent(), "the chosen slot of the parent stays lit");
     let again = w.frame_level(&v, 0, 1016, &mut p.pb());
     assert!(again.dirty.is_none(), "trail is not redrawn");
+    // the label-free look of the parent was not ready: it is asked for once, then used
+    let pending = w.take_pending_trail();
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].slots.iter().all(|s| s.label.is_empty()));
+    w.prepare(&pending[0]);
+    let after = w.frame_level(&v, 0, 1032, &mut p.pb());
+    assert!(after.dirty.is_some(), "redrawn with the quiet look");
+    let rest = w.take_pending_trail();
+    assert_eq!(rest.len(), 0);
     let mut c = Buf::new(side, side);
     let f1 = w.frame(&v, 1000, &mut c.pb());
     assert_eq!(f1.alpha, 255);

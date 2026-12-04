@@ -935,6 +935,7 @@ pub struct WheelRenderer {
     icons: Box<dyn IconSource>,
     cache: LayerCache,
     levels: Vec<Level>,
+    pending_trail: Vec<Arc<MenuView>>,
     reduce_motion: bool,
     flash_ms: u32,
 }
@@ -946,6 +947,7 @@ impl WheelRenderer {
             icons,
             cache: LayerCache::new(DEFAULT_CAP_BYTES),
             levels: Vec::new(),
+            pending_trail: Vec::new(),
             reduce_motion: false,
             flash_ms: 110,
         }
@@ -972,13 +974,15 @@ impl WheelRenderer {
         &self.fonts
     }
 
-    /// Builds the layers of `menu` and, when it has submenus, of its trail look (what it turns
-    /// into behind a nested wheel) so neither is built while the menu is open.
+    /// Builds the layers of `menu` ahead of the first frame.
     pub fn prewarm(&mut self, menu: &MenuView) {
         self.prepare(menu);
-        if menu.slots.iter().any(|s| s.has_children) {
-            self.prepare(&trail_view(menu));
-        }
+    }
+
+    /// Trail looks that were wanted but not built yet (the parent was drawn with its labels
+    /// meanwhile). The caller builds them with [`Self::prepare`] and draws the frame again.
+    pub fn take_pending_trail(&mut self) -> Vec<Arc<MenuView>> {
+        std::mem::take(&mut self.pending_trail)
     }
 
     /// Builds (or fetches) the layers of `menu` ahead of the first frame.
@@ -1050,8 +1054,20 @@ impl WheelRenderer {
             };
         };
 
+        // A parent behind a nested wheel is drawn without labels. Its look is built on first
+        // need, not ahead (it would double the memory of every menu with submenus); until it
+        // exists the parent keeps its normal look.
         let menu = if level < active {
-            Arc::new(trail_view(&menu))
+            let tv = Arc::new(trail_view(&menu));
+            let key = CacheKey::new(&tv.id, tv.scale, tv.theme_rev, tv.slot_rev);
+            if self.cache.contains(&key) {
+                tv
+            } else {
+                if !self.pending_trail.iter().any(|p| p.slot_rev == tv.slot_rev && p.id == tv.id) {
+                    self.pending_trail.push(tv);
+                }
+                menu
+            }
         } else {
             menu
         };

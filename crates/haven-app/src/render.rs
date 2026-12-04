@@ -280,7 +280,8 @@ impl Render {
             self.set_view(*v);
         }
         if touched || self.animating {
-            let committed = self.frame(&b);
+            let mut committed = self.frame(&b);
+            committed |= self.settle_trail(&b);
             if committed || self.animating {
                 pace(&b);
             }
@@ -416,10 +417,27 @@ impl Render {
         out
     }
 
+    /// Builds the trail looks the last frame asked for and draws again with them.
+    fn settle_trail(&mut self, b: &Backend) -> bool {
+        let Some(w) = &mut self.wheel else {
+            return false;
+        };
+        let pending = w.take_pending_trail();
+        if pending.is_empty() {
+            return false;
+        }
+        for m in &pending {
+            w.prepare(m);
+        }
+        self.frame(b)
+    }
+
     fn warm(&mut self, menu: &Arc<MenuView>, dpi: f32) {
         let m = self.derive(menu, dpi);
         if let Some(w) = &mut self.wheel {
             w.prewarm(&m);
+            let st = w.cache_stats();
+            tracing::debug!(target: "render", "prewarm: {} layer sets, {} bytes", st.entries, st.bytes);
         }
     }
 
