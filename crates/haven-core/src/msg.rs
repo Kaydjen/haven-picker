@@ -49,10 +49,12 @@ pub enum PluginFact {
     Error { req: RequestId, msg: String },
     /// The host gave up waiting for a request.
     Timeout { req: RequestId },
-    /// Rows of one `search.query` answer.
+    /// One batch of rows of a `search.query` answer. A plugin may send several; `done` marks
+    /// its last (possibly empty) one.
     SearchItems {
         search: SearchId,
         items: Vec<SearchRow>,
+        done: bool,
     },
 }
 

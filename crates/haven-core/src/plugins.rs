@@ -222,7 +222,11 @@ impl State {
             PluginFact::Response { req } => self.on_response(&id, req),
             PluginFact::Error { req, msg } => self.on_plugin_error(&id, req, &msg),
             PluginFact::Timeout { req } => self.on_request_timeout(&id, req),
-            PluginFact::SearchItems { search, items } => self.search_items(&id, search, items),
+            PluginFact::SearchItems {
+                search,
+                items,
+                done,
+            } => self.search_items(&id, search, items, done),
         }
     }
 

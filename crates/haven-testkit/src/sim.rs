@@ -277,7 +277,19 @@ impl Sim {
         self.plugin_fact(plugin, PluginFact::Exited { code: Some(1) })
     }
 
+    /// The whole answer of a plugin in one batch (the last one).
     pub fn search_items(&mut self, plugin: &str, search: SearchId, titles: &[&str]) -> Vec<Effect> {
+        self.search_batch(plugin, search, titles, true)
+    }
+
+    /// One batch of an answer; `done` marks the plugin's last.
+    pub fn search_batch(
+        &mut self,
+        plugin: &str,
+        search: SearchId,
+        titles: &[&str],
+        done: bool,
+    ) -> Vec<Effect> {
         let items = titles
             .iter()
             .map(|t| SearchRow {
@@ -288,7 +300,12 @@ impl Sim {
                 dim: false,
             })
             .collect();
-        self.plugin_fact(plugin, PluginFact::SearchItems { search, items })
+        self.plugin_fact(plugin, PluginFact::SearchItems {
+                search,
+                items,
+                done,
+            },
+        )
     }
 
     pub fn selection_done(&mut self, request: RequestId, text: &str) -> Vec<Effect> {

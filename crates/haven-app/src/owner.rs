@@ -16,7 +16,9 @@ use haven_api::{
     View, ViewMode, filter_key,
 };
 use haven_config::io::{ConfigDirs, Loaded, Source, load};
-use haven_core::{Context, Effect, MenuMode, Msg, PluginEffectPlaceholder, PluginFact, State, update};
+use haven_core::{
+    Context, Effect, MenuMode, Msg, PluginCall, PluginEffectPlaceholder, PluginFact, State, update,
+};
 use haven_host::Host;
 use haven_protocol::host_api::{HostRequest, MenuItem};
 use haven_protocol::rpc::{Id, RpcError};
@@ -774,6 +776,10 @@ impl Owner {
             }
             PluginEffectPlaceholder::Call { plugin, req, call } => {
                 let fg = self.foreground.as_ref().map(|f| f.exe.clone());
+                if let PluginCall::Search { search, .. } = &call {
+                    // the rows of the search before the previous one are gone from the screen
+                    self.bridge.forget_search(search.0.saturating_sub(1));
+                }
                 match self.bridge.call(&plugin, req, call, fg) {
                     CallOut::Sent => {}
                     CallOut::Perform(spec) => {

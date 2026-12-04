@@ -164,12 +164,14 @@ impl State {
         }
     }
 
-    /// Rows from one plugin. Stale ids are dropped; later answers go below, never above.
+    /// One batch of rows from one plugin. Stale ids are dropped. Rows only ever go below the
+    /// ones already shown, so the selected row never moves; `done` ends the plugin's part.
     pub(crate) fn search_items(
         &mut self,
         plugin: &PluginId,
         search: SearchId,
         items: Vec<SearchRow>,
+        done: bool,
     ) {
         let Some(s) = self.search.as_mut() else {
             return;
@@ -178,29 +180,31 @@ impl State {
         if s.current != Some(search) || !s.pending.contains(plugin) {
             return;
         }
-        s.pending.retain(|p| p != plugin);
-        let rows = items
-            .into_iter()
-            .take(PLUGIN_ROW_CAP)
-            .enumerate()
-            .map(|(item, mut row)| {
-                row.plugin = plugin.to_string();
-                Row {
-                    plugin: plugin.clone(),
-                    item,
-                    search,
-                    item_view: row,
-                }
-            });
         let first = !s.fresh;
         if first {
             s.rows.clear();
             s.selected = 0;
             s.fresh = true;
         }
+        let have = s.rows.iter().filter(|r| &r.plugin == plugin).count();
+        let room = PLUGIN_ROW_CAP.saturating_sub(have);
+        let rows = items.into_iter().take(room).enumerate().map(|(i, mut row)| {
+            row.plugin = plugin.to_string();
+            Row {
+                plugin: plugin.clone(),
+                item: have + i,
+                search,
+                item_view: row,
+            }
+        });
         s.rows.extend(rows);
+        if done {
+            s.pending.retain(|p| p != plugin);
+        }
         let launch = s.enter_pending && !s.rows.is_empty();
-        self.drop_search_request(plugin, search);
+        if done {
+            self.drop_search_request(plugin, search);
+        }
         if first {
             self.cancel_timer(&TimerKind::SearchRows(search));
         }

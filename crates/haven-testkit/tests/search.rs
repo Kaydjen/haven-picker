@@ -130,6 +130,55 @@ fn rows_appear_on_the_first_answer_and_later_ones_go_below() {
 }
 
 #[test]
+fn batches_of_one_plugin_stream_in_below_and_never_move_the_selection() {
+    each_caps(|caps| {
+        let mut s = search_sim(caps);
+        let id = start(&mut s, "x");
+        s.search_batch("a", id, &["a1", "a2"], false);
+        assert_eq!(titles(&s), vec!["a1", "a2"]);
+        s.key(KeyName::Up);
+        assert_eq!(selected(&s), Some(1));
+        // the same plugin sends more, another plugin answers in between
+        s.search_batch("b", id, &["b1"], false);
+        s.search_batch("a", id, &["a3", "a4"], false);
+        assert_eq!(titles(&s), vec!["a1", "a2", "b1", "a3", "a4"]);
+        assert_eq!(selected(&s), Some(1));
+        s.search_batch("a", id, &[], true);
+        s.search_batch("b", id, &["b2"], true);
+        assert_eq!(titles(&s), vec!["a1", "a2", "b1", "a3", "a4", "b2"]);
+        assert_eq!(selected(&s), Some(1));
+        // after `done` a plugin's late rows are dropped
+        s.search_batch("a", id, &["late"], false);
+        assert_eq!(titles(&s).len(), 6);
+    });
+}
+
+#[test]
+fn row_indexes_continue_across_batches() {
+    each_caps(|caps| {
+        let mut s = search_sim(caps);
+        let id = start(&mut s, "x");
+        s.search_batch("a", id, &["a1", "a2"], false);
+        s.search_batch("a", id, &["a3"], true);
+        // the third row of `a` is item 2 of its answer
+        s.key(KeyName::Up);
+        s.key(KeyName::Up);
+        let fx = s.key(KeyName::Enter);
+        let calls: Vec<_> = Sim::plugin_effects(&fx)
+            .into_iter()
+            .filter_map(|p| match p {
+                Fx::Call {
+                    call: PluginCall::Activate { item, .. },
+                    ..
+                } => Some(item),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(calls, vec![2]);
+    });
+}
+
+#[test]
 fn old_rows_stay_until_the_new_search_answers_or_50ms_pass() {
     each_caps(|caps| {
         let mut s = search_sim(caps);

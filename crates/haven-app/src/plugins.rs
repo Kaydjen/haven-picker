@@ -72,8 +72,6 @@ pub struct Bridge {
     host: Arc<Host>,
     found: BTreeMap<String, Found>,
     handles: HashMap<u64, (String, Tracked)>,
-    /// Rows of a running search, kept until the plugin says `done` (the core takes one batch).
-    batches: HashMap<(String, u64), Vec<Scored>>,
     /// Actions of the rows handed to the core, by their position: what `Activate` runs.
     row_actions: HashMap<(String, u64), Vec<Value>>,
     settings_sent: HashMap<String, Value>,
@@ -85,7 +83,6 @@ impl Bridge {
             host,
             found: BTreeMap::new(),
             handles: HashMap::new(),
-            batches: HashMap::new(),
             row_actions: HashMap::new(),
             settings_sent: HashMap::new(),
         }
@@ -347,7 +344,6 @@ impl Bridge {
             HostEvent::Ready { .. } => vec![Out::Fact(PluginFact::Ready)],
             HostEvent::Exited { code, .. } => {
                 self.handles.retain(|_, (p, _)| *p != pid);
-                self.batches.retain(|(p, _), _| *p != pid);
                 vec![Out::Fact(PluginFact::Exited { code })]
             }
             HostEvent::Response { request, kind, .. } => {
@@ -396,6 +392,8 @@ impl Bridge {
         }
     }
 
+    /// A batch of rows. Each batch goes to the core as it arrives (sorted by score inside the
+    /// batch); the row actions are kept by their position in the plugin's whole answer.
     fn search_items(
         &mut self,
         pid: &str,
@@ -404,31 +402,33 @@ impl Bridge {
         done: bool,
     ) -> Vec<Out> {
         let key = (pid.to_owned(), search_id);
-        let batch = self.batches.entry(key.clone()).or_default();
-        for i in items {
-            let row = SearchRow {
-                title: i.title,
-                subtitle: i.subtitle,
-                plugin: pid.to_owned(),
-                icon: i.icon,
-                dim: false,
-            };
-            batch.push((i.score, row, i.action));
+        let mut batch: Vec<Scored> = items
+            .into_iter()
+            .map(|i| {
+                let row = SearchRow {
+                    title: i.title,
+                    subtitle: i.subtitle,
+                    plugin: pid.to_owned(),
+                    icon: i.icon,
+                    dim: false,
+                };
+                (i.score, row, i.action)
+            })
+            .collect();
+        batch.sort_by(|a, b| b.0.total_cmp(&a.0));
+        if done {
+            // The search request ends with this event; its handle is not needed any more.
+            self.handles.retain(
+                |_, (p, t)| !(p == pid && matches!(t, Tracked::Search(_, s) if *s == search_id)),
+            );
         }
-        if !done {
-            return Vec::new();
-        }
-        let mut rows = self.batches.remove(&key).unwrap_or_default();
-        rows.sort_by(|a, b| b.0.total_cmp(&a.0));
-        // The search request ends with this event; its handle is not needed any more.
-        self.handles
-            .retain(|_, (p, t)| !(p == pid && matches!(t, Tracked::Search(_, s) if *s == search_id)));
-        let (items, actions): (Vec<_>, Vec<_>) =
-            rows.into_iter().map(|(_, row, action)| (row, action)).unzip();
-        self.row_actions.insert(key, actions);
+        let (rows, actions): (Vec<_>, Vec<_>) =
+            batch.into_iter().map(|(_, row, action)| (row, action)).unzip();
+        self.row_actions.entry(key).or_default().extend(actions);
         vec![Out::Fact(PluginFact::SearchItems {
             search: SearchId(search_id),
-            items,
+            items: rows,
+            done,
         })]
     }
 }
