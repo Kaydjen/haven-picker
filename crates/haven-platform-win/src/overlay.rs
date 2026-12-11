@@ -653,7 +653,7 @@ impl Handler for State {
 
 impl Drop for State {
     fn drop(&mut self) {
-        for s in self.slots.iter() {
+        for s in &self.slots {
             if s.hwnd != 0 {
                 // SAFETY: the window belongs to this thread.
                 unsafe { DestroyWindow(s.hwnd()) };
