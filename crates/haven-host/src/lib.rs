@@ -35,6 +35,12 @@ pub use process::SpawnSpec;
 
 use process::Shared;
 
+fn with_exe_suffix(p: &Path) -> PathBuf {
+    let mut s = p.to_path_buf().into_os_string();
+    s.push(std::env::consts::EXE_SUFFIX);
+    PathBuf::from(s)
+}
+
 impl SpawnSpec {
     /// Builds the spec for an rpc plugin from its manifest. `dir` is the directory holding
     /// `plugin.toml`; a relative `exe` is looked up there (with the platform suffix added when
@@ -57,6 +63,17 @@ impl SpawnSpec {
                 if Path::new(&with_suffix).exists() {
                     candidate = PathBuf::from(with_suffix);
                 }
+            }
+            if !candidate.exists()
+                && let Some(beside) = std::env::current_exe()
+                    .ok()
+                    .and_then(|e| e.parent().map(|p| p.join(&path)))
+                    .map(|p| with_exe_suffix(&p))
+                    .filter(|p| p.exists())
+            {
+                // A bundled plugin built next to the app (a cargo build): its program sits in
+                // the app's folder while its manifest stays in the source tree.
+                candidate = beside;
             }
             path = candidate;
         }

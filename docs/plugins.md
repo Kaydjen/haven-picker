@@ -171,6 +171,13 @@ it (or give a path in `exe`). haven scans, in this priority order: the directory
 `[plugins] dir = "..."` in `config.toml` (use an absolute path), `plugins\` in the config directory
 (`%APPDATA%\haven` on Windows), and `plugins\` next to `haven.exe`.
 
+The launcher plugin (`plugins/launcher`) is bundled and starts with haven. In an installed layout
+put its folder (`plugin.toml` and `launcher-plugin.exe`) in `plugins\` next to `haven.exe`. In a
+source checkout `cargo build` is enough: it builds `haven.exe` and `launcher-plugin.exe` into
+`target\<profile>`, and `haven.exe` also scans the `plugins` folder of the checkout (found by
+walking up from the program's folder) and takes the plugin's program from its own folder. When
+`target` is somewhere else, copy `plugins\launcher` next to `haven.exe` together with the program.
+
 Rules of the scan (`haven_host::discover`):
 
 - Every **immediate subdirectory** of a plugin directory that holds a file named `plugin.toml`

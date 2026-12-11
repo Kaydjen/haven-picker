@@ -133,6 +133,16 @@ impl Bridge {
             .and_then(|e| e.parent().map(Path::to_path_buf))
         {
             dirs.push(exe_dir.join("plugins"));
+            // Built from the source tree (`target/<profile>`): the bundled plugins live in the
+            // `plugins` folder of the workspace.
+            if let Some(src) = exe_dir
+                .ancestors()
+                .skip(1)
+                .map(|a| a.join("plugins"))
+                .find(|p| p.join("launcher").join("plugin.toml").is_file())
+            {
+                dirs.push(src);
+            }
         }
         dirs
     }
