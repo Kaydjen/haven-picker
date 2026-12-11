@@ -1533,6 +1533,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "haven-plugin-launcher"
+version = "0.1.0"
+dependencies = [
+ "haven-plugin-sdk",
+ "png 0.17.16",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "windows",
+]
+
+[[package]]
 name = "haven-plugin-sdk"
 version = "0.1.0"
 dependencies = [
