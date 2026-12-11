@@ -26,6 +26,7 @@ pub struct Config {
     /// Per-app opt-ins keyed by executable name.
     pub apps: BTreeMap<String, AppRule>,
     pub plugins: PluginsConfig,
+    pub search: SearchConfig,
 }
 
 impl Default for Config {
@@ -37,6 +38,7 @@ impl Default for Config {
             menus: BTreeMap::new(),
             apps: BTreeMap::new(),
             plugins: PluginsConfig::default(),
+            search: SearchConfig::default(),
         }
     }
 }
@@ -221,6 +223,38 @@ pub struct AppRule {
     pub exclusive: Option<ExclusiveMode>,
     pub pointer: Option<PointerMode>,
     pub typing: Option<TypingMode>,
+}
+
+/// Hotkey of the direct search (the field without the wheel).
+pub const DEFAULT_DIRECT_HOTKEY: &str = "Win+`";
+/// Id of the reserved menu that stands for the direct search in hotkey events.
+pub const DIRECT_SEARCH_MENU: &str = "haven:search";
+/// Rows the result list shows at once.
+pub const DEFAULT_MAX_ROWS: u32 = 8;
+/// Plugin id that sorts first in the result list by default.
+pub const LAUNCHER_PLUGIN: &str = "launcher";
+
+/// `[search]`: the field and its result list.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SearchConfig {
+    /// Order of the plugin groups in the result list (plugin ids). Plugins not listed follow
+    /// in config order after the listed ones; `launcher` is first unless listed.
+    pub plugin_order: Vec<String>,
+    /// Rows visible at once (the list scrolls).
+    pub max_rows: u32,
+    /// Hotkey that opens the field with no wheel; empty turns it off.
+    pub direct_hotkey: String,
+}
+
+impl Default for SearchConfig {
+    fn default() -> Self {
+        Self {
+            plugin_order: Vec::new(),
+            max_rows: DEFAULT_MAX_ROWS,
+            direct_hotkey: DEFAULT_DIRECT_HOTKEY.to_owned(),
+        }
+    }
 }
 
 /// `[plugins]`: the plugin directory plus one table per plugin id.

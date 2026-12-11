@@ -210,7 +210,7 @@ fn hook_reports_function_keys_and_ignores_our_own_input() {
     let code = common::wait_for(&rx, 500, |e| match e {
         PlatformEvent::Key(k) => match &k.key {
             Key::Code(c) => Some(c.name),
-            Key::Text(_) => None,
+            _ => None,
         },
         _ => None,
     });
@@ -236,7 +236,7 @@ fn hook_swallows_printable_keys_in_sticky_mode() {
     let text = common::wait_for(&rx, 500, |e| match e {
         PlatformEvent::Key(k) => match &k.key {
             Key::Text(t) => Some(t.clone()),
-            Key::Code(_) => None,
+            _ => None,
         },
         _ => None,
     });

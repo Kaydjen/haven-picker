@@ -3,6 +3,7 @@
 //! `update(&mut State, Msg) -> Vec<Effect>` reads no clock, does no IO and starts no thread; the
 //! owner thread stamps every message and executes every effect.
 
+pub mod field;
 pub mod geom;
 pub mod menu;
 pub mod msg;
@@ -10,9 +11,10 @@ pub mod plugins;
 pub mod resolve;
 pub mod search;
 pub mod state;
+pub mod text;
 
 pub use msg::{
-    Context, Effect, Msg, PluginCall, PluginEffectPlaceholder, PluginFact, PluginMsgPlaceholder,
+    ClipboardDone, Context, Effect, Msg, PluginCall, PluginEffectPlaceholder, PluginFact, PluginMsgPlaceholder,
     SelectionDone,
 };
 pub use plugins::{PluginDeadlines, PluginState};

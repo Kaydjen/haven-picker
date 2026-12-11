@@ -4,6 +4,7 @@
 pub mod action;
 pub mod config;
 pub mod event;
+pub mod field;
 pub mod geom;
 pub mod hotkey;
 pub mod ids;
@@ -20,14 +21,15 @@ pub mod view;
 
 pub use action::{ActionSpec, Builtin, IfRunning, RunAction, ShellKind, StdoutMode, WindowMode};
 pub use config::{
-    AppRule, CONFIG_VERSION, Config, DEFAULT_LAUNCH_AT, ExclusiveMode, FixedPosition, MAX_SLOTS, MAX_SUBMENU_DEPTH,
+    AppRule, CONFIG_VERSION, Config, DEFAULT_DIRECT_HOTKEY, DIRECT_SEARCH_MENU, DEFAULT_LAUNCH_AT, DEFAULT_MAX_ROWS, LAUNCHER_PLUGIN, SearchConfig, ExclusiveMode, FixedPosition, MAX_SLOTS, MAX_SUBMENU_DEPTH,
     MIN_SLOTS, Menu, PluginEntry, PluginsConfig, PointerMode, PointerSource, Position, SameHotkey,
     Slot, Tuning, TypingMode,
 };
 pub use event::{
-    CliCommand, Completion, Component, Failure, PlatformEvent, Sink, TimerFired, TrayCommand,
+    CliCommand, Completion, Component, Failure, PinnedEvent, PlatformEvent, Sink, TimerFired, TrayCommand,
     UiEvent,
 };
+pub use field::{CursorCmd, FieldId, FieldPlace, FieldView, FieldsSnapshot, MouseHookCmd, PinnedCmd, PinnedField, PinnedView, TextView};
 pub use geom::{DpiScale, MonitorInfo, Point, Rect, Size, Vector};
 pub use hotkey::{Hotkey, HotkeyParseError};
 pub use ids::{MenuId, MonitorId, PluginId, RequestId, SearchId, SlotId, TimerId};
@@ -40,7 +42,7 @@ pub use keyfilter::{FilterMode, KeyFilter, KeyProbe, SwallowTracker, Verdict, fi
 pub use os::Os;
 pub use payload::{
     BindingFailure, HookCmd, HotkeySet, Inject, InjectRequest, LogEntry, LogLevel, Origin,
-    OverlayCmd, Placement, PointerCmd, TimerSpec, Toast, ToastKind, TrayLevel, TrayStatus,
+    OverlayCmd, Placement, PointerCmd, RowAction, TimerSpec, Toast, ToastKind, TrayLevel, TrayStatus,
 };
 pub use platform::{
     Clipboard, CursorVisibility, Displays, EnvWatch, ExecutableFinder, Foreground, HotkeyHost,

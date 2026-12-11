@@ -159,7 +159,7 @@ fn slot_range_errors_dim_the_slot_and_keep_the_rest() {
         .replace("id = \"s0\"", "id = \"s0\"\nweight = 0")
         .replace("id = \"s1\"", "id = \"s1\"\nheight = 1.3")
         .replace("id = \"s2\"", "id = \"s2\"\nheight = 0.4")
-        .replace("id = \"s3\"", "id = \"s3\"\nquick_key = \"ab\"");
+        .replace("id = \"s3\"", "id = \"s3\"\nweight = 99");
     let (cfg, issues) = ok(&text);
     let slots = &cfg.menus["main"].slots;
     for i in 0..4 {
@@ -186,16 +186,13 @@ fn height_bounds_are_inclusive() {
 }
 
 #[test]
-fn duplicate_ids_quick_keys_and_hotkeys_are_dimmed() {
-    let text = menu_with(4, "")
-        .replace("id = \"s1\"", "id = \"s0\"")
-        .replace("id = \"s2\"", "id = \"s2\"\nquick_key = \"1\"")
-        .replace("id = \"s3\"", "id = \"s3\"\nquick_key = \"1\"");
+fn duplicate_ids_and_hotkeys_are_dimmed() {
+    let text = menu_with(4, "").replace("id = \"s1\"", "id = \"s0\"");
     let (cfg, _) = ok(&text);
     let slots = &cfg.menus["main"].slots;
     assert!(slots[1].disabled.is_some());
     assert!(slots[2].disabled.is_none());
-    assert!(slots[3].disabled.is_some());
+    assert!(slots[3].disabled.is_none());
 
     let two = format!(
         "{}{}",
@@ -657,4 +654,32 @@ fn a_named_key_and_its_character_are_the_same_hotkey() {
 fn a_modifier_alone_is_not_a_hotkey() {
     let p = parse(&two_menus("Ctrl", "F13"), Os::Windows).expect("loads");
     assert!(p.config.menus["m0"].disabled.is_some());
+}
+
+#[test]
+fn quick_key_is_ignored_with_a_warning() {
+    let text = menu_with(4, "").replace("id = \"s1\"", "id = \"s1\"\nquick_key = \"1\"");
+    let (cfg, issues) = ok(&text);
+    assert!(cfg.menus["main"].slots.iter().all(|s| s.disabled.is_none()));
+    let w: Vec<_> = issues.iter().filter(|i| i.path.ends_with(".quick_key")).collect();
+    assert_eq!(w.len(), 1, "{issues:?}");
+    assert!(w[0].message.contains("no longer used"));
+}
+
+#[test]
+fn search_section_has_defaults_and_is_validated() {
+    let (cfg, issues) = ok(&menu_with(4, ""));
+    assert!(issues.is_empty(), "{issues:?}");
+    assert_eq!(cfg.search.max_rows, 8);
+    assert_eq!(cfg.search.direct_hotkey, "Win+`");
+    assert_eq!(cfg.search.plugin_order, Vec::<String>::new());
+    let text = format!(
+        "[search]\nplugin_order = [\"b\", \"a\"]\nmax_rows = 0\ndirect_hotkey = \"Ctrl+Alt+F\"\n{}",
+        menu_with(4, "")
+    );
+    let (cfg, issues) = ok(&text);
+    assert_eq!(cfg.search.plugin_order, vec!["b", "a"]);
+    assert_eq!(cfg.search.direct_hotkey, "Ctrl+Alt+F");
+    assert_eq!(cfg.search.max_rows, 8, "out of range: the default");
+    assert!(issues.iter().any(|i| i.path == "search.max_rows"), "{issues:?}");
 }

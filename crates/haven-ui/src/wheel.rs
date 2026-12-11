@@ -229,7 +229,6 @@ pub fn trail_view(menu: &MenuView) -> MenuView {
     for s in &mut m.slots {
         s.label.clear();
         s.icon = None;
-        s.quick_key = None;
     }
     // another wheel identity (high half), the same look revision (low half)
     m.slot_rev ^= 0x7472_6169 << 32;
@@ -543,7 +542,7 @@ pub fn build_layers(
                 .and_then(|k| icon_src.load(k))
                 .and_then(|b| icons::rasterize(&b, icon_px)),
             label: Some(sv.label.clone()),
-            quick: sv.quick_key.clone(),
+            quick: None,
             colour: sv.color.as_deref().and_then(Rgba::parse),
         };
         let dim = sv.dim.as_ref().or(menu.dim.as_ref()).map(|d| d.kind);
@@ -1138,7 +1137,6 @@ mod tests {
             label: format!("S{i}"),
             icon: None,
             color: None,
-            quick_key: None,
             span: AngleSpan { start, end },
             height: 1.0,
             dim: None,
@@ -1346,9 +1344,8 @@ mod tests {
     fn trail_look_has_no_text_and_its_own_identity() {
         let mut m = test_menu(even(4, 0.0));
         m.slots[0].label = "Name".into();
-        m.slots[0].quick_key = Some("1".into());
         let t = trail_view(&m);
-        assert!(t.slots.iter().all(|s| s.label.is_empty() && s.quick_key.is_none()));
+        assert!(t.slots.iter().all(|s| s.label.is_empty()));
         assert_ne!(t.slot_rev, m.slot_rev);
     }
 }

@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use haven_api::{ActionSpec, PluginId, RequestId, SearchId, SearchRow};
+use haven_api::{ActionSpec, PluginId, RequestId, RowAction, SearchId, SearchRow};
 use haven_config::io::ConfigDirs;
 use haven_core::{PluginCall, PluginFact};
 use haven_host::{
@@ -24,6 +24,32 @@ use serde_json::{Value, json};
 /// Most rows asked from one plugin per search.
 const SEARCH_LIMIT: u32 = 20;
 
+/// The host's own reading of a row variant when the plugin gave no action for it: "admin" runs a
+/// program elevated, "folder" opens the folder of the program or file.
+fn variant_of(spec: ActionSpec, action: RowAction) -> ActionSpec {
+    let parent = |p: &str| {
+        Path::new(p)
+            .parent()
+            .filter(|d| !d.as_os_str().is_empty())
+            .map(|d| d.to_string_lossy().into_owned())
+    };
+    match (action, spec) {
+        (RowAction::Admin, ActionSpec::Run(mut r)) => {
+            r.elevate = true;
+            ActionSpec::Run(r)
+        }
+        (RowAction::Folder, ActionSpec::Run(r)) => match parent(&r.exe) {
+            Some(target) => ActionSpec::Open { target },
+            None => ActionSpec::Run(r),
+        },
+        (RowAction::Folder, ActionSpec::Open { target }) => match parent(&target) {
+            Some(target) => ActionSpec::Open { target },
+            None => ActionSpec::Open { target },
+        },
+        (_, s) => s,
+    }
+}
+
 pub fn host_id(id: &PluginId) -> HostId {
     HostId::new(id.as_str())
 }
@@ -38,7 +64,9 @@ struct Found {
 }
 
 /// A search row with its score and its action (as the plugin sent it).
-type Scored = (f64, SearchRow, Value);
+type Scored = (f64, SearchRow, RowSpec);
+/// A row's action and its variants.
+type RowSpec = (Value, BTreeMap<String, Value>);
 
 enum Tracked {
     Invoke(RequestId),
@@ -73,7 +101,7 @@ pub struct Bridge {
     found: BTreeMap<String, Found>,
     handles: HashMap<u64, (String, Tracked)>,
     /// Actions of the rows handed to the core, by their position: what `Activate` runs.
-    row_actions: HashMap<(String, u64), Vec<Value>>,
+    row_actions: HashMap<(String, u64), Vec<RowSpec>>,
     settings_sent: HashMap<String, Value>,
 }
 
@@ -287,16 +315,24 @@ impl Bridge {
                     Err(e) => CallOut::Failed(e.to_string()),
                 }
             }
-            PluginCall::Activate { search, item } => {
-                let action = self
+            PluginCall::Activate { search, item, action } => {
+                let row = self
                     .row_actions
                     .get(&(plugin.to_string(), search.0))
                     .and_then(|rows| rows.get(item))
                     .cloned();
-                match action.map(serde_json::from_value::<ActionSpec>) {
-                    Some(Ok(spec)) => CallOut::Perform(spec),
-                    Some(Err(e)) => CallOut::Failed(format!("the row has no usable action: {e}")),
-                    None => CallOut::Failed("the row is gone".to_owned()),
+                let Some((default, variants)) = row else {
+                    return CallOut::Failed("the row is gone".to_owned());
+                };
+                let chosen = variants.get(action.as_str()).cloned();
+                let spec = match chosen {
+                    Some(v) => serde_json::from_value::<ActionSpec>(v),
+                    None => serde_json::from_value::<ActionSpec>(default)
+                        .map(|s| variant_of(s, action)),
+                };
+                match spec {
+                    Ok(spec) => CallOut::Perform(spec),
+                    Err(e) => CallOut::Failed(format!("the row has no usable action: {e}")),
                 }
             }
         }
@@ -413,7 +449,7 @@ impl Bridge {
                     icon: i.icon,
                     dim: false,
                 };
-                (i.score, row, i.action)
+                (i.score, row, (i.action, i.actions))
             })
             .collect();
         batch.sort_by(|a, b| b.0.total_cmp(&a.0));

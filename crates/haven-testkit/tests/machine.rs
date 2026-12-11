@@ -120,7 +120,11 @@ fn hotkeys_registered_from_config() {
         _ => None,
     });
     let set = set.expect("SetHotkeys");
-    assert_eq!(set.len(), 2);
+    assert_eq!(set.len(), 3, "two menus and the direct search");
+    assert!(
+        set.iter()
+            .any(|b| b.menu.as_str() == "haven:search" && b.hotkey.win)
+    );
     assert!(
         set.iter()
             .any(|b| b.menu.as_str() == "main" && b.hotkey.ctrl && b.hotkey.alt)
@@ -852,13 +856,13 @@ fn typing_in_sticky_opens_search_and_keeps_first_letter() {
 }
 
 #[test]
-fn quick_key_selects_before_search() {
+fn quick_key_is_gone_a_letter_starts_the_search() {
     each_caps(|caps| {
         let mut s = Sim::new(caps);
         open_sticky(&mut s);
         let fx = s.text("Q");
-        assert_eq!(Sim::runs(&fx), vec!["q.exe".to_owned()]);
-        assert_eq!(s.state.mode(), MenuMode::Closing);
+        assert!(Sim::runs(&fx).is_empty(), "no slot is chosen by a letter");
+        assert_eq!(s.state.mode(), MenuMode::Search);
     });
 }
 

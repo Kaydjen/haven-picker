@@ -161,6 +161,9 @@ pub fn classify_vk(vk: u32) -> KeyName {
         0x28 => KeyName::Down,
         0x25 => KeyName::Left,
         0x27 => KeyName::Right,
+        0x2E => KeyName::Delete,
+        0x24 => KeyName::Home,
+        0x23 => KeyName::End,
         0x70..=0x87 => KeyName::F((vk - 0x6F) as u8),
         v if is_modifier_vk(v) => KeyName::Modifier,
         // space, digits, letters, numpad digits and operators, OEM punctuation
@@ -230,7 +233,7 @@ mod tests {
         assert_eq!(classify_vk(VK_LCONTROL), KeyName::Modifier);
         assert_eq!(classify_vk(VK_RWIN), KeyName::Modifier);
         assert_eq!(classify_vk(0x14), KeyName::Other); // Caps Lock
-        assert_eq!(classify_vk(0x2E), KeyName::Other); // Delete
+        assert_eq!(classify_vk(0x2E), KeyName::Delete);
     }
 
     #[test]

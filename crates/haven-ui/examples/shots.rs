@@ -375,6 +375,7 @@ fn main() {
                 scope: None,
                 rows: rows(6),
                 selected: Some(1),
+                ..SearchView::default()
             }),
             ..DynView::default()
         });
@@ -386,6 +387,7 @@ fn main() {
                 scope: Some("apps".to_owned()),
                 rows: rows(3),
                 selected: Some(0),
+                ..SearchView::default()
             }),
             ..DynView::default()
         };

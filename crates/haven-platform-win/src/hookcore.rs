@@ -104,7 +104,10 @@ impl HookCore {
             return PASS;
         }
         let mods = mods_of(&self.pressed);
-        let name = classify_vk(vk);
+        let mut name = classify_vk(vk);
+        if mods.ctrl && (0x41..=0x5A).contains(&vk) {
+            name = KeyName::Letter(char::from(vk as u8).to_ascii_lowercase());
+        }
         let in_chord = env.in_chord(vk);
         let down_at_arm = self.down_at_arm.contains(&vk);
         let digit = match vk {
@@ -276,7 +279,7 @@ mod tests {
             panic!("no code event");
         };
         assert!(code.mods.ctrl);
-        assert_eq!(code.name, KeyName::Printable);
+        assert_eq!(code.name, KeyName::Letter('c'));
     }
 
     #[test]

@@ -4,7 +4,11 @@ use haven_api::{Issue, IssueKind, Scope, THEME_SECTIONS};
 use toml::{Table, Value};
 
 /// Keys accepted in this table.
-pub const TOP: &[&str] = &["version", "tuning", "theme", "menus", "apps", "plugins"];
+pub const TOP: &[&str] = &[
+    "version", "tuning", "theme", "menus", "apps", "plugins", "search",
+];
+/// Keys accepted in this table.
+pub const SEARCH: &[&str] = &["plugin_order", "max_rows", "direct_hotkey"];
 /// Keys accepted in this table.
 pub const TUNING: &[&str] = &[
     "dead_zone",
@@ -80,6 +84,9 @@ pub fn check(root: &Table, issues: &mut Vec<Issue>) {
     unknown(root, TOP, "", &Scope::File, issues);
     if let Some(Value::Table(t)) = root.get("tuning") {
         unknown(t, TUNING, "tuning", &Scope::File, issues);
+    }
+    if let Some(Value::Table(t)) = root.get("search") {
+        unknown(t, SEARCH, "search", &Scope::File, issues);
     }
     if let Some(Value::Table(t)) = root.get("theme") {
         theme(t, true, "theme", &Scope::File, issues);

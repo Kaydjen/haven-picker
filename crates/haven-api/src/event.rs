@@ -3,8 +3,10 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::field::FieldId;
+use crate::geom::Point;
 use crate::ids::{MenuId, PluginId, RequestId, TimerId};
-use crate::input::{EnvEvent, HotkeyEvent, KeyEvent, PointerDelta};
+use crate::input::{EnvEvent, HotkeyEvent, Key, KeyEvent, PointerDelta};
 use crate::payload::Origin;
 use crate::time::Stamp;
 
@@ -76,6 +78,27 @@ pub enum UiEvent {
     CardDismissed { card: RequestId },
     /// The pointer entered or left the panel while it takes the mouse (a message or a card).
     PanelHover { inside: bool },
+    /// The pin button of the menu field was clicked.
+    PinButton,
+    /// The menu field's selection was changed with the mouse (byte offsets).
+    FieldSelect { anchor: usize, caret: usize },
+    /// The result list is drawn above or below the field (decides what Up and Down mean).
+    ListSide { above: bool },
+}
+
+/// What a pinned field's window reports.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum PinnedEvent {
+    /// A key typed in the focused window (named keys and translated text).
+    Key(Key),
+    /// Selection changed with the mouse.
+    Select { anchor: usize, caret: usize },
+    /// The window got or lost the keyboard.
+    Focus(bool),
+    /// The window was dragged; `monitor` is the name of the monitor it is on.
+    Moved { pos: Point, monitor: String },
+    /// Its unpin button was clicked.
+    Unpin,
 }
 
 /// Commands from the single-instance pipe (`haven open|close|reload|quit|state`).
@@ -107,6 +130,16 @@ pub enum PlatformEvent {
     Hotkey(HotkeyEvent),
     Pointer(PointerDelta),
     Key(KeyEvent),
+    /// Left mouse click anywhere while the mouse hook is armed (the click is not swallowed).
+    MouseClick(Stamp),
+    /// Mouse wheel over the result list, in lines (positive = down).
+    ListScroll { lines: i32, at: Stamp },
+    /// A pinned field's window.
+    Pinned {
+        id: FieldId,
+        event: PinnedEvent,
+        at: Stamp,
+    },
     /// The overlay lost focus (only meaningful for `TakesFocus` backends).
     FocusLost(Stamp),
     Env {
@@ -138,6 +171,9 @@ impl PlatformEvent {
             Self::Pointer(e) => e.at,
             Self::Key(e) => e.at,
             Self::FocusLost(at)
+            | Self::MouseClick(at)
+            | Self::ListScroll { at, .. }
+            | Self::Pinned { at, .. }
             | Self::Env { at, .. }
             | Self::Tray { at, .. }
             | Self::Ui { at, .. }

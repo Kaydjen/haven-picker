@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::field::{FieldId, FieldView, PinnedView};
 use crate::geom::{MonitorInfo, Point};
 use crate::ids::{MenuId, RequestId, SlotId};
 use crate::payload::ToastKind;
@@ -57,7 +58,6 @@ pub struct SlotView {
     /// Icon key (file path, `builtin:<name>` or a plugin icon id); the renderer resolves it.
     pub icon: Option<String>,
     pub color: Option<String>,
-    pub quick_key: Option<String>,
     pub span: AngleSpan,
     /// Radial depth factor, visual only (`0.5..=1.2`).
     pub height: f32,
@@ -109,6 +109,15 @@ pub struct SearchView {
     pub scope: Option<String>,
     pub rows: Vec<SearchRow>,
     pub selected: Option<usize>,
+    /// Index of the first row in the visible window (rows scroll, the list shows `max_rows`).
+    #[serde(default)]
+    pub first: usize,
+    /// Rows the list shows at once.
+    #[serde(default)]
+    pub max_rows: usize,
+    /// The list belongs to this pinned field (`None` = the menu field).
+    #[serde(default)]
+    pub pinned: Option<FieldId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,6 +187,16 @@ pub struct DynView {
     /// The virtual pointer.
     pub dot: Point,
     pub search: Option<SearchView>,
+    /// The menu field (text, caret, selection), when it is shown.
+    #[serde(default)]
+    pub field: Option<FieldView>,
+    /// The wheel is drawn at full strength (false while the field has the keyboard, or when
+    /// there is no wheel at all).
+    #[serde(default)]
+    pub wheel_visible: bool,
+    /// Pinned fields (shown even when the menu is closed).
+    #[serde(default)]
+    pub pinned: Vec<PinnedView>,
     pub toast: Option<ToastView>,
     pub card: Option<CardView>,
     pub veil: bool,

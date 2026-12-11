@@ -5,11 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use haven_api::{
     ActionSpec, Config, Hotkey, Issue, IssueKind, MAX_SLOTS, MAX_SUBMENU_DEPTH, MIN_SLOTS, Menu,
-    Os, Position, Scope, Slot, ThemeConfig, Tuning,
+    Os, Position, Scope, SearchConfig, Slot, ThemeConfig, Tuning,
 };
 
 pub fn validate(config: &mut Config, os: Os, issues: &mut Vec<Issue>) {
     tuning(&mut config.tuning, issues);
+    search(&mut config.search, issues);
     theme(&mut config.theme, &Scope::File, "theme", issues);
 
     let mut hotkeys: BTreeMap<String, String> = BTreeMap::new();
@@ -78,6 +79,28 @@ fn tuning(t: &mut Tuning, issues: &mut Vec<Issue>) {
             t.max_open_ms = d.max_open_ms;
         },
     );
+}
+
+fn search(s: &mut SearchConfig, issues: &mut Vec<Issue>) {
+    let d = SearchConfig::default();
+    if !(1..=50).contains(&s.max_rows) {
+        s.max_rows = d.max_rows;
+        issues.push(Issue::warning(
+            IssueKind::Range,
+            Scope::File,
+            "search.max_rows",
+            "`search.max_rows` must be between 1 and 50; the default is used",
+        ));
+    }
+    let text = s.direct_hotkey.trim();
+    if !text.is_empty() && text.parse::<Hotkey>().is_err() {
+        issues.push(Issue::warning(
+            IssueKind::Semantic,
+            Scope::File,
+            "search.direct_hotkey",
+            format!("`search.direct_hotkey` `{text}` is not a hotkey; the direct search is off"),
+        ));
+    }
 }
 
 fn is_color(s: &str) -> bool {
@@ -283,7 +306,6 @@ fn validate_slots(
     issues: &mut Vec<Issue>,
 ) {
     let mut ids = BTreeSet::new();
-    let mut quick_keys = BTreeSet::new();
     for (i, slot) in slots.iter_mut().enumerate() {
         let slot_path = format!("{path}[{i}]");
         let scope = Scope::Slot {
@@ -319,20 +341,13 @@ fn validate_slots(
                 "`height` must be between 0.5 and 1.2".into(),
             ));
         }
-        if let Some(key) = &slot.quick_key {
-            if key.chars().count() != 1 || key.trim().is_empty() {
-                problems.push((
-                    IssueKind::Semantic,
-                    "quick_key".into(),
-                    "`quick_key` must be one character".into(),
-                ));
-            } else if !quick_keys.insert(key.to_lowercase()) {
-                problems.push((
-                    IssueKind::Duplicate,
-                    "quick_key".into(),
-                    format!("quick key `{key}` is used twice"),
-                ));
-            }
+        if slot.quick_key.is_some() {
+            issues.push(Issue::warning(
+                IssueKind::Semantic,
+                scope.clone(),
+                format!("{slot_path}.quick_key"),
+                "`quick_key` is no longer used and is ignored",
+            ));
         }
         if slot.color.as_deref().is_some_and(|c| !is_color(c)) {
             problems.push((

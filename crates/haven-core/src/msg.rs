@@ -7,7 +7,7 @@ use std::sync::Arc;
 use haven_api::action::RunAction;
 use haven_protocol::DeadlineOverrides;
 use haven_api::{
-    Builtin, CliCommand, Config, ForegroundInfo, HookCmd, HotkeySet, InjectRequest, Issue,
+    Builtin, CliCommand, Config, CursorCmd, FieldsSnapshot, ForegroundInfo, HookCmd, MouseHookCmd, PinnedCmd, RowAction, HotkeySet, InjectRequest, Issue,
     LogEntry, MonitorInfo, OverlayCmd, PlatformEvent, PluginId, Point, PointerCmd, RequestId,
     SearchId, SearchRow, Stamp, TimerFired, TimerId, TimerSpec, Toast, TrayStatus, Value, View,
 };
@@ -88,7 +88,12 @@ pub enum PluginCall {
     /// `search.query`.
     Search { search: SearchId, query: String },
     /// Run the row `item` (index inside that plugin's answer) of an earlier search.
-    Activate { search: SearchId, item: usize },
+    /// `action` says how: Enter (`Default`), Ctrl+Shift+Enter (`Admin`), Shift+Enter (`Folder`).
+    Activate {
+        search: SearchId,
+        item: usize,
+        action: RowAction,
+    },
 }
 
 /// Result of `Effect::ReadSelection`, posted by the worker.
@@ -97,6 +102,15 @@ pub struct SelectionDone {
     pub request: RequestId,
     /// The selected text, or the reason it could not be read.
     pub result: Result<String, String>,
+    pub at: Stamp,
+}
+
+/// The answer to `Effect::ReadClipboard`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipboardDone {
+    pub request: RequestId,
+    /// The clipboard text (`None` = empty or not text), or the reason it could not be read.
+    pub result: Result<Option<String>, String>,
     pub at: Stamp,
 }
 
@@ -127,6 +141,10 @@ pub enum Msg {
         at: Stamp,
     },
     Selection(SelectionDone),
+    /// The clipboard text asked for by `Effect::ReadClipboard`.
+    Clipboard(ClipboardDone),
+    /// Saved field data, posted once at start (before the first hotkey).
+    RestoreFields(FieldsSnapshot),
     /// Cursor, foreground and monitors, posted right before a hotkey or command that may open.
     Context(Context),
 }
@@ -139,8 +157,9 @@ impl Msg {
             Self::Timer(t) => Some(t.at),
             Self::Command { at, .. } => Some(*at),
             Self::Selection(s) => Some(s.at),
+            Self::Clipboard(c) => Some(c.at),
             Self::Plugin(p) => Some(p.at),
-            Self::Config(_) | Self::Context(_) => None,
+            Self::Config(_) | Self::Context(_) | Self::RestoreFields(_) => None,
         }
     }
 }
@@ -165,6 +184,18 @@ pub enum Effect {
     Inject(InjectRequest),
     /// Worker: read the selection (the answer is `Msg::Selection`).
     ReadSelection(RequestId),
+    /// Worker: read the clipboard text (the answer is `Msg::Clipboard`).
+    ReadClipboard(RequestId),
+    /// Worker: put text on the clipboard.
+    WriteClipboard(String),
+    /// Arm or disarm the low-level mouse hook (armed only while the wheel has the mouse).
+    MouseHook(MouseHookCmd),
+    /// Show or hide the real cursor (shown while the field has the keyboard).
+    Cursor(CursorCmd),
+    /// Windows of pinned fields.
+    Pinned(PinnedCmd),
+    /// The data to keep between runs changed (menu field text, pinned fields).
+    SaveFields(FieldsSnapshot),
     /// An app-level action: open settings, reload the config, quit.
     Builtin(Builtin),
     Toast(Toast),

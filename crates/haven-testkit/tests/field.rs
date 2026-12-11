@@ -1,0 +1,616 @@
+#![allow(clippy::assert_is_empty, clippy::redundant_closure_for_method_calls)]
+
+//! The typing field: text model session, phases, pin and unpin, direct search, row actions
+//! (stage 3 step 3). Scenarios 1 and 2 follow the user's own words key by key.
+
+use haven_api::{
+    Capabilities, CursorCmd, FieldId, FieldPlace, KeyName, Mods, MouseHookCmd, PinnedCmd,
+    PinnedEvent, RowAction, SearchId, UiEvent,
+};
+use haven_core::{Effect, MenuMode, PluginCall, PluginEffectPlaceholder as Fx, PluginFact};
+use haven_testkit::{Sim, std_config};
+
+fn sim() -> Sim {
+    Sim::new(Capabilities::default())
+}
+
+fn field(s: &Sim) -> Option<String> {
+    s.view().dynamic.field.map(|f| f.text.text)
+}
+
+fn menu_text(s: &Sim) -> String {
+    s.state.menu_text().to_owned()
+}
+
+fn pinned_ids(s: &Sim) -> Vec<FieldId> {
+    s.view().dynamic.pinned.iter().map(|p| p.id).collect()
+}
+
+fn pinned_texts(s: &Sim) -> Vec<String> {
+    s.view()
+        .dynamic
+        .pinned
+        .iter()
+        .map(|p| p.text.text.clone())
+        .collect()
+}
+
+fn backspace(s: &mut Sim) {
+    s.key(KeyName::Backspace);
+}
+
+fn effects_have(fx: &[Effect], f: impl Fn(&Effect) -> bool) -> bool {
+    fx.iter().any(f)
+}
+
+/// Two ready, searchable plugins.
+fn plugin_sim(plugins: &[(&str, Option<&str>)]) -> Sim {
+    let mut s = sim();
+    for (p, kw) in plugins {
+        s.discover(p, true, true, *kw);
+        s.plugin_fact(p, PluginFact::Prestart);
+        s.plugin_ready(p);
+    }
+    s
+}
+
+fn search_calls(fx: &[Effect]) -> Vec<(String, SearchId, String)> {
+    Sim::plugin_effects(fx)
+        .into_iter()
+        .filter_map(|p| match p {
+            Fx::Call {
+                plugin,
+                call: PluginCall::Search { search, query },
+                ..
+            } => Some((plugin.to_string(), search, query)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn activations(fx: &[Effect]) -> Vec<(String, usize, RowAction)> {
+    Sim::plugin_effects(fx)
+        .into_iter()
+        .filter_map(|p| match p {
+            Fx::Call {
+                plugin,
+                call: PluginCall::Activate { item, action, .. },
+                ..
+            } => Some((plugin.to_string(), item, action)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn row_titles(s: &Sim) -> Vec<String> {
+    s.view()
+        .dynamic
+        .search
+        .map(|v| v.rows.into_iter().map(|r| r.title).collect())
+        .unwrap_or_default()
+}
+
+// ---- scenarios of the user ----
+
+#[test]
+fn scenario_1_text_survives_pin_unpin_and_reopen() {
+    let mut s = sim();
+    s.tap("main");
+    assert_eq!(s.state.mode(), MenuMode::Sticky);
+    assert_eq!(field(&s), None, "no field before typing");
+    s.type_str("hello");
+    assert_eq!(s.state.mode(), MenuMode::Search);
+    assert_eq!(field(&s).as_deref(), Some("hello"));
+    // pin: the text moves to a pinned field, the menu field is empty
+    s.ui(UiEvent::PinButton);
+    assert_eq!(menu_text(&s), "");
+    assert_eq!(pinned_texts(&s), vec!["hello"]);
+    let id = pinned_ids(&s)[0];
+    // the menu goes away
+    s.tap("main");
+    assert_eq!(s.state.mode(), MenuMode::Closed);
+    assert_eq!(pinned_texts(&s), vec!["hello"], "the pinned field stays");
+    // unpin: the field vanishes, its text goes back to the menu field
+    let fx = s.pinned(id, PinnedEvent::Unpin);
+    assert!(effects_have(
+        &fx,
+        |e| matches!(e, Effect::Pinned(PinnedCmd::Destroy { id: i }) if *i == id)
+    ));
+    assert_eq!(pinned_ids(&s), vec![]);
+    assert_eq!(menu_text(&s), "hello");
+    // the hotkey: the field is there, the text selected, the wheel still the active surface
+    s.tap("main");
+    assert_eq!(s.state.mode(), MenuMode::Sticky);
+    let f = s.view().dynamic.field.expect("field shown");
+    assert_eq!(f.text.text, "hello");
+    assert_eq!((f.text.anchor, f.text.caret), (0, 5));
+    assert_eq!(f.place, FieldPlace::BelowWheel);
+    assert!(!f.active);
+    assert!(s.view().dynamic.wheel_visible);
+}
+
+#[test]
+fn scenario_2_two_pinned_fields_and_the_history_between_them() {
+    let mut s = sim();
+    s.tap("main");
+    s.type_str("t1");
+    s.ui(UiEvent::PinButton);
+    assert_eq!(menu_text(&s), "");
+    let first = pinned_ids(&s)[0];
+    // the hotkey again: a new wheel (the first closes by the tap, the pinned field stays)
+    s.tap("main");
+    assert_eq!(s.state.mode(), MenuMode::Closed);
+    s.tap("main");
+    assert_eq!(s.state.mode(), MenuMode::Sticky);
+    assert_eq!(field(&s), None, "the menu field is empty");
+    s.type_str("t2");
+    s.ui(UiEvent::PinButton);
+    assert_eq!(pinned_texts(&s), vec!["t1", "t2"]);
+    let second = pinned_ids(&s)[1];
+    s.tap("main");
+    assert_eq!(s.state.mode(), MenuMode::Closed);
+    // unpin the first: it goes, the text is in the menu field, shown on the hotkey
+    s.pinned(first, PinnedEvent::Unpin);
+    assert_eq!(pinned_ids(&s), vec![second]);
+    s.tap("main");
+    assert_eq!(field(&s).as_deref(), Some("t1"));
+    // the hotkey again: the field vanishes with the wheel, the text is kept
+    s.tap("main");
+    assert_eq!(s.state.mode(), MenuMode::Closed);
+    assert_eq!(menu_text(&s), "t1");
+    // unpin the second: its text replaces the first one in the menu field
+    s.pinned(second, PinnedEvent::Unpin);
+    assert_eq!(pinned_ids(&s), vec![]);
+    assert_eq!(menu_text(&s), "t2");
+    s.tap("main");
+    assert_eq!(field(&s).as_deref(), Some("t2"));
+    // Ctrl+Z brings the text of the first back, Ctrl+Shift+Z the second again
+    s.ctrl('z');
+    assert_eq!(field(&s).as_deref(), Some("t1"));
+    s.ctrl_shift('z');
+    assert_eq!(field(&s).as_deref(), Some("t2"));
+    s.ctrl('z');
+    s.ctrl('y');
+    assert_eq!(field(&s).as_deref(), Some("t2"), "Ctrl+Y is redo too");
+}
+
+// ---- text editing through the machine ----
+
+#[test]
+fn typing_edits_and_the_field_keys() {
+    let mut s = sim();
+    s.tap("main");
+    s.type_str("привет мир");
+    assert_eq!(menu_text(&s), "привет мир");
+    s.key(KeyName::Left);
+    s.key(KeyName::Left);
+    backspace(&mut s);
+    assert_eq!(menu_text(&s), "привет ир");
+    s.key(KeyName::Delete);
+    assert_eq!(menu_text(&s), "привет р");
+    s.key_with(KeyName::Backspace, haven_testkit::CTRL);
+    assert_eq!(
+        menu_text(&s),
+        "р",
+        "Ctrl+Backspace removes the word before the caret"
+    );
+    s.key(KeyName::Home);
+    s.text("a");
+    s.key(KeyName::End);
+    s.text("z");
+    assert_eq!(menu_text(&s), "aрz");
+}
+
+#[test]
+fn history_groups_typing_by_word_and_paste_is_one_entry() {
+    let mut s = sim();
+    s.tap("main");
+    s.type_str("one two");
+    s.ctrl('z');
+    assert_eq!(menu_text(&s), "one ", "the last word is one entry");
+    s.ctrl('z');
+    assert_eq!(menu_text(&s), "", "a word and its space are one entry");
+    s.ctrl_shift('z');
+    s.ctrl_shift('z');
+    assert_eq!(menu_text(&s), "one two");
+    // a paste is one entry
+    let fx = s.ctrl('v');
+    let req = Sim::clipboard_request(&fx).expect("the clipboard is read");
+    s.clipboard(req, Some("abc def"));
+    assert_eq!(menu_text(&s), "one twoabc def");
+    s.ctrl('z');
+    assert_eq!(menu_text(&s), "one two");
+}
+
+#[test]
+fn copy_and_cut_write_the_clipboard() {
+    let mut s = sim();
+    s.tap("main");
+    s.type_str("copy me");
+    s.ctrl('a');
+    let fx = s.ctrl('c');
+    assert!(effects_have(
+        &fx,
+        |e| matches!(e, Effect::WriteClipboard(t) if t == "copy me")
+    ));
+    assert_eq!(menu_text(&s), "copy me");
+    let fx = s.ctrl('x');
+    assert!(effects_have(
+        &fx,
+        |e| matches!(e, Effect::WriteClipboard(t) if t == "copy me")
+    ));
+    assert_eq!(menu_text(&s), "");
+}
+
+#[test]
+fn ctrl_v_opens_the_field_and_ctrl_z_too() {
+    let mut s = sim();
+    s.tap("main");
+    assert_eq!(field(&s), None);
+    let fx = s.ctrl('v');
+    let req = Sim::clipboard_request(&fx).expect("read");
+    s.clipboard(req, Some("pasted"));
+    assert_eq!(field(&s).as_deref(), Some("pasted"));
+    assert_eq!(s.state.mode(), MenuMode::Search);
+}
+
+// ---- phases ----
+
+#[test]
+fn bare_ctrl_toggles_the_phase_and_resets_the_virtual_pointer() {
+    let mut s = sim();
+    s.tap("main");
+    s.type_str("abc");
+    assert_eq!(s.state.mode(), MenuMode::Search);
+    let origin = s.state.origin();
+    s.take();
+    let fx = s.ctrl_tap();
+    assert_eq!(s.state.mode(), MenuMode::Sticky, "back to the wheel phase");
+    assert!(effects_have(&fx, |e| matches!(
+        e,
+        Effect::Cursor(CursorCmd::Hide)
+    )));
+    assert_eq!(
+        s.state.pointer(),
+        origin,
+        "the virtual pointer is at the wheel centre"
+    );
+    assert!(
+        !effects_have(&fx, |e| matches!(e, Effect::Pointer(_))),
+        "the real cursor is not moved"
+    );
+    assert_eq!(menu_text(&s), "abc");
+    assert!(
+        s.view().dynamic.field.is_some(),
+        "the text stays shown below the wheel"
+    );
+    let fx = s.ctrl_tap();
+    assert_eq!(s.state.mode(), MenuMode::Search, "back to the field phase");
+    assert!(effects_have(&fx, |e| matches!(
+        e,
+        Effect::Cursor(CursorCmd::Show)
+    )));
+}
+
+#[test]
+fn click_switches_to_the_field_phase_and_the_mouse_hook_follows_the_menu() {
+    let mut s = sim();
+    let fx = s.press("main");
+    let _ = fx;
+    s.release("main");
+    // a sticky wheel with typing allowed arms the mouse hook
+    assert!(effects_have(&s.all, |e| matches!(
+        e,
+        Effect::MouseHook(MouseHookCmd::Arm)
+    )));
+    s.type_str("x");
+    s.ctrl_tap();
+    assert_eq!(s.state.mode(), MenuMode::Sticky);
+    let fx = s.click();
+    assert_eq!(s.state.mode(), MenuMode::Search);
+    assert!(effects_have(&fx, |e| matches!(
+        e,
+        Effect::Cursor(CursorCmd::Show)
+    )));
+    assert!(
+        effects_have(&fx, |e| matches!(
+            e,
+            Effect::MouseHook(MouseHookCmd::Disarm)
+        )),
+        "the field phase does not need the mouse hook"
+    );
+    // back to the wheel phase: the hook is armed again, and a close disarms it
+    let fx = s.ctrl_tap();
+    assert!(effects_have(&fx, |e| matches!(
+        e,
+        Effect::MouseHook(MouseHookCmd::Arm)
+    )));
+    s.take();
+    s.tap("main");
+    assert_eq!(s.state.mode(), MenuMode::Closed);
+    let fx = s.take();
+    assert!(effects_have(&fx, |e| matches!(
+        e,
+        Effect::MouseHook(MouseHookCmd::Disarm)
+    )));
+}
+
+#[test]
+fn erasing_to_empty_brings_the_wheel_back_but_undo_does_not() {
+    let mut s = sim();
+    s.tap("main");
+    s.type_str("ab");
+    assert_eq!(s.state.mode(), MenuMode::Search);
+    backspace(&mut s);
+    assert_eq!(s.state.mode(), MenuMode::Search);
+    backspace(&mut s);
+    assert_eq!(
+        s.state.mode(),
+        MenuMode::Sticky,
+        "emptied by an edit: the wheel is back"
+    );
+    assert_eq!(field(&s), None, "the field is hidden");
+    // undo reaching empty: type, then undo everything
+    s.type_str("q");
+    assert_eq!(s.state.mode(), MenuMode::Search);
+    s.ctrl('z');
+    assert_eq!(menu_text(&s), "");
+    assert_eq!(
+        s.state.mode(),
+        MenuMode::Search,
+        "undo does not hide the field"
+    );
+    assert!(s.view().dynamic.field.is_some());
+}
+
+#[test]
+fn backspace_at_depth_goes_back_in_the_wheel_phase() {
+    let mut s = sim();
+    s.tap("main");
+    s.aim(90.0, 70.0); // slot 2 is the submenu `more`
+    assert_eq!(s.state.depth(), 1);
+    backspace(&mut s);
+    assert_eq!(s.state.depth(), 0, "Backspace goes back one level");
+    assert_eq!(menu_text(&s), "", "the key did not edit");
+    assert_eq!(s.state.mode(), MenuMode::Sticky);
+    // at depth 0 it edits (here: nothing to erase, but the field phase starts only on text)
+    s.type_str("ab");
+    s.ctrl_tap();
+    s.advance(500);
+    s.aim(90.0, 70.0);
+    assert_eq!(s.state.depth(), 1);
+    backspace(&mut s);
+    assert_eq!(s.state.depth(), 0);
+    assert_eq!(menu_text(&s), "ab", "the text is untouched at depth");
+}
+
+// ---- pinned fields ----
+
+#[test]
+fn hotkey_while_a_pinned_field_is_focused_opens_the_wheel_and_the_hook_gets_the_keys() {
+    let mut s = sim();
+    s.tap("main");
+    s.type_str("pin");
+    s.ui(UiEvent::PinButton);
+    let id = pinned_ids(&s)[0];
+    s.tap("main");
+    assert_eq!(s.state.mode(), MenuMode::Closed);
+    s.pinned(id, PinnedEvent::Focus(true));
+    // typing in the pinned window edits it
+    s.pinned(id, PinnedEvent::Key(haven_api::Key::Text("!".into())));
+    assert_eq!(pinned_texts(&s), vec!["pin!"]);
+    // the hotkey opens the wheel as usual
+    s.tap("main");
+    assert_eq!(s.state.mode(), MenuMode::Sticky);
+    // the hook has the keys: typing goes to the menu field
+    s.type_str("m");
+    assert_eq!(menu_text(&s), "m");
+    // the pinned field gets nothing while the wheel is open
+    s.pinned(id, PinnedEvent::Key(haven_api::Key::Text("?".into())));
+    assert_eq!(pinned_texts(&s), vec!["pin!"]);
+    assert_eq!(menu_text(&s), "m");
+}
+
+#[test]
+fn pinned_fields_are_saved_and_restored() {
+    let mut s = sim();
+    s.tap("main");
+    s.type_str("keep");
+    s.ui(UiEvent::PinButton);
+    let snap = s
+        .all
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            Effect::SaveFields(f) => Some(f.clone()),
+            _ => None,
+        })
+        .expect("saved");
+    assert_eq!(snap.pinned.len(), 1);
+    assert_eq!(snap.pinned[0].text, "keep");
+    assert_eq!(snap.menu_text, "");
+    let mut t = sim();
+    let fx = t.send(haven_core::Msg::RestoreFields(snap));
+    let creates = fx
+        .iter()
+        .filter(|e| matches!(e, Effect::Pinned(PinnedCmd::Create { .. })))
+        .count();
+    assert_eq!(creates, 1, "the window of the pinned field is created");
+    assert_eq!(pinned_texts(&t), vec!["keep"]);
+}
+
+#[test]
+fn the_menu_text_survives_closing_and_a_saved_text_shows_selected() {
+    let mut s = sim();
+    s.tap("main");
+    s.type_str("saved");
+    s.key(KeyName::Esc);
+    s.take();
+    assert_eq!(s.state.mode(), MenuMode::Closed);
+    assert_eq!(menu_text(&s), "saved");
+    s.tap("main");
+    let f = s.view().dynamic.field.expect("shown");
+    assert_eq!((f.text.anchor, f.text.caret), (0, 5));
+}
+
+// ---- search integration ----
+
+#[test]
+fn keyword_stays_in_the_text_and_tab_inserts_it() {
+    let mut s = plugin_sim(&[("a", Some("kw")), ("b", None)]);
+    s.tap("main");
+    s.type_str("kw rest");
+    let fx = s.advance(30);
+    let calls = search_calls(&fx);
+    assert_eq!(calls.len(), 1, "only the plugin of the keyword is asked");
+    assert_eq!(calls[0].0, "a");
+    assert_eq!(calls[0].2, "rest");
+    assert_eq!(
+        menu_text(&s),
+        "kw rest",
+        "the prefix is not stripped from the text"
+    );
+
+    // Tab on a row of plugin `a` puts its keyword in front of the text
+    let mut s = plugin_sim(&[("a", Some("kw")), ("b", None)]);
+    s.tap("main");
+    s.type_str("zz");
+    let fx = s.advance(30);
+    let id = search_calls(&fx)[0].1;
+    s.search_items("a", id, &["alpha"]);
+    s.key(KeyName::Tab);
+    assert_eq!(menu_text(&s), "kw zz");
+    s.ctrl('z');
+    assert_eq!(menu_text(&s), "zz", "Tab is undoable");
+}
+
+#[test]
+fn tab_on_a_row_of_a_plugin_without_keyword_does_nothing() {
+    let mut s = plugin_sim(&[("a", Some("kw")), ("b", None)]);
+    s.tap("main");
+    s.type_str("zz");
+    let fx = s.advance(30);
+    let id = search_calls(&fx)[0].1;
+    s.search_items("b", id, &["beta"]);
+    s.key(KeyName::Tab);
+    assert_eq!(menu_text(&s), "zz");
+}
+
+#[test]
+fn rows_are_grouped_by_plugin_in_the_configured_order() {
+    let mut cfg = std_config();
+    cfg.search.plugin_order = vec!["c".into(), "b".into()];
+    let mut s = Sim::with_config(Capabilities::default(), cfg, 1.0);
+    for p in ["a", "b", "c", "launcher"] {
+        s.discover(p, true, true, None);
+        s.plugin_fact(p, PluginFact::Prestart);
+        s.plugin_ready(p);
+    }
+    s.tap("main");
+    s.type_str("x");
+    let fx = s.advance(30);
+    let id = search_calls(&fx)[0].1;
+    s.search_batch("a", id, &["a1"], true);
+    s.search_batch("b", id, &["b1", "b2"], false);
+    s.search_batch("c", id, &["c1"], true);
+    s.search_batch("launcher", id, &["l1"], true);
+    assert_eq!(row_titles(&s), vec!["l1", "c1", "b1", "b2", "a1"]);
+    // a late batch of an earlier group lands in its group
+    s.search_batch("b", id, &["b3"], true);
+    assert_eq!(row_titles(&s), vec!["l1", "c1", "b1", "b2", "b3", "a1"]);
+}
+
+#[test]
+fn rows_scroll_with_the_selection_and_the_wheel() {
+    let mut cfg = std_config();
+    cfg.search.max_rows = 3;
+    let mut s = Sim::with_config(Capabilities::default(), cfg, 1.0);
+    s.discover("a", true, true, None);
+    s.plugin_fact("a", PluginFact::Prestart);
+    s.plugin_ready("a");
+    s.tap("main");
+    s.type_str("x");
+    let fx = s.advance(30);
+    let id = search_calls(&fx)[0].1;
+    s.search_items("a", id, &["1", "2", "3", "4", "5", "6"]);
+    let v = s.view().dynamic.search.expect("search");
+    assert_eq!((v.first, v.max_rows), (0, 3));
+    for _ in 0..4 {
+        s.key(KeyName::Down);
+    }
+    let v = s.view().dynamic.search.expect("search");
+    assert_eq!(v.selected, Some(4));
+    assert_eq!(v.first, 2, "the window follows the selection");
+    s.scroll(-1);
+    assert_eq!(s.view().dynamic.search.expect("search").first, 1);
+    s.scroll(10);
+    assert_eq!(
+        s.view().dynamic.search.expect("search").first,
+        3,
+        "clamped to the last window"
+    );
+}
+
+#[test]
+fn row_keys_pass_the_action_variant() {
+    for (mods, want) in [
+        (Mods::default(), RowAction::Default),
+        (haven_testkit::CTRL_SHIFT, RowAction::Admin),
+        (
+            Mods {
+                shift: true,
+                ..Mods::default()
+            },
+            RowAction::Folder,
+        ),
+    ] {
+        let mut s = plugin_sim(&[("a", None)]);
+        s.tap("main");
+        s.type_str("x");
+        let fx = s.advance(30);
+        let id = search_calls(&fx)[0].1;
+        s.search_items("a", id, &["row"]);
+        let fx = s.key_with(KeyName::Enter, mods);
+        let acts = activations(&fx);
+        assert_eq!(acts, vec![("a".to_owned(), 0, want)], "{want:?}");
+    }
+}
+
+// ---- direct search ----
+
+#[test]
+fn direct_search_opens_only_the_field_and_an_emptied_field_stays() {
+    let mut s = sim();
+    s.press("haven:search");
+    s.release("haven:search");
+    assert_eq!(s.state.mode(), MenuMode::Search);
+    let v = s.view();
+    assert!(v.menu.is_none(), "no wheel");
+    let f = v.dynamic.field.expect("field");
+    assert_eq!(f.place, FieldPlace::TopThird);
+    assert!(effects_have(&s.all, |e| matches!(
+        e,
+        Effect::Cursor(CursorCmd::Show)
+    )));
+    s.type_str("ab");
+    backspace(&mut s);
+    backspace(&mut s);
+    assert_eq!(
+        s.state.mode(),
+        MenuMode::Search,
+        "an emptied direct field stays open"
+    );
+    assert!(s.view().dynamic.field.is_some());
+    s.key(KeyName::Esc);
+    assert_eq!(s.state.mode(), MenuMode::Closed);
+}
+
+#[test]
+fn direct_hotkey_comes_from_the_config_and_can_be_switched_off() {
+    let s = sim();
+    assert!(s.all.iter().any(|e| matches!(e, Effect::SetHotkeys(set) if set.iter().any(|b| b.menu.as_str() == "haven:search"))));
+    let mut cfg = std_config();
+    cfg.search.direct_hotkey = String::new();
+    let s = Sim::with_config(Capabilities::default(), cfg, 1.0);
+    assert!(!s.all.iter().any(|e| matches!(e, Effect::SetHotkeys(set) if set.iter().any(|b| b.menu.as_str() == "haven:search"))));
+}

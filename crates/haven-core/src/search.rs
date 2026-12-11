@@ -1,11 +1,12 @@
-//! Search session (design 6.5): one mixed list from the plugins, debounced, with stale answers
-//! dropped and a stable row order.
+//! Search session (design 6.5): one list from the plugins, grouped by plugin in a fixed order,
+//! debounced, with stale answers dropped. The text comes from a field (the menu field or a
+//! pinned one); the keyword of a plugin stays in the text and only scopes the search.
 
 use haven_api::{
-    HookCmd, Key, KeyEvent, KeyName, PluginId, SearchId, SearchRow, SearchView, ToastKind,
+    FieldId, KeyCode, PluginId, RowAction, SearchId, SearchRow, SearchView, Stamp, ToastKind,
 };
 
-use crate::msg::Effect;
+
 use crate::state::{MenuMode, State, TimerKind};
 
 /// Pause after the last keystroke before the plugins are asked.
@@ -17,6 +18,13 @@ pub const ENTER_WAIT_MS: u32 = 300;
 /// Rows kept per plugin.
 pub const PLUGIN_ROW_CAP: usize = 20;
 
+/// Whose text drives the search.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Owner {
+    Menu,
+    Pinned(FieldId),
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Row {
     pub plugin: PluginId,
@@ -26,22 +34,42 @@ pub(crate) struct Row {
     pub item_view: SearchRow,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct SearchSession {
+    pub owner: Owner,
+    /// What the plugins are asked: the text without the keyword prefix.
     pub query: String,
     pub scope: Option<PluginId>,
     pub rows: Vec<Row>,
     pub selected: usize,
+    /// Index of the first visible row.
+    pub first: usize,
     /// The newest search; answers carrying another id are stale.
     pub current: Option<SearchId>,
     /// The rows on screen belong to `current` (its first answer came, or 50 ms passed).
     pub fresh: bool,
     pub pending: Vec<PluginId>,
-    pub enter_pending: bool,
+    /// Enter was pressed before the first row; the variant waits with it.
+    pub enter_pending: Option<RowAction>,
 }
 
 impl SearchSession {
-    pub fn view(&self) -> SearchView {
+    fn new(owner: Owner) -> Self {
+        Self {
+            owner,
+            query: String::new(),
+            scope: None,
+            rows: Vec::new(),
+            selected: 0,
+            first: 0,
+            current: None,
+            fresh: true,
+            pending: Vec::new(),
+            enter_pending: None,
+        }
+    }
+
+    pub fn view(&self, max_rows: usize) -> SearchView {
         SearchView {
             query: self.query.clone(),
             scope: self.scope.as_ref().map(ToString::to_string),
@@ -51,23 +79,42 @@ impl SearchSession {
             } else {
                 Some(self.selected)
             },
+            first: self.first,
+            max_rows,
+            pinned: match self.owner {
+                Owner::Menu => None,
+                Owner::Pinned(id) => Some(id),
+            },
         }
+    }
+
+    /// Keeps the selected row inside the visible window.
+    fn reveal(&mut self, max_rows: usize) {
+        let max_rows = max_rows.max(1);
+        if self.selected < self.first {
+            self.first = self.selected;
+        } else if self.selected >= self.first + max_rows {
+            self.first = self.selected + 1 - max_rows;
+        }
+        self.clamp_first(max_rows);
+    }
+
+    fn clamp_first(&mut self, max_rows: usize) {
+        let last = self.rows.len().saturating_sub(max_rows.max(1));
+        self.first = self.first.min(last);
     }
 }
 
 impl State {
-    /// Opens the search panel (from Sticky): the typed first letter is kept as the query.
-    pub(crate) fn enter_search(&mut self, scope: Option<String>, initial: Option<String>) {
-        self.m.mode = MenuMode::Search;
-        self.m.hot = None;
-        self.m.latch = false;
-        self.search = Some(SearchSession {
-            query: initial.unwrap_or_default(),
-            scope: scope.map(PluginId::new),
-            fresh: true,
-            ..SearchSession::default()
-        });
-        self.search_changed();
+    pub(crate) fn max_rows(&self) -> usize {
+        (self.config.search.max_rows as usize).max(1)
+    }
+
+    /// Starts a search session for the field `owner` and asks for its current text.
+    pub(crate) fn start_search(&mut self, owner: Owner) {
+        self.search_reset();
+        self.search = Some(SearchSession::new(owner));
+        self.search_text_changed();
     }
 
     /// Leaves the search forgetting everything it started.
@@ -83,6 +130,40 @@ impl State {
                 TimerKind::SearchDebounce | TimerKind::SearchRows(_) | TimerKind::EnterWait
             )
         });
+    }
+
+    /// The keyword prefix of the text: the plugin and the byte length of `kw `.
+    pub(crate) fn keyword_scope(&self, text: &str) -> Option<(PluginId, usize)> {
+        self.searchable_plugins().into_iter().find_map(|(id, kw)| {
+            let kw = kw.filter(|k| !k.is_empty())?;
+            let n = kw.len();
+            let head = text.get(..n)?;
+            (head.to_lowercase() == kw.to_lowercase() && text[n..].starts_with(' '))
+                .then_some((id, n + 1))
+        })
+    }
+
+    /// The text of the owner changed: work out scope and query and start a new search.
+    pub(crate) fn search_text_changed(&mut self) {
+        let Some(owner) = self.search.as_ref().map(|s| s.owner) else {
+            return;
+        };
+        let text = self.field_text(owner);
+        let (scope, query) = match self.keyword_scope(&text) {
+            Some((id, n)) => (Some(id), text[n..].to_owned()),
+            None => (
+                match owner {
+                    Owner::Menu => self.m.forced_scope.clone(),
+                    Owner::Pinned(_) => None,
+                },
+                text,
+            ),
+        };
+        if let Some(s) = self.search.as_mut() {
+            s.scope = scope;
+            s.query = query;
+        }
+        self.search_changed();
     }
 
     /// The query or scope changed: the previous search is cancelled, a new id is taken and the
@@ -103,6 +184,7 @@ impl State {
             // Empty query shows nothing (design 6.5).
             s.rows.clear();
             s.selected = 0;
+            s.first = 0;
             s.fresh = true;
             self.cancel_timer(&TimerKind::SearchDebounce);
         } else {
@@ -112,7 +194,7 @@ impl State {
     }
 
     /// The debounce elapsed: ask the plugins.
-    pub(crate) fn search_issue(&mut self, _at: haven_api::Stamp) {
+    pub(crate) fn search_issue(&mut self, _at: Stamp) {
         let Some(s) = self.search.as_ref() else {
             return;
         };
@@ -140,6 +222,7 @@ impl State {
             s.fresh = true;
             s.rows.clear();
             s.selected = 0;
+            s.first = 0;
         } else {
             s.pending = asked;
             self.set_timer(TimerKind::SearchRows(id), ROWS_AFTER_MS);
@@ -155,17 +238,39 @@ impl State {
             s.fresh = true;
             s.rows.clear();
             s.selected = 0;
+            s.first = 0;
         }
     }
 
     pub(crate) fn search_enter_expired(&mut self) {
         if let Some(s) = self.search.as_mut() {
-            s.enter_pending = false;
+            s.enter_pending = None;
         }
     }
 
-    /// One batch of rows from one plugin. Stale ids are dropped. Rows only ever go below the
-    /// ones already shown, so the selected row never moves; `done` ends the plugin's part.
+    /// Position of a plugin's group: the configured order first (`launcher` leads unless it is
+    /// listed), then the others by id.
+    fn group_key(&self, plugin: &PluginId) -> (usize, String) {
+        let name = plugin.to_string();
+        let order = &self.config.search.plugin_order;
+        let lead = usize::from(
+            !order
+                .iter()
+                .any(|p| p == haven_api::LAUNCHER_PLUGIN),
+        );
+        let rank = if name == haven_api::LAUNCHER_PLUGIN && lead == 1 {
+            0
+        } else {
+            order
+                .iter()
+                .position(|p| *p == name)
+                .map_or(order.len() + lead + 1, |i| i + lead)
+        };
+        (rank, name)
+    }
+
+    /// One batch of rows from one plugin. Stale ids are dropped. Rows go into their plugin's
+    /// group; the row that is selected stays selected.
     pub(crate) fn search_items(
         &mut self,
         plugin: &PluginId,
@@ -173,6 +278,12 @@ impl State {
         items: Vec<SearchRow>,
         done: bool,
     ) {
+        let key = self.group_key(plugin);
+        let keys: Vec<(usize, String)> = match self.search.as_ref() {
+            Some(s) => s.rows.iter().map(|r| self.group_key(&r.plugin)).collect(),
+            None => return,
+        };
+        let max_rows = self.max_rows();
         let Some(s) = self.search.as_mut() else {
             return;
         };
@@ -181,36 +292,47 @@ impl State {
             return;
         }
         let first = !s.fresh;
+        let mut keys = keys;
         if first {
             s.rows.clear();
+            keys.clear();
             s.selected = 0;
+            s.first = 0;
             s.fresh = true;
         }
         let have = s.rows.iter().filter(|r| &r.plugin == plugin).count();
         let room = PLUGIN_ROW_CAP.saturating_sub(have);
-        let rows = items.into_iter().take(room).enumerate().map(|(i, mut row)| {
+        for (i, mut row) in items.into_iter().take(room).enumerate() {
             row.plugin = plugin.to_string();
-            Row {
-                plugin: plugin.clone(),
-                item: have + i,
-                search,
-                item_view: row,
+            let at = keys.partition_point(|k| *k <= key);
+            if !s.rows.is_empty() && at <= s.selected {
+                s.selected += 1;
             }
-        });
-        s.rows.extend(rows);
+            keys.insert(at, key.clone());
+            s.rows.insert(
+                at,
+                Row {
+                    plugin: plugin.clone(),
+                    item: have + i,
+                    search,
+                    item_view: row,
+                },
+            );
+        }
+        s.reveal(max_rows);
         if done {
             s.pending.retain(|p| p != plugin);
         }
-        let launch = s.enter_pending && !s.rows.is_empty();
+        let launch = s.enter_pending.filter(|_| !s.rows.is_empty());
         if done {
             self.drop_search_request(plugin, search);
         }
         if first {
             self.cancel_timer(&TimerKind::SearchRows(search));
         }
-        if launch {
+        if let Some(action) = launch {
             self.cancel_timer(&TimerKind::EnterWait);
-            self.activate_selected_row();
+            self.activate_selected_row(action);
         }
     }
 
@@ -245,6 +367,7 @@ impl State {
             s.fresh = true;
             s.rows.clear();
             s.selected = 0;
+            s.first = 0;
             self.cancel_timer(&TimerKind::SearchRows(search));
         }
     }
@@ -258,94 +381,71 @@ impl State {
         }
     }
 
-    // ---- keys ----
+    // ---- list keys ----
 
-    pub(crate) fn search_key(&mut self, ev: &KeyEvent) {
-        if self.search.is_none() {
-            return;
-        }
-        match &ev.key {
-            Key::Text(t) => {
-                if let Some(s) = self.search.as_mut() {
-                    s.query.push_str(t);
-                }
-                self.apply_keyword();
-                self.search_changed();
-            }
-            Key::Code(c) => match c.name {
-                KeyName::Esc => self.cancel_menu(),
-                KeyName::Backspace => self.search_backspace(),
-                KeyName::Up => self.search_move(1),
-                KeyName::Down => self.search_move(-1),
-                KeyName::Tab => self.search_tab(),
-                KeyName::Enter => self.search_enter(),
-                _ => {}
-            },
-        }
-    }
-
-    /// `kw ` + text scopes the search to the plugin with that keyword.
-    fn apply_keyword(&mut self) {
-        let Some(s) = self.search.as_ref() else {
-            return;
-        };
-        if s.scope.is_some() {
-            return;
-        }
-        let q = s.query.to_lowercase();
-        let hit = self.searchable_plugins().into_iter().find_map(|(id, kw)| {
-            let kw = kw?.to_lowercase();
-            q.strip_prefix(&format!("{kw} "))
-                .map(|rest| (id, rest.to_owned()))
-        });
-        if let (Some((id, rest)), Some(s)) = (hit, self.search.as_mut()) {
-            s.scope = Some(id);
-            s.query = rest;
-        }
-    }
-
-    fn search_backspace(&mut self) {
-        let Some(s) = self.search.as_mut() else {
-            return;
-        };
-        if s.query.pop().is_some() || s.scope.take().is_some() {
-            self.search_changed();
-        } else {
-            // Empty and unscoped: back to the wheel.
-            self.search_reset();
-            self.m.mode = MenuMode::Sticky;
-        }
-    }
-
-    /// Best row sits nearest the field; Up goes away from it (sketch), Down towards it.
-    fn search_move(&mut self, by: i32) {
+    /// Up and Down. The best row is nearest the field: with the list below the field Down goes
+    /// to the next row, with the list above it Up does.
+    pub(crate) fn search_move(&mut self, up: bool) {
+        let above = self.fields.list_above;
+        let max_rows = self.max_rows();
         let Some(s) = self.search.as_mut() else {
             return;
         };
         if s.rows.is_empty() {
             return;
         }
+        let next = up == above;
         let max = s.rows.len() - 1;
-        s.selected = if by > 0 {
+        s.selected = if next {
             (s.selected + 1).min(max)
         } else {
             s.selected.saturating_sub(1)
         };
+        s.reveal(max_rows);
     }
 
-    fn search_tab(&mut self) {
+    /// Mouse wheel over the list: the window scrolls, the selection stays.
+    pub(crate) fn search_scroll(&mut self, lines: i32) {
+        let max_rows = self.max_rows();
         let Some(s) = self.search.as_mut() else {
             return;
         };
-        let Some(row) = s.rows.get(s.selected) else {
+        s.first = if lines < 0 {
+            s.first.saturating_sub(lines.unsigned_abs() as usize)
+        } else {
+            s.first.saturating_add(lines.unsigned_abs() as usize)
+        };
+        s.clamp_first(max_rows);
+    }
+
+    /// Tab: the selected row's plugin keyword and a space go to the start of the text. A
+    /// plugin without a keyword does nothing.
+    pub(crate) fn search_tab(&mut self) {
+        let Some(s) = self.search.as_ref() else {
+            return;
+        };
+        let (owner, Some(row)) = (s.owner, s.rows.get(s.selected)) else {
             return;
         };
         let plugin = row.plugin.clone();
-        s.scope = Some(plugin);
-        self.search_changed();
+        let Some(kw) = self
+            .plugins
+            .map
+            .get(&plugin)
+            .and_then(|p| p.keyword.clone())
+            .filter(|k| !k.is_empty())
+        else {
+            return;
+        };
+        let text = self.field_text(owner);
+        let strip = self.keyword_scope(&text).map_or(0, |(_, n)| n);
+        if let Some(m) = self.model_mut(owner) {
+            m.replace_front(strip, &format!("{kw} "));
+        }
+        self.search_text_changed();
     }
 
-    fn search_enter(&mut self) {
+    pub(crate) fn search_enter(&mut self, action: RowAction) {
         let Some(s) = self.search.as_mut() else {
             return;
         };
@@ -354,19 +454,29 @@ impl State {
         }
         if s.fresh {
             if !s.rows.is_empty() {
-                self.activate_selected_row();
+                self.activate_selected_row(action);
             }
         } else {
             // Before the first result: launch the first row if it arrives in time (critic A4).
-            s.enter_pending = true;
+            s.enter_pending = Some(action);
             self.set_timer(TimerKind::EnterWait, ENTER_WAIT_MS);
         }
     }
 
-    fn activate_selected_row(&mut self) {
+    /// Enter, Ctrl+Shift+Enter, Shift+Enter.
+    pub(crate) fn row_action_of(c: &KeyCode) -> RowAction {
+        match (c.mods.shift, c.mods.ctrl) {
+            (true, true) => RowAction::Admin,
+            (true, false) => RowAction::Folder,
+            _ => RowAction::Default,
+        }
+    }
+
+    fn activate_selected_row(&mut self, action: RowAction) {
         let Some(s) = self.search.as_ref() else {
             return;
         };
+        let owner = s.owner;
         let Some(row) = s.rows.get(s.selected).cloned() else {
             return;
         };
@@ -378,23 +488,27 @@ impl State {
             );
             return;
         }
-        self.m.flash = None;
-        self.m.mode = MenuMode::Closing;
-        self.cancel_timer(&TimerKind::MaxOpen);
-        self.search_reset();
-        if self.m.hook.take().is_some() {
-            self.emit(Effect::Hook(HookCmd::Disarm));
-        }
-        let flash = if self.config.tuning.reduce_motion {
-            0
+        if owner == Owner::Menu {
+            self.m.flash = None;
+            self.m.mode = MenuMode::Closing;
+            self.cancel_timer(&TimerKind::MaxOpen);
+            self.search_reset();
+            self.disarm_input();
+            let flash = if self.config.tuning.reduce_motion {
+                0
+            } else {
+                self.config.tuning.flash_ms
+            };
+            if flash == 0 {
+                self.finish_close();
+            } else {
+                self.set_timer(TimerKind::Flash, flash);
+            }
         } else {
-            self.config.tuning.flash_ms
-        };
-        if flash == 0 {
-            self.finish_close();
-        } else {
-            self.set_timer(TimerKind::Flash, flash);
+            // A pinned field stays; its list closes until the text changes again.
+            self.search_reset();
         }
-        self.activate_row(&row.plugin, row.search, row.item);
+        self.activate_row(&row.plugin, row.search, row.item, action);
     }
 }
+

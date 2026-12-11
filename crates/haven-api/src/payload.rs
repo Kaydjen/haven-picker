@@ -145,3 +145,26 @@ pub struct BindingFailure {
     pub menu: MenuId,
     pub reason: String,
 }
+
+/// How a search row is activated: Enter, Ctrl+Shift+Enter or Shift+Enter.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RowAction {
+    #[default]
+    Default,
+    /// Run elevated.
+    Admin,
+    /// Open the folder that holds the item.
+    Folder,
+}
+
+impl RowAction {
+    /// The wire name used in the protocol (`default`, `admin`, `folder`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Admin => "admin",
+            Self::Folder => "folder",
+        }
+    }
+}

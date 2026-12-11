@@ -52,7 +52,7 @@ fn toast_drawn(calls: &[Call]) -> bool {
 #[test]
 fn the_hotkey_opens_the_wheel_and_draws_it() {
     let h = Harness::start(&plain());
-    assert_eq!(h.fake.registered().len(), 1, "the menu hotkey is registered");
+    assert_eq!(h.fake.registered().len(), 2, "the menu hotkey and the direct search");
 
     // A tap makes the menu sticky: the keyboard is captured from then on.
     h.fake.press("main");
@@ -267,7 +267,7 @@ fn a_broken_config_keeps_the_last_good_one_and_says_so() {
     let st = h.state();
     assert_eq!(st["config_source"], "last_good");
     assert_eq!(st["menus"][0]["id"], "main");
-    assert_eq!(h.fake.registered().len(), 1, "the hotkey stays");
+    assert_eq!(h.fake.registered().len(), 2, "the hotkey stays");
     h.quit();
 }
 
@@ -291,7 +291,7 @@ fn a_hotkey_that_cannot_be_registered_keeps_the_old_one() {
         h.fake.calls()
     );
     let reg = h.fake.registered();
-    assert_eq!(reg.len(), 1);
+    assert_eq!(reg.len(), 2, "the menu and the direct search");
     assert_eq!(reg[0].hotkey.to_string(), "Ctrl+Alt+Space");
     // The old combination still opens the menu.
     h.fake.press("main");

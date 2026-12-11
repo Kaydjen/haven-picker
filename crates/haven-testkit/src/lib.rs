@@ -7,4 +7,4 @@ pub mod sim;
 
 pub use fake_platform::{Call, FakePlatform};
 pub use fixtures::{CapsExt, caps_matrix, each_caps, std_config, std_monitor};
-pub use sim::Sim;
+pub use sim::{CTRL, CTRL_SHIFT, Sim};
