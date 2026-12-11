@@ -652,8 +652,21 @@ impl State {
     }
 
     /// Runs a row of the current search through its plugin.
-    pub(crate) fn activate_row(&mut self, id: &PluginId, search: SearchId, item: usize) {
-        self.call_when_ready(id, PluginCall::Activate { search, item });
+    pub(crate) fn activate_row(
+        &mut self,
+        id: &PluginId,
+        search: SearchId,
+        item: usize,
+        action: haven_api::RowAction,
+    ) {
+        self.call_when_ready(
+            id,
+            PluginCall::Activate {
+                search,
+                item,
+                action,
+            },
+        );
     }
 
     /// A request made for a slot remembers it, to tell the user which slot failed.

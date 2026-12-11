@@ -115,16 +115,16 @@ fn rows_appear_on_the_first_answer_and_later_ones_go_below() {
         s.search_items("a", id, &["a1", "a2"]);
         assert_eq!(titles(&s), vec!["a1", "a2"]);
         assert_eq!(selected(&s), Some(0));
-        // The user moves to the second row (Up goes away from the field) ...
-        s.key(KeyName::Up);
+        // The user moves to the second row (Down goes away from the field) ...
+        s.key(KeyName::Down);
         assert_eq!(selected(&s), Some(1));
         // ... and a later answer neither reorders nor moves the selection.
         s.search_items("b", id, &["b1"]);
         assert_eq!(titles(&s), vec!["a1", "a2", "b1"]);
         assert_eq!(selected(&s), Some(1));
-        s.key(KeyName::Down);
+        s.key(KeyName::Up);
         assert_eq!(selected(&s), Some(0));
-        s.key(KeyName::Down);
+        s.key(KeyName::Up);
         assert_eq!(selected(&s), Some(0), "stops at the best row");
     });
 }
@@ -136,16 +136,20 @@ fn batches_of_one_plugin_stream_in_below_and_never_move_the_selection() {
         let id = start(&mut s, "x");
         s.search_batch("a", id, &["a1", "a2"], false);
         assert_eq!(titles(&s), vec!["a1", "a2"]);
-        s.key(KeyName::Up);
+        s.key(KeyName::Down);
         assert_eq!(selected(&s), Some(1));
         // the same plugin sends more, another plugin answers in between
         s.search_batch("b", id, &["b1"], false);
         s.search_batch("a", id, &["a3", "a4"], false);
-        assert_eq!(titles(&s), vec!["a1", "a2", "b1", "a3", "a4"]);
+        assert_eq!(titles(&s), vec!["a1", "a2", "a3", "a4", "b1"]);
         assert_eq!(selected(&s), Some(1));
         s.search_batch("a", id, &[], true);
         s.search_batch("b", id, &["b2"], true);
-        assert_eq!(titles(&s), vec!["a1", "a2", "b1", "a3", "a4", "b2"]);
+        assert_eq!(
+            titles(&s),
+            vec!["a1", "a2", "a3", "a4", "b1", "b2"],
+            "grouped by plugin"
+        );
         assert_eq!(selected(&s), Some(1));
         // after `done` a plugin's late rows are dropped
         s.search_batch("a", id, &["late"], false);
@@ -161,8 +165,8 @@ fn row_indexes_continue_across_batches() {
         s.search_batch("a", id, &["a1", "a2"], false);
         s.search_batch("a", id, &["a3"], true);
         // the third row of `a` is item 2 of its answer
-        s.key(KeyName::Up);
-        s.key(KeyName::Up);
+        s.key(KeyName::Down);
+        s.key(KeyName::Down);
         let fx = s.key(KeyName::Enter);
         let calls: Vec<_> = Sim::plugin_effects(&fx)
             .into_iter()
@@ -231,8 +235,8 @@ fn enter_runs_the_selected_row_through_its_plugin() {
         let id = start(&mut s, "x");
         s.search_items("a", id, &["a1"]);
         s.search_items("b", id, &["b1", "b2"]);
-        s.key(KeyName::Up);
-        s.key(KeyName::Up);
+        s.key(KeyName::Down);
+        s.key(KeyName::Down);
         let fx = s.key(KeyName::Enter);
         assert_eq!(activations(&fx), vec![("b".to_owned(), 1)]);
         assert_eq!(s.state.mode(), MenuMode::Closing);
@@ -279,10 +283,11 @@ fn enter_pending_expires_after_300ms() {
 fn enter_with_an_empty_query_does_nothing() {
     let mut s = search_sim(Capabilities::default());
     s.text("x");
-    s.key(KeyName::Backspace);
-    let fx = s.key(KeyName::Enter);
-    assert!(fx.is_empty() || activations(&fx).is_empty());
-    assert_eq!(s.state.mode(), MenuMode::Search);
+    let fx = s.key(KeyName::Backspace);
+    // emptied by an edit: the field goes and the wheel is back, nothing is launched
+    assert!(activations(&fx).is_empty());
+    assert_eq!(s.state.mode(), MenuMode::Sticky);
+    assert!(s.view().dynamic.field.is_none());
 }
 
 #[test]
@@ -292,15 +297,21 @@ fn tab_scopes_into_the_plugin_of_the_selected_row() {
         let id = start(&mut s, "x");
         s.search_items("a", id, &["a1"]);
         s.search_items("b", id, &["b1"]);
+        // `b` has no keyword: Tab on its row does nothing
+        s.key(KeyName::Down);
+        let fx = s.key(KeyName::Tab);
+        assert!(search_calls(&s.advance(30)).is_empty() && fx.len() < 3);
+        assert_eq!(s.view().dynamic.search.unwrap().scope, None);
+        // Tab on the row of `a` puts its keyword in front of the text
         s.key(KeyName::Up);
         s.key(KeyName::Tab);
         let v = s.view().dynamic.search.unwrap();
-        assert_eq!(v.scope.as_deref(), Some("b"));
+        assert_eq!(v.scope.as_deref(), Some("a"));
         assert_eq!(v.query, "x");
         let fx = s.advance(30);
         let calls = search_calls(&fx);
         assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].0, "b");
+        assert_eq!(calls[0].0, "a");
     });
 }
 
@@ -330,6 +341,8 @@ fn backspace_edits_then_leaves_scope_then_returns_to_the_wheel() {
         let v = s.view().dynamic.search.unwrap();
         assert_eq!(v.query, "");
         assert!(v.rows.is_empty(), "an empty query shows nothing");
+        // the keyword is plain text now: it is edited like the rest
+        s.key(KeyName::Backspace);
         s.key(KeyName::Backspace);
         assert_eq!(s.view().dynamic.search.unwrap().scope, None);
         assert_eq!(s.state.mode(), MenuMode::Search);
@@ -366,13 +379,13 @@ fn a_crashed_plugin_dims_its_rows_and_the_selection_stays() {
         let id = start(&mut s, "x");
         s.search_items("a", id, &["a1"]);
         s.search_items("b", id, &["b1"]);
-        s.key(KeyName::Up);
+        s.key(KeyName::Down);
         s.plugin_exit("a");
         let rows = s.view().dynamic.search.unwrap().rows;
         assert!(rows[0].dim && !rows[1].dim);
         assert_eq!(selected(&s), Some(1));
         // Enter on the dim row is refused with a toast, the menu stays.
-        s.key(KeyName::Down);
+        s.key(KeyName::Up);
         let fx = s.key(KeyName::Enter);
         assert_eq!(Sim::toasts(&fx).len(), 1);
         assert!(activations(&fx).is_empty());

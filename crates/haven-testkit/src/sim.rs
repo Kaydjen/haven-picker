@@ -7,8 +7,9 @@ use haven_api::{
     PointerCmd, PointerDelta, RequestId, SearchId, SearchRow, Stamp, TimerFired, TimerId, Toast,
     Vector, View, ViewMode,
 };
+use haven_api::{FieldId, PinnedEvent, UiEvent};
 use haven_core::{
-    Context, Effect, Msg, PluginCall, PluginEffectPlaceholder, PluginFact, PluginMsgPlaceholder,
+    ClipboardDone, Context, Effect, Msg, PluginCall, PluginEffectPlaceholder, PluginFact, PluginMsgPlaceholder,
     State, update,
 };
 
@@ -17,6 +18,21 @@ use crate::fixtures::{arc, std_config, std_monitor};
 /// Where the cursor is at open: the middle of the standard monitor, so every capability
 /// profile (with or without cursor position) anchors at the same point.
 pub const CURSOR: Point = Point { x: 960.0, y: 540.0 };
+
+/// Ctrl held.
+pub const CTRL: Mods = Mods {
+    shift: false,
+    ctrl: true,
+    alt: false,
+    win: false,
+};
+/// Ctrl and Shift held.
+pub const CTRL_SHIFT: Mods = Mods {
+    shift: true,
+    ctrl: true,
+    alt: false,
+    win: false,
+};
 
 pub struct Sim {
     pub state: State,
@@ -205,6 +221,82 @@ impl Sim {
             }),
             at,
         })))
+    }
+
+    /// A named key with modifiers held.
+    pub fn key_with(&mut self, name: KeyName, mods: Mods) -> Vec<Effect> {
+        let at = self.stamp();
+        self.send(Msg::Platform(PlatformEvent::Key(KeyEvent {
+            key: Key::Code(KeyCode {
+                name,
+                vk: 0,
+                scan: 0,
+                mods,
+                repeat: false,
+            }),
+            at,
+        })))
+    }
+
+    /// Ctrl+`letter` (lowercase).
+    pub fn ctrl(&mut self, letter: char) -> Vec<Effect> {
+        self.key_with(KeyName::Letter(letter), CTRL)
+    }
+
+    /// Ctrl+Shift+`letter`.
+    pub fn ctrl_shift(&mut self, letter: char) -> Vec<Effect> {
+        self.key_with(KeyName::Letter(letter), CTRL_SHIFT)
+    }
+
+    /// A bare Ctrl tap (Ctrl down and up with no key between).
+    pub fn ctrl_tap(&mut self) -> Vec<Effect> {
+        let at = self.stamp();
+        self.send(Msg::Platform(PlatformEvent::Key(KeyEvent {
+            key: Key::CtrlTap,
+            at,
+        })))
+    }
+
+    /// A left click while the mouse hook is armed.
+    pub fn click(&mut self) -> Vec<Effect> {
+        let at = self.stamp();
+        self.send(Msg::Platform(PlatformEvent::MouseClick(at)))
+    }
+
+    /// The mouse wheel over the list.
+    pub fn scroll(&mut self, lines: i32) -> Vec<Effect> {
+        let at = self.stamp();
+        self.send(Msg::Platform(PlatformEvent::ListScroll { lines, at }))
+    }
+
+    /// The answer to a clipboard read.
+    pub fn clipboard(&mut self, request: RequestId, text: Option<&str>) -> Vec<Effect> {
+        let at = self.stamp();
+        self.send(Msg::Clipboard(ClipboardDone {
+            request,
+            result: Ok(text.map(str::to_owned)),
+            at,
+        }))
+    }
+
+    /// An event of a pinned field's window.
+    pub fn pinned(&mut self, id: FieldId, event: PinnedEvent) -> Vec<Effect> {
+        let at = self.stamp();
+        self.send(Msg::Platform(PlatformEvent::Pinned { id, event, at }))
+    }
+
+    /// A UI event (pin button and so on).
+    pub fn ui(&mut self, event: UiEvent) -> Vec<Effect> {
+        let at = self.stamp();
+        self.send(Msg::Platform(PlatformEvent::Ui { event, at }))
+    }
+
+    /// The request id of the last clipboard read in the effects.
+    pub fn clipboard_request(fx: &[Effect]) -> Option<RequestId> {
+        fx.iter().find_map(|e| match e {
+            Effect::ReadClipboard(r) => Some(*r),
+            _ => None,
+        })
     }
 
     pub fn text(&mut self, t: &str) -> Vec<Effect> {

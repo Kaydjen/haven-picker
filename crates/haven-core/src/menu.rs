@@ -6,15 +6,30 @@ use std::sync::Arc;
 use haven_api::config::{MAX_SUBMENU_DEPTH, PointerMode, Position};
 use haven_api::{
     Builtin, ExclusiveMode, FilterMode, ForegroundInfo, FullscreenKind, HookCmd, HotkeyEdge,
-    HotkeyEvent, Inject, InjectRequest, Key, KeyEvent, KeyName, LogLevel, MenuId, MonitorInfo,
-    OverlayCmd, Placement, Point, PointerCmd, PointerDelta, SameHotkey, Stamp, ToastKind,
-    ToastView, TypingMode, Vector,
+    HotkeyEvent, Inject, InjectRequest, KeyEvent, LogLevel, MenuId, MonitorInfo, OverlayCmd,
+    Placement, Point, PointerCmd, PointerDelta, SameHotkey, Stamp, ToastKind, ToastView,
+    TypingMode, Vector,
 };
 
 use crate::geom::{choose_pointer_mode, pick_monitor};
 use crate::msg::{Effect, SelectionDone};
 use crate::resolve::{ResolvedAction, Wheel};
+use crate::search::Owner;
 use crate::state::{MenuMode, State, TimerKind};
+
+/// What opened the menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// A wheel menu; the field is an add-on.
+    Wheel,
+    /// The direct search: the field alone.
+    Direct,
+}
+
+/// The reserved menu id of the direct search.
+fn id_direct() -> MenuId {
+    MenuId::new(haven_api::DIRECT_SEARCH_MENU)
+}
 
 /// Text of the refusal for `keys` and `text` over an elevated window (design critic UIPI).
 pub const ELEVATED_REFUSAL: &str = "cannot act on admin window";
@@ -51,6 +66,19 @@ pub(crate) struct Machine {
     /// The hook may be armed here (not blind, not elevated, not over fullscreen without opt-in).
     pub typing_ok: bool,
     pub hook: Option<FilterMode>,
+    pub kind: Kind,
+    /// The menu field is on screen in the wheel phase (saved text, or the field phase before).
+    pub field_shown: bool,
+    /// Where the direct field sits (centre of the top third of the monitor).
+    pub field_at: Point,
+    /// A `search` slot scoped to a plugin without a keyword.
+    pub forced_scope: Option<haven_api::PluginId>,
+    /// The mouse hook is armed.
+    pub mouse: bool,
+    /// The real cursor was asked to be shown.
+    pub cursor_shown: bool,
+    /// `PointerCmd::Start` was sent.
+    pub pointer_on: bool,
     pub pointer_mode: PointerMode,
     pub monitor: Option<MonitorInfo>,
     pub dpi: f32,
@@ -77,6 +105,13 @@ impl Default for Machine {
             elevated: false,
             typing_ok: false,
             hook: None,
+            kind: Kind::Wheel,
+            field_shown: false,
+            field_at: Point::default(),
+            forced_scope: None,
+            mouse: false,
+            cursor_shown: false,
+            pointer_on: false,
             pointer_mode: PointerMode::Cursor,
             monitor: None,
             dpi: 1.0,
@@ -113,6 +148,7 @@ impl State {
                     if mode != MenuMode::Hold && self.config.tuning.same_hotkey == SameHotkey::Close
                     {
                         self.cancel_menu();
+                        self.refocus_pinned();
                     }
                 } else {
                     self.cancel_menu();
@@ -165,13 +201,25 @@ impl State {
         if self.m.blind {
             self.cancel_menu();
         } else {
+            self.become_sticky();
+        }
+    }
+
+    /// Hold to the tap-menu (wheel phase): the saved text shows.
+    fn become_sticky(&mut self) {
+        if self.m.mode == MenuMode::Hold {
             self.m.mode = MenuMode::Sticky;
+            self.init_field();
         }
     }
 
     // ---- open ----
 
     pub(crate) fn open_menu(&mut self, id: &MenuId, at: Stamp, via_hotkey: bool) {
+        if id.to_string() == haven_api::DIRECT_SEARCH_MENU {
+            self.open_direct(at);
+            return;
+        }
         let Some(menu) = self.menus.get(id).cloned() else {
             self.log(LogLevel::Warn, "menu", format!("no such menu `{id}`"));
             return;
@@ -233,6 +281,8 @@ impl State {
         let pointer_mode =
             choose_pointer_mode(&self.config.tuning, &self.caps, &fg, rule.as_ref(), blind);
 
+        // The menu has the keys now: a pinned field's search waits until it closes.
+        self.search_reset();
         self.m = Machine {
             mode: if hold {
                 MenuMode::Hold
@@ -256,8 +306,12 @@ impl State {
             monitor: Some(monitor.clone()),
             dpi,
             fg,
+            pointer_on: true,
             ..Machine::default()
         };
+        if !hold {
+            self.init_field();
+        }
         if !blind {
             self.emit(Effect::Overlay(OverlayCmd::Show(Placement {
                 monitor,
@@ -268,6 +322,88 @@ impl State {
         }
         self.emit(Effect::Pointer(PointerCmd::Start(pointer_mode)));
         self.set_timer(TimerKind::MaxOpen, self.config.tuning.max_open_ms);
+    }
+
+    /// The direct search: the field alone at the centre of the top third of the pointer's
+    /// monitor. The same field text as the wheel menu's field.
+    fn open_direct(&mut self, at: Stamp) {
+        let fg = self.context.foreground.clone().unwrap_or_default();
+        let rule = self.app_rule(&fg.exe).cloned();
+        let blind = fg.fullscreen == FullscreenKind::Exclusive
+            && rule.as_ref().and_then(|r| r.exclusive) != Some(ExclusiveMode::Show);
+        let typing_ok = !blind
+            && !fg.elevated
+            && (fg.fullscreen == FullscreenKind::None
+                || rule.as_ref().and_then(|r| r.typing) == Some(TypingMode::On))
+            && rule.as_ref().and_then(|r| r.typing) != Some(TypingMode::Off);
+        if !typing_ok {
+            self.toast(
+                "direct",
+                ToastKind::Warning,
+                "typing is not available here".to_owned(),
+            );
+            return;
+        }
+        let cursor = if self.caps.cursor_position {
+            self.context.cursor.take()
+        } else {
+            self.context.cursor = None;
+            None
+        };
+        let monitor = pick_monitor(&self.monitors, cursor);
+        let dpi = if monitor.dpi_scale.0 > 0.0 {
+            monitor.dpi_scale.0
+        } else {
+            1.0
+        };
+        let field_at = Point::new(
+            monitor.rect.x + monitor.rect.w / 2.0,
+            monitor.rect.y + monitor.rect.h / 6.0,
+        );
+        self.search_reset();
+        self.m = Machine {
+            mode: MenuMode::Search,
+            menu: Some(id_direct()),
+            kind: Kind::Direct,
+            field_shown: true,
+            field_at,
+            p: field_at,
+            pressed_at: at,
+            last_input: at,
+            typing_ok,
+            monitor: Some(monitor.clone()),
+            dpi,
+            fg,
+            cursor_shown: true,
+            ..Machine::default()
+        };
+        self.fields.menu.select_all();
+        self.emit(Effect::Overlay(OverlayCmd::Show(Placement {
+            monitor,
+            centre: field_at,
+            radius: 0.0,
+            level: 0,
+        })));
+        self.emit(Effect::Cursor(haven_api::CursorCmd::Show));
+        self.set_timer(TimerKind::MaxOpen, self.config.tuning.max_open_ms);
+        self.start_search(Owner::Menu);
+    }
+
+    /// Plugin keyword for the search scope of a `search` slot.
+    fn keyword_of(&self, plugin: &haven_api::PluginId) -> Option<String> {
+        self.plugins
+            .map
+            .get(plugin)
+            .and_then(|p| p.keyword.clone())
+            .filter(|k| !k.is_empty())
+    }
+
+    /// Puts `kw ` at the start of the menu field text unless a keyword is already there.
+    fn scope_text_to(&mut self, kw: &str) {
+        let text = self.fields.menu.text().to_owned();
+        if self.keyword_scope(&text).is_none() {
+            self.fields.menu.replace_front(0, &format!("{kw} "));
+        }
     }
 
     // ---- pointer ----
@@ -403,19 +539,6 @@ impl State {
         }
     }
 
-    /// Activates slot `idx` of the active wheel: opens a submenu or selects a leaf.
-    /// Returns false when the select was refused.
-    pub(crate) fn activate_slot(&mut self, idx: usize, at: Stamp) -> bool {
-        let Some(wheel) = self.active_wheel() else {
-            return false;
-        };
-        let slot = &wheel.slots[idx];
-        if slot.is_submenu() && slot.disabled.is_none() {
-            return self.push_level(idx, at);
-        }
-        self.select_slot(idx, at)
-    }
-
     /// Select (design 3.5): refuse dim or unusable slots with a toast, else run the action and
     /// close. Returns false when refused (the menu stays open).
     pub(crate) fn select_slot(&mut self, idx: usize, at: Stamp) -> bool {
@@ -458,10 +581,16 @@ impl State {
                     self.refuse(&slot.id, "typing is not available here".to_owned());
                     return false;
                 }
-                if self.m.mode == MenuMode::Hold {
-                    self.m.mode = MenuMode::Sticky;
+                self.become_sticky();
+                self.m.forced_scope = None;
+                if let Some(plugin) = scope.clone().map(haven_api::PluginId::new) {
+                    let kw = self.keyword_of(&plugin);
+                    match kw {
+                        Some(kw) => self.scope_text_to(&kw),
+                        None => self.m.forced_scope = Some(plugin),
+                    }
                 }
-                self.enter_search(scope.clone(), None);
+                self.enter_field_phase();
                 return true;
             }
             _ => {}
@@ -499,9 +628,7 @@ impl State {
         self.m.mode = MenuMode::Closing;
         self.cancel_timer(&TimerKind::MaxOpen);
         self.search_reset();
-        if self.m.hook.take().is_some() {
-            self.emit(Effect::Hook(HookCmd::Disarm));
-        }
+        self.disarm_input();
         let flash = if self.config.tuning.reduce_motion {
             0
         } else {
@@ -602,33 +729,20 @@ impl State {
             return;
         }
         match self.m.mode {
-            MenuMode::Sticky => self.sticky_key(ev),
-            MenuMode::Search => self.search_key(ev),
+            MenuMode::Sticky => self.wheel_phase_key(&ev.key, ev.at),
+            MenuMode::Search => self.field_phase_key(&ev.key, ev.at),
             _ => {}
         }
     }
 
-    fn sticky_key(&mut self, ev: &KeyEvent) {
-        match &ev.key {
-            Key::Text(t) => {
-                let quick = self.active_wheel().and_then(|w| {
-                    let t = t.to_lowercase();
-                    w.slots
-                        .iter()
-                        .position(|s| s.quick_key.as_deref() == Some(t.as_str()))
-                });
-                match quick {
-                    Some(i) => {
-                        self.activate_slot(i, ev.at);
-                    }
-                    None => self.enter_search(None, Some(t.clone())),
-                }
-            }
-            Key::Code(c) => match c.name {
-                KeyName::Esc => self.cancel_menu(),
-                KeyName::Backspace if self.depth() > 0 => self.pop_level(ev.at),
-                _ => {}
-            },
+    /// Disarms the keyboard and the mouse hook.
+    pub(crate) fn disarm_input(&mut self) {
+        if self.m.hook.take().is_some() {
+            self.emit(Effect::Hook(HookCmd::Disarm));
+        }
+        if self.m.mouse {
+            self.m.mouse = false;
+            self.emit(Effect::MouseHook(haven_api::MouseHookCmd::Disarm));
         }
     }
 
@@ -636,9 +750,7 @@ impl State {
 
     /// Closes everything now (cancel, Esc, hotkey again, environment change).
     pub(crate) fn cancel_menu(&mut self) {
-        if self.m.hook.take().is_some() {
-            self.emit(Effect::Hook(HookCmd::Disarm));
-        }
+        self.disarm_input();
         self.finish_close();
     }
 
@@ -654,16 +766,20 @@ impl State {
                 TimerKind::Flash | TimerKind::MaxOpen | TimerKind::ToastHide | TimerKind::EnterWait
             )
         });
-        if self.m.hook.take().is_some() {
-            self.emit(Effect::Hook(HookCmd::Disarm));
-        }
+        self.disarm_input();
         if was_open {
             if !blind {
                 self.emit(Effect::Overlay(OverlayCmd::Hide));
             }
-            self.emit(Effect::Pointer(PointerCmd::Stop));
+            if self.m.pointer_on {
+                self.emit(Effect::Pointer(PointerCmd::Stop));
+            }
         }
         self.m = Machine::default();
+        if was_open {
+            // The keyboard is the pinned field's again.
+            self.start_pinned_search();
+        }
         if let Some(cfg) = self.pending_config.take() {
             self.apply_config(cfg);
         }
@@ -687,6 +803,7 @@ impl State {
     pub(crate) fn sync_hook(&mut self) {
         let want = if self.m.typing_ok {
             match self.m.mode {
+                MenuMode::Sticky if self.m.field_shown => Some(FilterMode::Search),
                 MenuMode::Sticky => Some(FilterMode::Sticky {
                     can_pop: self.m.levels.len() > 1,
                 }),
@@ -703,5 +820,6 @@ impl State {
             _ => {}
         }
         self.m.hook = want;
+        self.sync_mouse();
     }
 }

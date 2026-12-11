@@ -13,6 +13,7 @@ use haven_api::{Origin,
     TrayLevel, TrayStatus, View, ViewMode,
 };
 
+use crate::field::Fields;
 use crate::menu::Machine;
 use crate::msg::{Context, Effect, Msg};
 use crate::plugins::{PluginState, Plugins};
@@ -64,6 +65,7 @@ pub struct State {
     pub(crate) m: Machine,
     pub(crate) plugins: Plugins,
     pub(crate) search: Option<SearchSession>,
+    pub(crate) fields: Fields,
     pub(crate) pending_selection: BTreeMap<RequestId, ResolvedAction>,
     pub(crate) timers: Vec<(TimerId, TimerKind)>,
     pub(crate) next_timer: u64,
@@ -95,6 +97,7 @@ impl State {
             m: Machine::default(),
             plugins: Plugins::default(),
             search: None,
+            fields: Fields::default(),
             pending_selection: BTreeMap::new(),
             timers: Vec::new(),
             next_timer: 1,
@@ -363,7 +366,10 @@ impl State {
                 TrayCommand::Quit => self.emit(Effect::Builtin(haven_api::Builtin::Quit)),
                 TrayCommand::RestartPlugin(p) => self.restart_plugin(&p),
             },
-            PlatformEvent::Ui { .. } => {}
+            PlatformEvent::MouseClick(_) => self.on_mouse_click(),
+            PlatformEvent::ListScroll { lines, .. } => self.search_scroll(lines),
+            PlatformEvent::Pinned { id, event, at } => self.on_pinned(id, event, at),
+            PlatformEvent::Ui { event, .. } => self.on_ui(event),
             PlatformEvent::Done(c) => {
                 self.log(
                     LogLevel::Debug,
@@ -394,6 +400,20 @@ impl State {
                     self.degraded.push(name);
                 }
             }
+        }
+    }
+
+    fn on_ui(&mut self, event: haven_api::UiEvent) {
+        use haven_api::UiEvent;
+        match event {
+            UiEvent::PinButton => self.pin_menu_field(),
+            UiEvent::FieldSelect { anchor, caret } => {
+                if self.m.mode == MenuMode::Search {
+                    self.fields.menu.set_selection(anchor, caret);
+                }
+            }
+            UiEvent::ListSide { above } => self.fields.list_above = above,
+            UiEvent::CardButton { .. } | UiEvent::CardDismissed { .. } | UiEvent::PanelHover { .. } => {}
         }
     }
 
@@ -482,6 +502,20 @@ impl State {
                 });
             }
         }
+        match cfg.search.direct_hotkey.trim() {
+            "" => {}
+            text => match text.parse::<haven_api::Hotkey>() {
+                Ok(hotkey) => set.push(HotkeyBinding {
+                    menu: MenuId::new(haven_api::DIRECT_SEARCH_MENU),
+                    hotkey,
+                }),
+                Err(e) => self.log(
+                    LogLevel::Warn,
+                    "config",
+                    format!("search.direct_hotkey `{text}`: {e}"),
+                ),
+            },
+        }
         self.menus = menus;
         self.config = cfg;
         self.pending_config = None;
@@ -518,11 +552,37 @@ impl State {
     /// The frame the renderer should show now. Targets only: no animation state.
     pub fn view(&self) -> View {
         let m = &self.m;
+        let closed = || {
+            let mut v = View::closed();
+            v.dynamic.pinned = self.pinned_views();
+            v
+        };
+        if m.mode == MenuMode::Closed {
+            return closed();
+        }
+        if m.kind == crate::menu::Kind::Direct {
+            return View {
+                menu: None,
+                dynamic: DynView {
+                    mode: ViewMode::Search,
+                    monitor: m.monitor.clone(),
+                    centre: m.field_at,
+                    dot: m.p,
+                    search: self.search_view(),
+                    field: self.field_view(),
+                    wheel_visible: false,
+                    pinned: self.pinned_views(),
+                    toast: m.toast.clone(),
+                    veil: true,
+                    ..DynView::default()
+                },
+            };
+        }
         let Some(level) = m.levels.last() else {
-            return View::closed();
+            return closed();
         };
         let mode = match m.mode {
-            MenuMode::Closed => return View::closed(),
+            MenuMode::Closed => return closed(),
             MenuMode::Hold => ViewMode::Hold,
             MenuMode::Sticky => ViewMode::Sticky,
             MenuMode::Search => ViewMode::Search,
@@ -546,13 +606,21 @@ impl State {
                 hot: m.hot,
                 flash: m.flash,
                 dot: m.p,
-                search: self.search.as_ref().map(SearchSession::view),
+                search: self.search_view(),
+                field: self.field_view(),
+                wheel_visible: m.mode != MenuMode::Search,
+                pinned: self.pinned_views(),
                 toast: m.toast.clone(),
                 card: None,
                 veil: true,
                 anchor: None,
             },
         }
+    }
+
+    fn search_view(&self) -> Option<haven_api::SearchView> {
+        let max = self.max_rows();
+        self.search.as_ref().map(|s| s.view(max))
     }
 
     fn present(&mut self) {
@@ -563,7 +631,7 @@ impl State {
         if self.last_view.as_ref() == Some(&v) {
             return;
         }
-        if self.last_view.is_none() && v.menu.is_none() {
+        if self.last_view.is_none() && v == View::closed() {
             return;
         }
         self.last_view = Some(v.clone());
@@ -614,6 +682,7 @@ impl State {
 
     fn finish(&mut self) -> Vec<Effect> {
         self.sync_hook();
+        self.sync_fields();
         self.present();
         self.sync_tray();
         std::mem::take(&mut self.out)
@@ -650,6 +719,8 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
         Msg::Command { command, at } => state.on_command(command, at),
         Msg::Selection(s) => state.on_selection(s),
         Msg::Context(c) => state.on_context(c),
+        Msg::Clipboard(c) => state.on_clipboard(c),
+        Msg::RestoreFields(s) => state.restore_fields(s),
     }
     state.finish()
 }
