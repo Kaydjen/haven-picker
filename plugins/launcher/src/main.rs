@@ -1,0 +1,157 @@
+//! Launcher plugin process. With `--extract-icons <list> <out dir>` it is the short-lived icon
+//! helper; otherwise it speaks the plugin protocol on stdin/stdout.
+
+use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use haven_plugin_sdk::protocol::rpc::RpcError;
+use haven_plugin_sdk::protocol::{
+    ActionInvokeParams, InitializeParams, SearchItem, SearchQueryParams,
+};
+use haven_plugin_sdk::{CancelToken, Ctx, Plugin, SearchSink, ok};
+use launcher::cache;
+use launcher::engine::{Config, Engine};
+use serde_json::{Value, json};
+
+static ENGINE: OnceLock<Engine> = OnceLock::new();
+
+/// Folders from the plugin settings: a `;` separated string or a list of strings.
+fn folders_of(settings: &Value) -> Vec<PathBuf> {
+    match settings.get("folders") {
+        Some(Value::String(s)) => {
+            s.split(';').map(str::trim).filter(|p| !p.is_empty()).map(PathBuf::from).collect()
+        }
+        Some(Value::Array(a)) => {
+            a.iter().filter_map(Value::as_str).filter(|p| !p.is_empty()).map(PathBuf::from).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn data_dir_of(settings: &Value) -> PathBuf {
+    settings
+        .get("data_dir")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map_or_else(cache::default_dir, PathBuf::from)
+}
+
+#[allow(clippy::unnecessary_wraps)]
+fn initialize(_ctx: &Ctx, init: &InitializeParams) -> Result<(), RpcError> {
+    let cfg = Config {
+        data_dir: data_dir_of(&init.settings),
+        folders: folders_of(&init.settings),
+        system_sources: true,
+        debounce: Duration::from_secs(2),
+        helper_exe: std::env::current_exe().ok(),
+    };
+    let _ = ENGINE.set(Engine::start(cfg));
+    Ok(())
+}
+
+fn settings_changed(_ctx: &Ctx, values: Value) {
+    if let Some(engine) = ENGINE.get() {
+        engine.set_folders(folders_of(&values));
+    }
+}
+
+#[allow(clippy::unnecessary_wraps)]
+fn search(
+    _ctx: &Ctx,
+    req: SearchQueryParams,
+    sink: &SearchSink,
+    cancel: &CancelToken,
+) -> Result<(), RpcError> {
+    let Some(engine) = ENGINE.get() else { return Ok(()) };
+    let rows = engine.search(&req.query, req.limit.clamp(1, 50) as usize);
+    if cancel.is_cancelled() {
+        return Ok(());
+    }
+    let q = req.query.trim().to_lowercase();
+    let items = rows
+        .into_iter()
+        .map(|r| SearchItem {
+            id: r.key.clone(),
+            title: r.name,
+            subtitle: Some(if r.is_new { format!("New - {}", r.subtitle) } else { r.subtitle }),
+            icon: r.icon.map(|p| p.to_string_lossy().into_owned()),
+            score: r.score,
+            action: json!({
+                "type": "plugin", "plugin": "launcher", "action": "launch",
+                "params": { "id": r.key, "q": q },
+            }),
+        })
+        .collect();
+    sink.send(items);
+    Ok(())
+}
+
+#[cfg(windows)]
+fn run(entry: &launcher::model::Entry, mode: launcher::platform::LaunchMode) -> Result<(), String> {
+    launcher::platform::launch(entry, mode)
+}
+
+#[cfg(not(windows))]
+fn run(_: &launcher::model::Entry, _: ()) -> Result<(), String> {
+    Err("launching is only supported on Windows".to_owned())
+}
+
+#[cfg(windows)]
+fn parse_mode(s: &str) -> Option<launcher::platform::LaunchMode> {
+    launcher::platform::LaunchMode::parse(s)
+}
+
+#[cfg(not(windows))]
+fn parse_mode(_: &str) -> Option<()> {
+    Some(())
+}
+
+fn invoke(ctx: &Ctx, req: ActionInvokeParams, _cancel: &CancelToken) -> Result<Value, RpcError> {
+    if req.action != "launch" {
+        return Err(RpcError::invalid_params(format!("unknown action {}", req.action)));
+    }
+    let engine = ENGINE.get().ok_or_else(|| RpcError::internal("the launcher is not ready"))?;
+    let id = req.params.get("id").and_then(Value::as_str).unwrap_or_default();
+    let query = req.params.get("q").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let action = req.params.get("action").and_then(Value::as_str).unwrap_or("default");
+    let mode = parse_mode(action)
+        .ok_or_else(|| RpcError::invalid_params(format!("unknown launch action {action}")))?;
+    let entry = engine.entry(id).ok_or_else(|| RpcError::internal("This program is not in the index any more"))?;
+    let key = entry.key.clone();
+    if action == "admin" {
+        // The consent prompt can take longer than the invoke deadline: answer now, report later.
+        let ctx = ctx.clone();
+        std::thread::spawn(move || match run(&entry, mode) {
+            Ok(()) => {
+                if let Some(e) = ENGINE.get() {
+                    e.record_launch(&key, &query);
+                }
+            }
+            Err(msg) => ctx.toast_kind_nowait(&msg, haven_plugin_sdk::protocol::ToastKind::Error),
+        });
+        return Ok(ok());
+    }
+    run(&entry, mode).map_err(RpcError::internal)?;
+    if action != "folder" {
+        engine.record_launch(&key, &query);
+    }
+    Ok(ok())
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--extract-icons") && args.len() == 4 {
+        #[cfg(windows)]
+        std::process::exit(launcher::icons::run_helper(&args[2], &args[3]));
+        #[cfg(not(windows))]
+        std::process::exit(2);
+    }
+    let code = Plugin::new("Launcher")
+        .on_initialize(initialize)
+        .on_invoke(invoke)
+        .on_search(search)
+        .on_settings_changed(settings_changed)
+        .run();
+    std::process::exit(code);
+}
