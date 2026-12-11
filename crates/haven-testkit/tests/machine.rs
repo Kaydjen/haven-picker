@@ -1058,7 +1058,7 @@ fn exclusive_show_opt_in_opens_the_normal_menu() {
 }
 
 #[test]
-fn fullscreen_without_opt_in_never_arms_the_hook() {
+fn fullscreen_window_takes_typing_by_default() {
     each_caps(|caps| {
         let mut s = Sim::new(caps);
         s.set_foreground(fullscreen(FullscreenKind::Borderless));
@@ -1075,29 +1075,35 @@ fn fullscreen_without_opt_in_never_arms_the_hook() {
             s.release("main");
         }
         assert_eq!(s.state.mode(), MenuMode::Sticky);
-        assert!(Sim::hook_cmds(&s.all).is_empty());
+        assert_eq!(s.state.hook_mode(), Some(STICKY), "the menu owns the keys");
         s.text("a");
-        assert_eq!(s.state.mode(), MenuMode::Sticky, "no type-to-search here");
+        assert_eq!(s.state.mode(), MenuMode::Search);
+        s.key(KeyName::Esc);
+        assert_eq!(s.state.mode(), MenuMode::Closed);
     });
 }
 
 #[test]
-fn fullscreen_typing_opt_in_arms_the_hook() {
+fn typing_off_still_closes_the_wheel_by_esc() {
     each_caps(|caps| {
         let mut cfg = std_config();
         cfg.apps.insert(
             "GAME.exe".into(),
             AppRule {
-                typing: Some(TypingMode::On),
+                typing: Some(TypingMode::Off),
                 ..AppRule::default()
             },
         );
         let mut s = Sim::with_config(caps, cfg, 1.0);
         s.set_foreground(fullscreen(FullscreenKind::Borderless));
         s.tap("main");
-        assert_eq!(s.state.hook_mode(), Some(STICKY));
+        assert_eq!(s.state.mode(), MenuMode::Sticky);
+        assert_eq!(s.state.hook_mode(), Some(FilterMode::EscOnly));
         s.text("a");
-        assert_eq!(s.state.mode(), MenuMode::Search);
+        assert_eq!(s.state.mode(), MenuMode::Sticky, "no type-to-search here");
+        s.key(KeyName::Esc);
+        assert_eq!(s.state.mode(), MenuMode::Closed);
+        assert_eq!(s.state.hook_mode(), None);
     });
 }
 

@@ -642,9 +642,11 @@
 #   pointer_source in [tuning]). Only used while pointer_source is "auto".
 #   Default: not set, haven decides by itself.
 
-# typing = "on"
+# typing = "off"
 #   Whether typing in the menu (the search field) works in front of
-#   this program: "on" or "off". Default: on, except in front of full-screen programs.
+#   this program: "on" or "off". Default: on, also in front of full-screen programs.
+#   "off" suits a game whose keys must reach it while the wheel is open; Esc still
+#   closes the wheel there.
 
 # --------------------------------------------------------------------------------------
 #  [plugins]  Add-on programs

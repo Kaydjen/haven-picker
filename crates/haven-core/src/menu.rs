@@ -6,7 +6,7 @@ use std::sync::Arc;
 use haven_api::config::{MAX_SUBMENU_DEPTH, PointerMode, Position};
 use haven_api::{
     Builtin, ExclusiveMode, FilterMode, ForegroundInfo, FullscreenKind, HookCmd, HotkeyEdge,
-    HotkeyEvent, Inject, InjectRequest, KeyEvent, LogLevel, MenuId, MonitorInfo, OverlayCmd,
+    HotkeyEvent, Inject, InjectRequest, Key, KeyEvent, KeyName, LogLevel, MenuId, MonitorInfo, OverlayCmd,
     Placement, Point, PointerCmd, PointerDelta, SameHotkey, Stamp, ToastKind, ToastView,
     TypingMode, Vector,
 };
@@ -29,6 +29,12 @@ pub(crate) enum Kind {
 /// The reserved menu id of the direct search.
 fn id_direct() -> MenuId {
     MenuId::new(haven_api::DIRECT_SEARCH_MENU)
+}
+
+/// Typing in the menu works everywhere, full-screen windows included, except in blind mode,
+/// over an elevated window (the hook cannot see its keys) and where the app rule turns it off.
+fn typing_allowed(blind: bool, elevated: bool, rule: Option<&haven_api::config::AppRule>) -> bool {
+    !blind && !elevated && rule.and_then(|r| r.typing) != Some(TypingMode::Off)
 }
 
 /// Text of the refusal for `keys` and `text` over an elevated window (design critic UIPI).
@@ -63,7 +69,7 @@ pub(crate) struct Machine {
     pub last_input: Stamp,
     pub blind: bool,
     pub elevated: bool,
-    /// The hook may be armed here (not blind, not elevated, not over fullscreen without opt-in).
+    /// Typing works here (not blind, not elevated, not turned off by the app rule).
     pub typing_ok: bool,
     pub hook: Option<FilterMode>,
     pub kind: Kind,
@@ -246,11 +252,7 @@ impl State {
             );
             return;
         }
-        let typing_ok = !blind
-            && !elevated
-            && (fg.fullscreen == FullscreenKind::None
-                || rule.as_ref().and_then(|r| r.typing) == Some(TypingMode::On))
-            && rule.as_ref().and_then(|r| r.typing) != Some(TypingMode::Off);
+        let typing_ok = typing_allowed(blind, elevated, rule.as_ref());
         let cursor = if self.caps.cursor_position {
             self.context.cursor.take()
         } else {
@@ -331,11 +333,7 @@ impl State {
         let rule = self.app_rule(&fg.exe).cloned();
         let blind = fg.fullscreen == FullscreenKind::Exclusive
             && rule.as_ref().and_then(|r| r.exclusive) != Some(ExclusiveMode::Show);
-        let typing_ok = !blind
-            && !fg.elevated
-            && (fg.fullscreen == FullscreenKind::None
-                || rule.as_ref().and_then(|r| r.typing) == Some(TypingMode::On))
-            && rule.as_ref().and_then(|r| r.typing) != Some(TypingMode::Off);
+        let typing_ok = typing_allowed(blind, fg.elevated, rule.as_ref());
         if !typing_ok {
             self.toast(
                 "direct",
@@ -726,6 +724,13 @@ impl State {
         }
         self.m.last_input = ev.at;
         if !self.m.typing_ok {
+            // Typing is off here, yet Esc still closes the wheel.
+            if self.m.mode == MenuMode::Sticky
+                && matches!(&ev.key, Key::Code(c) if c.name == KeyName::Esc && !c.mods.is_combo())
+            {
+                self.cancel_menu();
+                self.refocus_pinned();
+            }
             return;
         }
         match self.m.mode {
@@ -798,8 +803,8 @@ impl State {
 
     // ---- hook ----
 
-    /// Keeps the keyboard hook in step with the state: armed at Sticky and Search (when typing is
-    /// allowed), never in Hold, Closing or Closed.
+    /// Keeps the keyboard hook in step with the state: armed at Sticky and Search (only for Esc
+    /// at Sticky when typing is off), never in Hold, Closing or Closed.
     pub(crate) fn sync_hook(&mut self) {
         let want = if self.m.typing_ok {
             match self.m.mode {
@@ -810,6 +815,8 @@ impl State {
                 MenuMode::Search => Some(FilterMode::Search),
                 _ => None,
             }
+        } else if self.m.mode == MenuMode::Sticky && !self.m.blind && !self.m.elevated {
+            Some(FilterMode::EscOnly)
         } else {
             None
         };

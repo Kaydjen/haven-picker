@@ -6,7 +6,7 @@ use crate::input::{KeyName, Mods};
 /// What the hook does with a key, set by the owner thread at every state change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FilterMode {
-    /// Closed, Closing, Hold, blind mode, fullscreen without opt-in, elevated foreground.
+    /// Closed, Closing, Hold, blind mode, elevated foreground.
     Off,
     /// Sticky; `can_pop` when Backspace would pop a level (depth > 0).
     Sticky {
@@ -15,6 +15,8 @@ pub enum FilterMode {
     Search,
     /// A result card is shown and the menu is closed: Esc, Enter and the digits 1-3 answer it.
     Card,
+    /// The wheel is open where typing is off: only Esc is caught (it closes the menu).
+    EscOnly,
 }
 
 impl FilterMode {
@@ -26,6 +28,7 @@ impl FilterMode {
             Self::Sticky { can_pop: true } => 2,
             Self::Search => 3,
             Self::Card => 4,
+            Self::EscOnly => 5,
         }
     }
 
@@ -36,6 +39,7 @@ impl FilterMode {
             2 => Self::Sticky { can_pop: true },
             3 => Self::Search,
             4 => Self::Card,
+            5 => Self::EscOnly,
             _ => Self::Off,
         }
     }
@@ -81,6 +85,7 @@ pub fn filter_key(mode: FilterMode, k: &KeyProbe) -> Verdict {
         FilterMode::Card => {
             matches!(k.name, KeyName::Esc | KeyName::Enter) || matches!(k.digit, Some(1..=3))
         }
+        FilterMode::EscOnly => k.name == KeyName::Esc,
         FilterMode::Search => matches!(
             k.name,
             KeyName::Printable
@@ -123,7 +128,7 @@ fn ctrl_combo(mode: FilterMode, k: &KeyProbe) -> Verdict {
         },
         // Without the field only the two keys that bring it up.
         FilterMode::Sticky { .. } => !k.mods.shift && matches!(k.name, KeyName::Letter('v' | 'z')),
-        FilterMode::Off | FilterMode::Card => false,
+        FilterMode::Off | FilterMode::Card | FilterMode::EscOnly => false,
     };
     if swallow {
         Verdict::Swallow
@@ -357,6 +362,22 @@ mod tests {
     }
 
     #[test]
+    fn esc_only_catches_esc_and_nothing_else() {
+        assert_eq!(v(FilterMode::EscOnly, KeyName::Esc), Verdict::Swallow);
+        for n in [KeyName::Printable, KeyName::Enter, KeyName::Backspace, KeyName::Up] {
+            assert_eq!(v(FilterMode::EscOnly, n), Verdict::Pass, "{n:?}");
+        }
+        let ctrl_v = KeyProbe {
+            mods: Mods {
+                ctrl: true,
+                ..Mods::default()
+            },
+            ..probe(KeyName::Letter('v'))
+        };
+        assert_eq!(filter_key(FilterMode::EscOnly, &ctrl_v), Verdict::Pass);
+    }
+
+    #[test]
     fn mode_bits_round_trip() {
         for m in [
             FilterMode::Off,
@@ -364,6 +385,7 @@ mod tests {
             STICKY_DEEP,
             FilterMode::Search,
             FilterMode::Card,
+            FilterMode::EscOnly,
         ] {
             assert_eq!(FilterMode::from_bits(m.to_bits()), m);
         }
