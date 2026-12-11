@@ -685,3 +685,23 @@ fn a_menu_that_opens_drops_the_message() {
     assert_eq!(h.fake.calls().iter().skip(n).filter(|c| matches!(c, Call::ShowPanel(..))).count(), 0);
     h.quit();
 }
+
+#[test]
+fn the_mouse_hook_follows_the_sticky_wheel() {
+    let h = Harness::start(&plain());
+    h.fake.press("main");
+    thread::sleep(Duration::from_millis(40));
+    h.fake.release("main");
+    h.until("the menu stays open", || h.state()["open_menu"] == "main");
+    assert!(
+        h.fake.wait(WAIT, |c| c.iter().any(|c| matches!(c, Call::MouseHookArm))),
+        "the hook was not armed"
+    );
+    // Closing the menu takes the hook away.
+    h.fake.key(haven_api::KeyName::Esc);
+    assert!(
+        h.fake.wait(WAIT, |c| c.iter().any(|c| matches!(c, Call::MouseHookDisarm))),
+        "the hook stayed armed"
+    );
+    h.quit();
+}
