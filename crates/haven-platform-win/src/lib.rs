@@ -43,6 +43,8 @@ mod keyboard;
 #[cfg(windows)]
 mod launcher;
 #[cfg(windows)]
+mod mousehook;
+#[cfg(windows)]
 mod overlay;
 #[cfg(windows)]
 mod pipe;
@@ -85,6 +87,8 @@ pub use instance::{MutexError, NamedMutex};
 pub use keyboard::{WinKeyCapture, translate_key};
 #[cfg(windows)]
 pub use launcher::WinLauncher;
+#[cfg(windows)]
+pub use mousehook::WinMouseHook;
 #[cfg(windows)]
 pub use overlay::{HitRegion, WinOverlay, is_topmost_fighter, panel_size, wheel_side};
 #[cfg(windows)]

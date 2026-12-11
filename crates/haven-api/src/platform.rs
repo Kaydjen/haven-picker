@@ -167,6 +167,14 @@ pub trait Clipboard: Send + Sync {
     fn set(&self, text: &str) -> PlatformResult<()>;
 }
 
+/// A low-level mouse hook that swallows the left click while armed and reports it as
+/// `PlatformEvent::MouseClick`.
+pub trait MouseHook: Send + Sync {
+    fn attach(&self, sink: Arc<dyn Sink>);
+    fn arm(&self) -> PlatformResult<()>;
+    fn disarm(&self);
+}
+
 /// Monitor queries; changes arrive as `EnvEvent::DisplayChanged`.
 pub trait Displays: Send + Sync {
     fn monitors(&self) -> Vec<MonitorInfo>;

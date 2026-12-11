@@ -16,6 +16,7 @@ use crate::hotkeys::WinHotkeys;
 use crate::input::WinInjector;
 use crate::keyboard::WinKeyCapture;
 use crate::launcher::WinLauncher;
+use crate::mousehook::WinMouseHook;
 use crate::overlay::WinOverlay;
 use crate::pointer::WinPointer;
 use crate::selection::{WinClipboard, WinSelection};
@@ -52,6 +53,7 @@ pub struct WinPlatform {
     pub info: Arc<WinInfo>,
     pub hotkeys: Arc<WinHotkeys>,
     pub keys: Arc<WinKeyCapture>,
+    pub mouse: Arc<WinMouseHook>,
     pub pointer: Arc<WinPointer>,
     pub overlay: Arc<WinOverlay>,
     pub displays: Arc<WinDisplays>,
@@ -78,6 +80,7 @@ impl WinPlatform {
             }),
             hotkeys: Arc::new(WinHotkeys::new(&shared)?),
             keys: Arc::new(WinKeyCapture::new(&shared)?),
+            mouse: Arc::new(WinMouseHook::new(&shared)?),
             pointer: Arc::new(WinPointer::new(&shared)?),
             overlay: Arc::new(WinOverlay::new(&shared)?),
             displays: Arc::new(WinDisplays),

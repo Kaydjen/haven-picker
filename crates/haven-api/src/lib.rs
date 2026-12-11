@@ -45,7 +45,7 @@ pub use payload::{
     OverlayCmd, Placement, PointerCmd, RowAction, TimerSpec, Toast, ToastKind, TrayLevel, TrayStatus,
 };
 pub use platform::{
-    Clipboard, CursorVisibility, Displays, EnvWatch, ExecutableFinder, Foreground, HotkeyHost,
+    Clipboard, CursorVisibility, MouseHook, Displays, EnvWatch, ExecutableFinder, Foreground, HotkeyHost,
     Injector, KeyCapture, Launcher, Overlay, PixelBuffer, PlatformError, PlatformInfo,
     PlatformResult, PointerFeed, SelectionReader, Surface, Tray,
 };

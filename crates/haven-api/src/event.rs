@@ -130,7 +130,7 @@ pub enum PlatformEvent {
     Hotkey(HotkeyEvent),
     Pointer(PointerDelta),
     Key(KeyEvent),
-    /// Left mouse click anywhere while the mouse hook is armed (the click is not swallowed).
+    /// Left mouse click anywhere while the mouse hook is armed (the click and its button-up are swallowed).
     MouseClick(Stamp),
     /// Mouse wheel over the result list, in lines (positive = down).
     ListScroll { lines: i32, at: Stamp },

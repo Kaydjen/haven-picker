@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use haven_api::{
     BindingFailure, Capabilities, Clipboard, Clock, CursorVisibility, ExecutableFinder, Displays, EnvWatch, FilterMode, Foreground,
     ForegroundInfo, HotkeyBinding, HotkeyEdge, HotkeyEvent, HotkeyHost, Inject, Injector,
-    Key, KeyCapture, KeyCode, KeyEvent, KeyFilter, KeyName, Launcher, Mods, MonitorInfo, Overlay,
+    Key, KeyCapture, KeyCode, KeyEvent, KeyFilter, KeyName, Launcher, Mods, MonitorInfo, MouseHook, Overlay,
     PixelBuffer, Placement, PlatformError, PlatformEvent, PlatformInfo, PlatformResult, Point,
     PointerDelta, PointerFeed, PointerMode, Rect, RequestId, RunAction, SelectionReader, Sink,
     Stamp, Surface, ToastKind, Tray, TrayStatus, Vector,
@@ -24,6 +24,8 @@ pub enum Call {
     Arm(FilterMode),
     SetMode(FilterMode),
     Disarm,
+    MouseHookArm,
+    MouseHookDisarm,
     PointerStart(PointerMode),
     PointerStop,
     Show(Placement),
@@ -304,6 +306,19 @@ impl HotkeyHost for FakePlatform {
         drop(reg);
         self.record(Call::HotkeysSet(now));
         Ok(failures)
+    }
+}
+
+impl MouseHook for FakePlatform {
+    fn attach(&self, _: Arc<dyn Sink>) {}
+
+    fn arm(&self) -> PlatformResult<()> {
+        self.record(Call::MouseHookArm);
+        Ok(())
+    }
+
+    fn disarm(&self) {
+        self.record(Call::MouseHookDisarm);
     }
 }
 

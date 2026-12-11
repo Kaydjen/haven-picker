@@ -474,8 +474,15 @@ impl Owner {
                 self.cursor_by_core = false;
                 self.hide_cursor();
             }
-            Effect::MouseHook(_)
-            | Effect::Pinned(_)
+            Effect::MouseHook(cmd) => match cmd {
+                haven_api::MouseHookCmd::Arm => {
+                    if let Err(err) = b.mouse.arm() {
+                        self.effect_failed(Component::Pointer, "mouse_hook", err);
+                    }
+                }
+                haven_api::MouseHookCmd::Disarm => b.mouse.disarm(),
+            },
+            Effect::Pinned(_)
             | Effect::SaveFields(_) => tracing::debug!("effect without a platform part yet"),
             Effect::SetHotkeys(set) => self.set_hotkeys(&b, set),
             Effect::SetTimer(t) => self.scheduler.set(t.id, t.after_ms),

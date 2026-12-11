@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use haven_api::{
     Capabilities, Clipboard, Clock, CursorVisibility, Displays, EnvWatch, ExecutableFinder, Foreground, ForegroundInfo, HotkeyBinding,
-    HotkeyHost, Injector, KeyCapture, KeyCaptureMode, KeyFilter, Launcher, MonitorInfo, Overlay,
+    HotkeyHost, Injector, KeyCapture, KeyCaptureMode, KeyFilter, Launcher, MonitorInfo, MouseHook, Overlay,
     PixelBuffer, Placement, PlatformError, PlatformInfo, PlatformResult, Point, PointerFeed,
     PointerMode, Rect, RequestId, SelectionReader, Sink, Stamp, Surface, ToastKind, Tray,
     TrayStatus, BindingFailure, FilterMode, Inject, RunAction,
@@ -24,6 +24,7 @@ pub struct Backend {
     pub info: Arc<dyn PlatformInfo>,
     pub hotkeys: Arc<dyn HotkeyHost>,
     pub keys: Arc<dyn KeyCapture>,
+    pub mouse: Arc<dyn MouseHook>,
     pub pointer: Arc<dyn PointerFeed>,
     pub overlay: Arc<dyn Overlay>,
     pub displays: Arc<dyn Displays>,
@@ -49,6 +50,7 @@ impl Backend {
     pub fn attach_all(&self, sink: &Arc<dyn Sink>) {
         self.hotkeys.attach(Arc::clone(sink));
         self.keys.attach(Arc::clone(sink));
+        self.mouse.attach(Arc::clone(sink));
         self.pointer.attach(Arc::clone(sink));
         self.overlay.attach(Arc::clone(sink));
         self.tray.attach(Arc::clone(sink));
@@ -66,6 +68,7 @@ impl Backend {
             info: p.info.clone(),
             hotkeys: p.hotkeys.clone(),
             keys: p.keys.clone(),
+            mouse: p.mouse.clone(),
             pointer: p.pointer.clone(),
             overlay: p.overlay.clone(),
             displays: p.displays.clone(),
@@ -102,6 +105,7 @@ impl Backend {
             info: n.clone(),
             hotkeys: n.clone(),
             keys: n.clone(),
+            mouse: n.clone(),
             pointer: n.clone(),
             overlay: n.clone(),
             displays: n.clone(),
@@ -131,12 +135,13 @@ fn windows_fonts_dir() -> PathBuf {
 
 #[cfg(windows)]
 fn windows_rebuild(shared: Arc<haven_platform_win::Shared>) -> Rebuild {
-    use haven_platform_win::{WinEnvWatch, WinHotkeys, WinKeyCapture, WinOverlay, WinPointer, WinTray};
+    use haven_platform_win::{WinEnvWatch, WinHotkeys, WinKeyCapture, WinMouseHook, WinOverlay, WinPointer, WinTray};
     Arc::new(move |name, old| {
         let mut b = old.clone();
         match name {
             "haven-hotkeys" => b.hotkeys = Arc::new(WinHotkeys::new(&shared)?),
             "haven-keys" => b.keys = Arc::new(WinKeyCapture::new(&shared)?),
+            "haven-mouse" => b.mouse = Arc::new(WinMouseHook::new(&shared)?),
             "haven-pointer" => {
                 let p = Arc::new(WinPointer::new(&shared)?);
                 p.set_edge_rule(haven_core::geom::edge_rule_delta, 1.0);
@@ -248,6 +253,16 @@ impl KeyCapture for Null {
     }
 
     fn set_mode(&self, _: FilterMode) {}
+
+    fn disarm(&self) {}
+}
+
+impl MouseHook for Null {
+    fn attach(&self, _: Arc<dyn Sink>) {}
+
+    fn arm(&self) -> PlatformResult<()> {
+        Ok(())
+    }
 
     fn disarm(&self) {}
 }

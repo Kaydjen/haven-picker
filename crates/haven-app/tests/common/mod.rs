@@ -40,6 +40,7 @@ pub fn backend(f: &FakePlatform) -> Backend {
         info: Arc::new(f.clone()),
         hotkeys: Arc::new(f.clone()),
         keys: Arc::new(f.clone()),
+        mouse: Arc::new(f.clone()),
         pointer: Arc::new(f.clone()),
         overlay: Arc::new(f.clone()),
         displays: Arc::new(f.clone()),
