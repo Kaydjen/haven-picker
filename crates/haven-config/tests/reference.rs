@@ -88,7 +88,8 @@ fn every_key_the_parser_knows_is_in_the_reference() {
     for key in TOP {
         let found = match *key {
             "version" => has_setting(REFERENCE, "version"),
-            "tuning" | "theme" => REFERENCE.contains(&format!("\n[{key}]\n")),
+            // A CRLF checkout (core.autocrlf) puts \r before the newlines.
+            "tuning" | "theme" => REFERENCE.replace("\r\n", "\n").contains(&format!("\n[{key}]\n")),
             "menus" => REFERENCE.contains("# [menus.example]"),
             "apps" => REFERENCE.contains("# [apps.\"game.exe\"]"),
             "plugins" => REFERENCE.contains("# [plugins]"),
