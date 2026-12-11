@@ -900,10 +900,6 @@ impl Render {
             || RequestId(dynv.toast.as_ref().map_or(0, |t| t.id)),
             |c| c.card,
         );
-        self.menu_field = match (&frame.field, &dynv.field) {
-            (Some(geom), Some(field)) => Some((field.text.text.clone(), *geom, dpi)),
-            _ => None,
-        };
         self.after_render(&frame);
         self.sync_card_regions(b, card, frame.buttons);
         if frame.dirty.is_some() {
@@ -974,6 +970,13 @@ impl Render {
     }
 
     /// Remembers what the next timed frame depends on.
+    fn note_menu_field(&mut self, frame: &haven_ui::panel::PanelFrame, dynv: &DynView, dpi: f32) {
+        self.menu_field = match (&frame.field, &dynv.field) {
+            (Some(geom), Some(field)) => Some((field.text.text.clone(), *geom, dpi)),
+            _ => None,
+        };
+    }
+
     fn after_render(&mut self, frame: &haven_ui::panel::PanelFrame) {
         self.pin_rect = frame.pin;
         let poll = frame.pin.map(|_| Duration::from_millis(80));
@@ -1094,6 +1097,7 @@ impl Render {
             "panel buffer",
         );
         let Some(frame) = out else { return false };
+        self.note_menu_field(&frame, dynv, dpi);
         self.after_render(&frame);
         let card = dynv.card.as_ref().map_or(RequestId(0), |c| c.card);
         self.sync_card_regions(b, card, frame.buttons);
