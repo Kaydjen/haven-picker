@@ -414,7 +414,10 @@ impl State {
             }
             UiEvent::ListSide { above } => self.fields.list_above = above,
             UiEvent::RowClick { index } => self.search_click(index),
-            UiEvent::CardButton { .. } | UiEvent::CardDismissed { .. } | UiEvent::PanelHover { .. } => {}
+            UiEvent::CardButton { .. }
+            | UiEvent::CardDismissed { .. }
+            | UiEvent::PanelHover { .. }
+            | UiEvent::PinnedMouse { .. } => {}
         }
     }
 
@@ -556,6 +559,8 @@ impl State {
         let closed = || {
             let mut v = View::closed();
             v.dynamic.pinned = self.pinned_views();
+            // The result list of a pinned field is drawn while no menu is open.
+            v.dynamic.search = self.search_view().filter(|s| s.pinned.is_some());
             v
         };
         if m.mode == MenuMode::Closed {

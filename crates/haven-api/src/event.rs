@@ -87,6 +87,24 @@ pub enum UiEvent {
     /// A result row was clicked: it is selected and activated like Enter (`index` is the row's
     /// place in the whole result list, not in the visible window).
     RowClick { index: usize },
+    /// The mouse did something in a pinned field's window (window-local pixels); the render
+    /// side turns the points into selections because it knows the text metrics.
+    PinnedMouse { id: FieldId, mouse: PinnedMouse },
+}
+
+/// What the mouse did in a pinned field's window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PinnedMouse {
+    /// The pointer entered or left the pin button.
+    PinHover(bool),
+    /// The button went down on the text; the point is window-local pixels.
+    TextDown { x: i32, y: i32 },
+    /// The pointer moved with the button held after a `TextDown`.
+    TextDrag { x: i32, y: i32 },
+    /// A plain click outside the text: the caret goes to the end.
+    EndClick,
+    /// A drag of the window started (`true`) or ended (`false`).
+    Drag(bool),
 }
 
 /// What a pinned field's window reports.

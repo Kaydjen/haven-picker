@@ -8,6 +8,7 @@ use std::sync::Arc;
 use crate::action::RunAction;
 use crate::config::PointerMode;
 use crate::event::Sink;
+use crate::field::FieldId;
 use crate::geom::{MonitorInfo, Point, Rect};
 use crate::ids::RequestId;
 use crate::input::{Capabilities, ForegroundInfo, HotkeyBinding};
@@ -128,6 +129,48 @@ pub trait Overlay: Send + Sync {
     /// Makes the panel clickable with these card buttons (rectangles in panel pixels), or
     /// click-through again with an empty list. A click arrives as `UiEvent::CardButton`.
     fn set_card_regions(&self, card: RequestId, buttons: &[(String, Rect)]);
+}
+
+/// Where the parts of a pinned field's window are, in window pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct PinnedRegions {
+    /// The unpin button: a click reports `PinnedEvent::Unpin`.
+    pub pin: Option<Rect>,
+    /// The text area: a press reports `UiEvent::PinnedMouse`; a press elsewhere drags the window.
+    pub text: Option<Rect>,
+}
+
+/// The windows of pinned search fields: small topmost windows that take the keyboard when
+/// clicked. Events: `PlatformEvent::Pinned` (keys, focus, drag end, unpin) and
+/// `UiEvent::PinnedMouse` (raw mouse points the render side turns into selections).
+pub trait PinnedWindows: Send + Sync {
+    fn attach(&self, sink: Arc<dyn Sink>);
+    /// Makes the window of `id` with its top-left corner at `pos` (virtual desktop) and a pixel
+    /// buffer of `width` x `height`. Creating an existing id resizes and moves it.
+    fn create(&self, id: FieldId, pos: Point, width: u32, height: u32) -> PlatformResult<()>;
+    fn destroy(&self, id: FieldId);
+    /// Moves the window (no event; an equal position is ignored).
+    fn move_to(&self, id: FieldId, pos: Point);
+    /// Changes the pixel size of the window (and its buffer).
+    fn resize(&self, id: FieldId, width: u32, height: u32) -> PlatformResult<()>;
+    /// Runs `draw` with the pixel buffer of the window of `id`.
+    fn with_buffer(
+        &self,
+        id: FieldId,
+        draw: &mut dyn FnMut(PixelBuffer<'_>),
+    ) -> PlatformResult<()>;
+    /// Hands the buffer to the OS; `dirty` is the changed area (None = all).
+    fn commit(&self, id: FieldId, dirty: Option<Rect>) -> PlatformResult<()>;
+    /// Gives the keyboard to the window; the window that had it is remembered for `return_focus`.
+    fn focus(&self, id: FieldId);
+    /// Gives the keyboard back to the window that had it before a pinned window took it.
+    fn return_focus(&self);
+    fn set_regions(&self, id: FieldId, regions: PinnedRegions);
+    /// Hides every pinned window (a game runs fullscreen) or shows them again.
+    fn hide_all(&self);
+    fn show_all(&self);
+    /// Where the window is now (a drag moves it without the core knowing).
+    fn rect_of(&self, id: FieldId) -> Option<Rect>;
 }
 
 /// Shows and hides the mouse cursor system-wide while a menu is open. The hide must end by itself

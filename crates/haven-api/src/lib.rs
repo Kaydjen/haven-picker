@@ -26,7 +26,7 @@ pub use config::{
     Slot, Tuning, TypingMode,
 };
 pub use event::{
-    CliCommand, Completion, Component, Failure, PinnedEvent, PlatformEvent, Sink, TimerFired, TrayCommand,
+    CliCommand, Completion, Component, Failure, PinnedEvent, PinnedMouse, PlatformEvent, Sink, TimerFired, TrayCommand,
     UiEvent,
 };
 pub use field::{CursorCmd, FieldId, FieldPlace, FieldView, FieldsSnapshot, MouseHookCmd, PinnedCmd, PinnedField, PinnedView, TextView};
@@ -46,7 +46,7 @@ pub use payload::{
 };
 pub use platform::{
     Clipboard, CursorVisibility, MouseHook, Displays, EnvWatch, ExecutableFinder, Foreground, HotkeyHost,
-    Injector, KeyCapture, Launcher, Overlay, PixelBuffer, PlatformError, PlatformInfo,
+    Injector, KeyCapture, Launcher, Overlay, PinnedRegions, PinnedWindows, PixelBuffer, PlatformError, PlatformInfo,
     PlatformResult, PointerFeed, SelectionReader, Surface, Tray,
 };
 pub use theme::{DEFAULT_INNER_RADIUS, DEFAULT_RING_RADIUS, THEME_SECTIONS, ThemeConfig};
