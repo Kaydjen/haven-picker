@@ -247,6 +247,25 @@ fn enter_runs_the_selected_row_through_its_plugin() {
 }
 
 #[test]
+fn a_click_on_a_row_selects_and_runs_it() {
+    each_caps(|caps| {
+        let mut s = search_sim(caps);
+        let id = start(&mut s, "x");
+        s.search_items("a", id, &["a1"]);
+        s.search_items("b", id, &["b1", "b2"]);
+        let fx = s.ui(haven_api::UiEvent::RowClick { index: 2 });
+        assert_eq!(activations(&fx), vec![("b".to_owned(), 1)]);
+        assert_eq!(s.state.mode(), MenuMode::Closing);
+        // a click past the last row is ignored
+        let mut s = search_sim(caps);
+        let id = start(&mut s, "x");
+        s.search_items("a", id, &["a1"]);
+        let fx = s.ui(haven_api::UiEvent::RowClick { index: 5 });
+        assert!(activations(&fx).is_empty());
+    });
+}
+
+#[test]
 fn enter_before_the_first_result_waits_up_to_300ms() {
     each_caps(|caps| {
         let mut s = search_sim(caps);

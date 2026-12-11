@@ -84,6 +84,9 @@ pub enum UiEvent {
     FieldSelect { anchor: usize, caret: usize },
     /// The result list is drawn above or below the field (decides what Up and Down mean).
     ListSide { above: bool },
+    /// A result row was clicked: it is selected and activated like Enter (`index` is the row's
+    /// place in the whole result list, not in the visible window).
+    RowClick { index: usize },
 }
 
 /// What a pinned field's window reports.

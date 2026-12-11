@@ -472,6 +472,20 @@ impl State {
         }
     }
 
+    /// A mouse click on a result row: select it and run it like Enter.
+    pub(crate) fn search_click(&mut self, index: usize) {
+        let max_rows = self.max_rows();
+        let Some(s) = self.search.as_mut() else {
+            return;
+        };
+        if index >= s.rows.len() {
+            return;
+        }
+        s.selected = index;
+        s.reveal(max_rows);
+        self.activate_selected_row(RowAction::Default);
+    }
+
     fn activate_selected_row(&mut self, action: RowAction) {
         let Some(s) = self.search.as_ref() else {
             return;
