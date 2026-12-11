@@ -350,6 +350,16 @@ fn the_old_launch_distance_still_loads_with_a_note_that_names_its_replacement() 
 }
 
 #[test]
+fn the_old_veil_opacity_is_ignored_with_a_note_that_the_screen_is_never_dimmed() {
+    let (_, issues) = ok("[theme.effect]\nveil_opacity = 0.5\n");
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    let i = &issues[0];
+    assert_eq!(i.severity, Severity::Warning);
+    assert_eq!(i.path, "theme.effect.veil_opacity");
+    assert!(i.message.contains("never dimmed"), "{}", i.message);
+}
+
+#[test]
 fn unknown_keys_are_warnings_naming_the_path() {
     let text = menu_with(4, "")
         .replace(
