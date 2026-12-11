@@ -389,7 +389,8 @@
 
 # list_in_ms = 120
 #   How long the list of results takes to appear under the field, in ms.
-#   Range 0 to 2000. 0 = at once.
+#   Range 0 to 2000. 0 = at once. Has no effect yet: the list shows up together
+#   with the field (see field_in_ms).
 
 # hover_ms = 100
 #   No longer used (replaced by lift_ms).
@@ -667,6 +668,26 @@
 
 # greeting = "hi"
 #   An example of a plugin's own setting. The names and meanings come from the plugin.
+
+# [plugins.launcher]
+#   The program launcher that comes with haven. It finds the apps you can start from
+#   the search field: programs from the Start menu, shortcuts on the desktop and
+#   packaged apps (the apps installed from the Microsoft Store or as MSIX packages,
+#   with or without the Store itself). Its two settings:
+
+# folders = "D:\\PortableApps;D:\\Tools"
+#   Your own folders with programs that are not installed, such as portable apps.
+#   Separate several folders with ";". The launcher looks at program files (.exe) and
+#   shortcuts (.lnk) in each folder and in the folders inside it (two levels down).
+#   New files show up in the search by themselves. Default: empty, no extra folders.
+#   You can also write a list: folders = ["D:\\PortableApps", "D:\\Tools"].
+
+# data_dir = "D:\\haven-launcher"
+#   The folder where the launcher keeps what it learned: the list of programs, their
+#   pictures and what you started most often. Default: empty, which means
+#   %APPDATA%\haven\state\launcher (the "haven" folder is the one with config.toml).
+#   Deleting that folder is safe: the launcher builds it again. The value shown is
+#   only an example.
 
 # --------------------------------------------------------------------------------------
 #  [search]  -  the search field and its list of results
