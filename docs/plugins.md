@@ -178,6 +178,11 @@ source checkout `cargo build` is enough: it builds `haven.exe` and `launcher-plu
 walking up from the program's folder) and takes the plugin's program from its own folder. When
 `target` is somewhere else, copy `plugins\launcher` next to `haven.exe` together with the program.
 
+The launcher has two settings, written in `config.toml` under `[plugins.launcher]` (see
+`config-reference.toml`): `folders` (your own folders with portable programs, separated by `;`)
+and `data_dir` (where it keeps its list of programs, icons and history; by default
+`%APPDATA%\haven\state\launcher`). It also finds packaged apps (MSIX).
+
 Rules of the scan (`haven_host::discover`):
 
 - Every **immediate subdirectory** of a plugin directory that holds a file named `plugin.toml`
@@ -438,7 +443,9 @@ shown, so the selected row never jumps):
 Item: `id` (string), `title` (string), optional `subtitle` and `icon`, `score` (number, higher is
 better, default 0), `action` (an action spec, run when the row is chosen; use
 `{"type":"plugin","plugin":"<id>","action":"<id>","params":{...}}` to come back to yourself).
-Optional `new` (boolean, default false) puts a small "new" mark on the row.
+`icon` is the full path of a PNG file on the computer (for example one your plugin saved in its
+own folder); a missing or unreadable file just means no picture. Optional `new` (boolean,
+default false) puts a small "new" mark on the row, for example for a program installed lately.
 Respect `limit` (20): the host shows at most 20 rows per plugin and drops the rest.
 
 Row keys: Enter runs `action` (variant `"default"`), Ctrl+Shift+Enter asks for `"admin"` and
@@ -446,6 +453,9 @@ Shift+Enter for `"folder"`. A plugin may give its own action spec for a variant 
 `actions` object of the item, e.g. `"actions":{"admin":{...},"folder":{...}}`. Without one the
 host derives it from `action`: `admin` runs a `run` action elevated, `folder` opens the folder of
 the program or file. Plugins that know nothing of `actions` keep working.
+
+The built-in launcher uses both: `new` marks programs installed in the last days, and `actions`
+carries its "run as administrator" and "show in folder" variants.
 
 Rows of one search are grouped by plugin; the order of the groups is the config list
 `search.plugin_order` (plugin ids, the built-in `launcher` first by default), inside a group your
