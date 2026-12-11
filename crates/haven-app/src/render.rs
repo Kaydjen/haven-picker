@@ -614,7 +614,7 @@ impl Render {
             out.search = None;
             return Some(out);
         }
-        let dpi = self.pinned_dpi(b, pv.pos);
+        let dpi = Self::pinned_dpi(b, pv.pos);
         let (w, h) = field_size_px(&self.theme, dpi);
         let centre = Point::new(pv.pos.x + w as f32 / 2.0, pv.pos.y + h as f32 / 2.0);
         out.centre = centre;
@@ -628,14 +628,14 @@ impl Render {
         Some(out)
     }
 
-    fn pinned_dpi(&self, b: &Backend, pos: Point) -> f32 {
+    fn pinned_dpi(b: &Backend, pos: Point) -> f32 {
         b.displays.at_point(pos).map_or(1.0, |m| m.dpi_scale.0.max(0.1))
     }
 
     fn pinned_cmd(&mut self, b: &Backend, cmd: PinnedCmd) {
         match cmd {
             PinnedCmd::Create { id, pos, .. } => {
-                let dpi = self.pinned_dpi(b, pos);
+                let dpi = Self::pinned_dpi(b, pos);
                 let size = field_size_px(&self.theme, dpi);
                 log(b.pinned.create(id, pos, size.0, size.1), "create pinned");
                 if self.pinned_hidden {
@@ -743,7 +743,7 @@ impl Render {
         let mut committed = false;
         let mut next: Option<Instant> = None;
         for pv in &dynv.pinned {
-            let dpi = self.pinned_dpi(b, pv.pos);
+            let dpi = Self::pinned_dpi(b, pv.pos);
             let base = self.icon_base.clone();
             let Some(d) = self.pinned.get_mut(&pv.id.0) else {
                 continue;

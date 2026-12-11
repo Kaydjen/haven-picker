@@ -98,8 +98,17 @@ impl Harness {
 
     /// Like `start`, after `setup` prepared the fake platform (before the first config load).
     pub fn start_with(config: &str, setup: impl FnOnce(&FakePlatform)) -> Self {
+        Self::start_saved(config, None, setup)
+    }
+
+    /// Like `start_with`, with a `state/fields.toml` left by an earlier run.
+    pub fn start_saved(config: &str, fields: Option<&str>, setup: impl FnOnce(&FakePlatform)) -> Self {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("config.toml"), config).unwrap();
+        if let Some(f) = fields {
+            fs::create_dir_all(dir.path().join("state")).unwrap();
+            fs::write(dir.path().join("state").join("fields.toml"), f).unwrap();
+        }
         let plugin = dir.path().join("plugins").join("demo");
         fs::create_dir_all(&plugin).unwrap();
         fs::copy(
@@ -165,6 +174,11 @@ impl Harness {
 
     pub fn config_path(&self) -> PathBuf {
         self.dir.path().join("config.toml")
+    }
+
+    /// The text of `state/fields.toml`, if it was written.
+    pub fn fields_file(&self) -> Option<String> {
+        fs::read_to_string(self.dir.path().join("state").join("fields.toml")).ok()
     }
 
     pub fn write_config(&self, text: &str) {
