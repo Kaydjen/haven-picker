@@ -340,3 +340,28 @@ fn missing_icons_fall_back_to_the_builtin_one() {
     // the fallback tile is drawn in the dim colour: light grey strokes at the row start
     assert!(b.count(|r, g, bl, a| a == 255 && r > 70 && r == g && g == bl) > 100);
 }
+
+/// Cost of one full panel frame at 4K / 225 % (the field-in and list-in animations need a
+/// frame to fit in 20 ms for six frames in 120 ms). Run in release:
+/// `cargo test -p haven-ui --release --test field -- --ignored --nocapture frame_cost`.
+#[test]
+#[ignore = "timing: run in a release build"]
+fn frame_cost_at_4k_225() {
+    let Some(mut p) = panel() else { return };
+    let th = Theme::default();
+    let d = menu_view(text("vis", 3, 3), Some(search("vis", 8, 0)));
+    let scale = 2.25;
+    let lay = p.layout(&d, &th);
+    let mut b = Buf::new(lay.size_px(scale));
+    let _ = p.render(&d, &th, scale, &mut b.pb());
+    let mut times = Vec::new();
+    for i in 0..20 {
+        let mut d2 = d.clone();
+        d2.search.as_mut().expect("search").selected = Some(i % 8);
+        let t = std::time::Instant::now();
+        let _ = p.render(&d2, &th, scale, &mut b.pb());
+        times.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    times.sort_by(f64::total_cmp);
+    println!("panel {:?} px: median {:.1} ms, worst {:.1} ms", lay.size_px(scale), times[10], times[19]);
+}
