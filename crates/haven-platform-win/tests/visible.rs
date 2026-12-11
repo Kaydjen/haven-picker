@@ -123,12 +123,11 @@ fn overlay_shows_commits_and_hides_with_timing() {
 }
 
 #[test]
-#[ignore = "visible: shows wheel, panel and a veil for about a second"]
-fn overlay_levels_panel_and_veil() {
+#[ignore = "visible: shows wheel and panel for about a second"]
+fn overlay_levels_and_panel() {
     common::assert_dwm_healthy();
     let shared = Shared::new();
     let o = WinOverlay::new(&shared).unwrap();
-    o.set_veil(110);
     for level in 0..2u8 {
         o.show(&placement(level, 150.0 - f32::from(level) * 40.0)).unwrap();
         o.with_buffer(Surface::Wheel(level), &mut |b| fill(b, [0x40, 0x40, 0x40, 0xC0]))

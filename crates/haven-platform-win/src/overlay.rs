@@ -1,4 +1,4 @@
-//! `Overlay`: pre-created layered windows (wheel per level, panel, veil), all owned by one
+//! `Overlay`: pre-created layered windows (wheel per level, panel), all owned by one
 //! render-side thread. Pixels live in DIB sections the renderer draws into through
 //! `with_buffer`; `commit` hands them to the OS with `UpdateLayeredWindowIndirect`.
 
@@ -10,11 +10,11 @@ use haven_api::{
     OPEN_BUTTON, Overlay, PixelBuffer, Placement, PlatformError, PlatformEvent, PlatformResult,
     Point, Rect, RequestId, Sink, Surface, UiEvent,
 };
-use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateCompatibleDC,
-    CreateDIBSection, CreateSolidBrush, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, HBITMAP,
+    CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, HBITMAP,
     HDC, HGDIOBJ, ReleaseDC, SelectObject,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -23,15 +23,15 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW,
-    GetCursorPos, GetWindowRect, HWND_TOPMOST, LWA_ALPHA, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowLongPtrW,
+    GetCursorPos, GetWindowRect, HWND_TOPMOST, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongPtrW,
     SetWindowPos, ULW_ALPHA, UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect, WM_LBUTTONUP,
     WM_MOUSEACTIVATE, WM_MOUSEMOVE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::host::{
-    Handler, LoopThread, register_class, register_class_with_brush,
+    Handler, LoopThread, register_class,
 };
 use crate::shared::Shared;
 use crate::util::{SinkCell, last_error};
@@ -51,8 +51,6 @@ const FIGHT_MS: u32 = 1;
 const SIDE_FACTOR: f32 = 1.1;
 /// Panel height relative to its width (945 x 522 px in the probe).
 const PANEL_ASPECT: f32 = 522.0 / 945.0;
-/// Veil colour `(6, 7, 9)` as a `COLORREF` (0x00BBGGRR).
-const VEIL_COLOR: u32 = 0x0009_0706;
 const MA_NOACTIVATE: isize = 3;
 const DWMWA_CLOAK: u32 = 13;
 
@@ -203,8 +201,6 @@ struct State {
     work: Rect,
     /// Set while the panel is shown alone: its centre point.
     panel_anchor: Option<(f32, f32)>,
-    veil: Slot,
-    veil_alpha: u8,
     /// The last tick found a topmost window over the whole monitor.
     fighting: bool,
     monitor: Option<RECT>,
@@ -217,7 +213,6 @@ struct State {
     sink: Arc<SinkCell>,
     shared: Arc<Shared>,
     class: Vec<u16>,
-    veil_class: Vec<u16>,
 }
 
 fn create_window(class: &[u16], transparent: bool) -> PlatformResult<HWND> {
@@ -337,7 +332,6 @@ impl State {
             self.panel_anchor = None;
             self.prepare_panel(side)?;
         }
-        self.apply_veil();
         let s = &mut self.slots[level];
         s.x = x;
         s.y = y;
@@ -436,51 +430,10 @@ impl State {
             s.cloaked = false;
             s.committed = false;
         }
-        if self.veil.hwnd != 0 {
-            hide_window(self.veil.hwnd());
-        }
-        self.veil.visible = false;
-        self.veil_alpha = 0;
         self.fighting = false;
         self.regions.clear();
         self.panel_anchor = None;
         self.set_panel_transparent(true);
-    }
-
-    fn set_veil(&mut self, alpha: u8) -> PlatformResult<()> {
-        if alpha == 0 && self.veil.hwnd == 0 {
-            // No veil wanted and none made: nothing to create, show or hide.
-            self.veil_alpha = 0;
-            return Ok(());
-        }
-        if self.veil.hwnd == 0 {
-            self.veil.hwnd = create_window(&self.veil_class, true)? as usize;
-        }
-        self.veil_alpha = alpha;
-        if alpha == 0 {
-            if self.veil.visible {
-                hide_window(self.veil.hwnd());
-                self.veil.visible = false;
-            }
-        } else {
-            self.apply_veil();
-        }
-        Ok(())
-    }
-
-    /// Shows the veil over the monitor of the wheel when it is wanted and the monitor is known.
-    fn apply_veil(&mut self) {
-        let (Some(m), true) = (self.monitor, self.veil_alpha > 0) else {
-            return;
-        };
-        if self.veil.hwnd == 0 {
-            return;
-        }
-        let h = self.veil.hwnd();
-        // SAFETY: sets the whole-window opacity of our own layered window.
-        unsafe { SetLayeredWindowAttributes(h, 0 as COLORREF, self.veil_alpha, LWA_ALPHA) };
-        place_window(h, m.left, m.top, m.right - m.left, m.bottom - m.top, !self.veil.visible);
-        self.veil.visible = true;
     }
 
     fn commit(&mut self, slot: usize, dirty: Option<Rect>, alpha: u8) -> PlatformResult<()> {
@@ -601,9 +554,6 @@ impl State {
     }
 
     fn reassert_all(&self) {
-        if self.veil.visible {
-            assert_topmost(self.veil.hwnd());
-        }
         for s in self.slots[..MAX_LEVELS].iter().chain(&self.slots[SLOT_PANEL..]) {
             if s.visible {
                 assert_topmost(s.hwnd());
@@ -625,13 +575,9 @@ fn clamp_dirty(d: &Rect, w: i32, h: i32) -> Option<RECT> {
 impl Handler for State {
     fn init(&mut self) -> PlatformResult<()> {
         self.class = register_class("HavenOverlay");
-        // SAFETY: a plain solid brush that the class keeps for the life of the process.
-        let brush = unsafe { CreateSolidBrush(VEIL_COLOR) };
-        self.veil_class = register_class_with_brush("HavenVeil", brush);
         self.ensure_window(0)?;
         self.ensure_window(1)?;
         self.ensure_window(SLOT_PANEL)?;
-        self.veil.hwnd = create_window(&self.veil_class, true)? as usize;
         Ok(())
     }
 
@@ -707,7 +653,7 @@ impl Handler for State {
 
 impl Drop for State {
     fn drop(&mut self) {
-        for s in self.slots.iter().chain(std::iter::once(&self.veil)) {
+        for s in self.slots.iter() {
             if s.hwnd != 0 {
                 // SAFETY: the window belongs to this thread.
                 unsafe { DestroyWindow(s.hwnd()) };
@@ -724,8 +670,7 @@ pub struct WinOverlay {
 }
 
 impl WinOverlay {
-    /// Starts the overlay thread and pre-creates the hidden windows (levels 0 and 1, panel,
-    /// veil).
+    /// Starts the overlay thread and pre-creates the hidden windows (levels 0 and 1, panel).
     pub fn new(shared: &Arc<Shared>) -> PlatformResult<Self> {
         let sink = Arc::new(SinkCell::default());
         let bufs: Bufs = Arc::new(Mutex::new(std::array::from_fn(|_| None)));
@@ -737,8 +682,6 @@ impl WinOverlay {
                 wheel0: (0, 0, 0),
                 work: Rect::default(),
                 panel_anchor: None,
-                veil: Slot::default(),
-                veil_alpha: 0,
                 fighting: false,
                 monitor: None,
                 bufs: b,
@@ -748,7 +691,6 @@ impl WinOverlay {
                 sink: s,
                 shared: sh,
                 class: Vec::new(),
-                veil_class: Vec::new(),
             }
         })?;
         Ok(Self { thread, bufs, sink })
@@ -779,10 +721,6 @@ impl Overlay for WinOverlay {
 
     fn hide(&self) {
         let _ = self.thread.call(State::hide);
-    }
-
-    fn set_veil(&self, alpha: u8) {
-        let _ = self.thread.call(move |s| s.set_veil(alpha));
     }
 
     fn with_buffer(

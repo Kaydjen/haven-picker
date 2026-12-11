@@ -710,14 +710,6 @@ impl Owner {
                 .or_else(|| monitors.first())
                 .cloned();
         }
-        if self
-            .foreground
-            .as_ref()
-            .is_some_and(|f| f.fullscreen != FullscreenKind::None)
-        {
-            // No dimming behind a game or video: it would flash the whole screen.
-            v.dynamic.veil = false;
-        }
         self.render.present(v);
     }
 

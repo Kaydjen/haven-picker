@@ -104,8 +104,6 @@ pub trait Overlay: Send + Sync {
     /// Shows (or moves) the wheel window of `placement.level` without taking focus.
     fn show(&self, placement: &Placement) -> PlatformResult<()>;
     fn hide(&self);
-    /// Dim level of the veil behind the wheel, 0 = none.
-    fn set_veil(&self, alpha: u8);
     /// Runs `draw` with the pixel buffer of `surface` (resized by the platform to what the
     /// last `show` asked for). Object-safe replacement for returning a borrowed buffer.
     fn with_buffer(

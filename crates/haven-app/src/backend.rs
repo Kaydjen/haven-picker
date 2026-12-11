@@ -290,8 +290,6 @@ impl Overlay for Null {
 
     fn hide(&self) {}
 
-    fn set_veil(&self, _: u8) {}
-
     fn with_buffer(&self, _: Surface, _: &mut dyn FnMut(PixelBuffer<'_>)) -> PlatformResult<()> {
         Err(PlatformError::new("no_buffer", "headless"))
     }

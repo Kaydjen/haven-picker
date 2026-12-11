@@ -199,7 +199,6 @@ pub struct DynView {
     pub pinned: Vec<PinnedView>,
     pub toast: Option<ToastView>,
     pub card: Option<CardView>,
-    pub veil: bool,
     /// Where a message or card shown without a menu goes (centre of the panel, physical px in
     /// virtual-desktop coordinates); `None` = lower middle of `monitor`.
     #[serde(default)]

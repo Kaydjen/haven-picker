@@ -573,7 +573,6 @@ impl State {
                     wheel_visible: false,
                     pinned: self.pinned_views(),
                     toast: m.toast.clone(),
-                    veil: true,
                     ..DynView::default()
                 },
             };
@@ -612,7 +611,6 @@ impl State {
                 pinned: self.pinned_views(),
                 toast: m.toast.clone(),
                 card: None,
-                veil: true,
                 anchor: None,
             },
         }

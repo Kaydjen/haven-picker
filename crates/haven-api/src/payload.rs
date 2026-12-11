@@ -22,15 +22,11 @@ pub struct Placement {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum OverlayCmd {
-    /// Show the wheel window (the veil is separate).
+    /// Show the wheel window .
     Show(Placement),
     /// Move or resize an already shown level, e.g. a child wheel.
     Place(Placement),
     Hide,
-    /// Dim the monitor behind the wheel; 0 removes it.
-    Veil {
-        alpha: u8,
-    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

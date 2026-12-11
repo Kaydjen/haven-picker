@@ -74,7 +74,6 @@ fn overlay_without_show_has_no_buffers_and_rejects_deep_levels() {
     );
     assert_eq!(o.commit(Surface::Wheel(0), None, 255).unwrap_err().kind, "not_shown");
     o.hide();
-    o.set_veil(0);
 }
 
 #[test]

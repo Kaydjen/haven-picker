@@ -311,7 +311,6 @@ impl Render {
                 b.overlay.hide();
                 self.after_hide(b);
             }
-            RenderCmd::Overlay(OverlayCmd::Veil { alpha }) => b.overlay.set_veil(alpha),
             RenderCmd::Prewarm { menus, dpis } => {
                 self.prewarm.clear();
                 for m in menus {
@@ -561,14 +560,6 @@ impl Render {
                 log(b.overlay.show(&p), "show wheel");
                 self.shown[level] = true;
                 self.last_alpha[level] = None;
-                if level == 0 {
-                    let alpha = if sv.dynamic.veil {
-                        (self.theme.veil_opacity.clamp(0.0, 1.0) * 255.0).round() as u8
-                    } else {
-                        0
-                    };
-                    b.overlay.set_veil(alpha);
-                }
             }
             if !self.shown[level] {
                 continue;

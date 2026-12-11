@@ -30,7 +30,6 @@ pub enum Call {
     PointerStop,
     Show(Placement),
     Hide,
-    Veil(u8),
     Resize(Surface, u32, u32),
     Commit(Surface, Option<Rect>, u8),
     ShowPanel(Rect, Point),
@@ -372,10 +371,6 @@ impl Overlay for FakePlatform {
 
     fn hide(&self) {
         self.record(Call::Hide);
-    }
-
-    fn set_veil(&self, alpha: u8) {
-        self.record(Call::Veil(alpha));
     }
 
     fn with_buffer(
