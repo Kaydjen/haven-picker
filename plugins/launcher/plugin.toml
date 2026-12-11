@@ -1,0 +1,27 @@
+# Bundled app launcher: searches the Start menu, desktop shortcuts and the user's own folders.
+id = "launcher"
+name = "Launcher"
+version = "0.1.0"
+protocol_version = 0
+min_host_version = "0.1.0"
+kind = "rpc"
+prestart = true
+capabilities = ["toast", "log"]
+
+[rpc]
+exe = "launcher-plugin"
+args = []
+
+[search]
+
+[[settings]]
+key = "folders"
+type = "string"
+default = ""
+label = "Extra folders with programs, separated by semicolons (exe and lnk files, two levels deep)"
+
+[[settings]]
+key = "data_dir"
+type = "string"
+default = ""
+label = "Folder for the index cache (empty: %APPDATA%\\haven\\state\\launcher)"
