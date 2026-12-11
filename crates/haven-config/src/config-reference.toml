@@ -255,59 +255,91 @@
 # The field appears when you start typing while a menu is open as a quick press.
 [theme.search]
 
-# width = 440
+# width = 560
 #   Width of the search field, in pixels. Range 200 to 2000.
 
-# height = 44
+# height = 52
 #   Height of the typing line, in pixels. Range 24 to 200.
 
-# radius = 12
+# radius = 14
 #   Rounding of the corners of the field, in pixels. Range 0 to 64. 0 = square corners.
 
-# padding = 12
-#   Empty space between the edge of the field and its text, in pixels. Range 0 to 64.
+# padding = 20
+#   Empty space between the left edge of the field and its text, in pixels. Range 0 to 64.
 
-# font_size = 15
-#   Height of the letters in the search field, in pixels. Range 8 to 96.
+# font_size = 18
+#   Height of the letters in the search field, in pixels. Range 8 to 96. The result lines
+#   use letters a little smaller than this.
 
-# bg = "#0b0b0b"
-#   Background colour of the search field.
+# bg = "#060606"
+#   Background colour of the search field and of the result list. Nearly black: the
+#   field has no shadow and no lighter surface.
 
 # fg = "#eeeef0"
 #   Colour of the text in the search field. Default: the same as color.fg.
 
-# placeholder = "#8c8d94"
-#   Colour of the grey hint shown in the empty field. Has no effect yet.
+# placeholder = "#5a5a5a"
+#   Colour of the grey hint shown in the empty field.
+
+# placeholder_text = "Type to search programs"
+#   The hint shown in the empty field.
 
 # caret = "#e5353b"
 #   Colour of the blinking line that shows where the next letter will appear.
 
-# row_height = 36
+# row_height = 46
 #   Height of one line in the list of results, in pixels. Range 20 to 120.
 
 # row_selected_bg = "#242424"
 #   Background of the result line that is selected.
 
-# highlight = "#e5353b"
-#   Colour used to mark the letters of the result that match what you typed. Has no
-#   effect yet.
+# highlight = "#f4f4f4"
+#   Colour used to mark the letters of the result that match what you typed. The marked
+#   letters are also bold.
 
 # max_rows = 6
-#   How many result lines are shown at most. Range 1 to 20.
+#   How many result lines are shown at most. Range 1 to 20. Has no effect yet: the
+#   number of lines comes from search.max_rows.
+
+# ---- pinned fields: [theme.pinned] ----
+# A field kept on screen on top of other windows, and the pin button of every field.
+[theme.pinned]
+
+# outline_color = "#e5353b"
+#   Colour of the line around the pinned field that has the keyboard.
+
+# outline_color_unfocused = "#3a3a3a"
+#   Colour of the line around a pinned field that does not have the keyboard.
+
+# outline_width = 2
+#   Thickness of that line, in pixels. Range 0 to 8.
+
+# outline_opacity = 1.0
+#   How solid that line is: 0 = invisible, 1 = fully solid. Range 0 to 1.
+
+# corner_radius = 14
+#   Rounding of the corners of a pinned field, in pixels. Range 0 to 64.
+
+# icon_color = "#e5353b"
+#   Colour of the pin button while the field is pinned.
+
+# icon_opacity = 0.6
+#   How solid the pin button is while the field is pinned. Range 0 to 1.
 
 # ---- fonts: [theme.font] ----
 [theme.font]
 
 # family = "Segoe UI"
-#   Name of the typeface. Has no effect yet: haven uses its own choice.
+#   Name of the typeface of the search field and the result lines. It has to be
+#   installed on the computer.
 
 # size = 13
-#   Base size of the letters, in pixels. Has no effect yet; see label_font_size in
-#   [theme.item] and font_size in [theme.search]. The value shown is only an example.
+#   Size of the letters of the search field and the result lines, relative to the
+#   default: 13 = as designed, 16 = a quarter larger. Range 6 to 48.
 
 # weight = 400
-#   Boldness of the letters: 400 = normal, 700 = bold. Has no effect yet. The value
-#   shown is only an example.
+#   Boldness of the letters of the search field and the result lines: 400 = normal,
+#   700 = bold. Range 100 to 900.
 
 # ---- effects: [theme.effect] ----
 [theme.effect]

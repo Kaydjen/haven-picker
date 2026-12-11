@@ -1,0 +1,367 @@
+//! Renders the search field and the result list in each state. With `HAVEN_SHOTS=<dir>` the
+//! frames are also written there as PNG files (over a mid-grey backdrop) for a visual check.
+//! Needs Segoe UI (or `HAVEN_FONT_DIR`); the tests do nothing without a font.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use haven_api::{
+    DynView, FieldPlace, FieldView, PixelBuffer, SearchRow, SearchView, TextView, ViewMode,
+};
+use haven_ui::demo;
+use haven_ui::panel::{
+    field_size_px, FieldRenderer, ListSlot, PanelRenderer, FIELD_ID, PIN_ID, ROW_PREFIX,
+};
+use haven_ui::{FsIcons, Theme};
+
+const SCALE: f32 = 1.5;
+
+struct Buf {
+    w: u32,
+    h: u32,
+    data: Vec<u8>,
+}
+
+impl Buf {
+    fn new((w, h): (u32, u32)) -> Self {
+        Self {
+            w,
+            h,
+            data: vec![0; (w * h * 4) as usize],
+        }
+    }
+
+    fn pb(&mut self) -> PixelBuffer<'_> {
+        PixelBuffer {
+            width: self.w,
+            height: self.h,
+            stride: self.w as usize * 4,
+            data: &mut self.data,
+        }
+    }
+
+    fn count(&self, f: impl Fn(u8, u8, u8, u8) -> bool) -> usize {
+        self.data
+            .chunks_exact(4)
+            .filter(|p| f(p[2], p[1], p[0], p[3]))
+            .count()
+    }
+
+    fn save(&self, name: &str) {
+        let Some(dir) = std::env::var_os("HAVEN_SHOTS") else {
+            return;
+        };
+        let mut rgb = Vec::with_capacity((self.w * self.h * 3) as usize);
+        for p in self.data.chunks_exact(4) {
+            let a = u32::from(p[3]);
+            for c in [p[2], p[1], p[0]] {
+                // premultiplied over a grey backdrop
+                rgb.push((u32::from(c) + (255 - a) * 56 / 255).min(255) as u8);
+            }
+        }
+        let path = PathBuf::from(dir).join(format!("{name}.png"));
+        let file = std::fs::File::create(path).expect("shot file");
+        let mut enc = png::Encoder::new(file, self.w, self.h);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header()
+            .expect("png header")
+            .write_image_data(&rgb)
+            .expect("png data");
+    }
+}
+
+fn row(title: &str, sub: Option<&str>, new: bool) -> SearchRow {
+    SearchRow {
+        title: title.into(),
+        subtitle: sub.map(Into::into),
+        plugin: "apps".into(),
+        icon: None,
+        new,
+        dim: false,
+    }
+}
+
+fn rows(n: usize) -> Vec<SearchRow> {
+    let names = [
+        "Visual Studio Code",
+        "Visual Studio 2022",
+        "Windows Terminal",
+        "Notepad",
+        "Steam",
+        "Firefox",
+        "Discord",
+        "Calculator",
+    ];
+    (0..n)
+        .map(|i| {
+            row(
+                names[i % names.len()],
+                Some("C:\\Program Files\\App\\app.exe"),
+                i == 1,
+            )
+        })
+        .collect()
+}
+
+fn text(s: &str, caret: usize, anchor: usize) -> TextView {
+    TextView {
+        text: s.into(),
+        caret,
+        anchor,
+    }
+}
+
+fn menu_view(t: TextView, search: Option<SearchView>) -> DynView {
+    DynView {
+        mode: ViewMode::Search,
+        field: Some(FieldView {
+            text: t,
+            active: true,
+            place: FieldPlace::OverWheel,
+            can_pin: true,
+        }),
+        search,
+        ..DynView::default()
+    }
+}
+
+fn search(q: &str, n: usize, selected: usize) -> SearchView {
+    SearchView {
+        query: q.into(),
+        rows: rows(n),
+        selected: Some(selected),
+        max_rows: 6,
+        ..SearchView::default()
+    }
+}
+
+fn panel() -> Option<PanelRenderer> {
+    let fonts = Arc::new(demo::load_fonts()?);
+    let mut p = PanelRenderer::new(fonts, Box::new(FsIcons::default())).expect("panel");
+    p.set_blink(false);
+    Some(p)
+}
+
+fn draw(p: &mut PanelRenderer, d: &DynView, th: &Theme, name: &str) -> (Buf, haven_ui::PanelFrame) {
+    let lay = p.layout(d, th);
+    let mut b = Buf::new(lay.size_px(SCALE));
+    let f = p.render(d, th, SCALE, &mut b.pb());
+    b.save(name);
+    (b, f)
+}
+
+fn is_red(r: u8, g: u8, b: u8, a: u8) -> bool {
+    a > 100 && r > 120 && g < 90 && b < 90
+}
+
+#[test]
+fn empty_field_shows_the_placeholder_and_no_list() {
+    let Some(mut p) = panel() else { return };
+    let th = Theme::default();
+    let d = menu_view(text("", 0, 0), None);
+    let lay = p.layout(&d, &th);
+    assert_eq!(lay.list, None);
+    assert_eq!(lay.height, th.search_height);
+    let (b, f) = draw(&mut p, &d, &th, "field-empty");
+    // the placeholder is grey text on black: some light pixels, no red except the caret
+    assert!(b.count(|r, g, bl, a| a == 255 && r > 60 && g > 60 && bl > 60) > 50);
+    assert!(f.field.is_some());
+    let ids: Vec<&str> = f.buttons.iter().map(|(i, _)| i.as_str()).collect();
+    assert!(ids.contains(&FIELD_ID) && ids.contains(&PIN_ID), "{ids:?}");
+    // the ink field is true black: no fill other than the field colour
+    assert!(b.count(|r, g, bl, a| a == 255 && r < 12 && g < 12 && bl < 12) > 1000);
+}
+
+#[test]
+fn typed_text_with_a_selection_paints_the_selection() {
+    let Some(mut p) = panel() else { return };
+    let th = Theme::default();
+    let plain = menu_view(text("visual studio", 13, 13), None);
+    let (a, _) = draw(&mut p, &plain, &th, "field-typed");
+    let sel = menu_view(text("visual studio", 6, 0), None);
+    let (b, _) = draw(&mut p, &sel, &th, "field-selection");
+    // selection colour is the accent at 35 %: a dark red block that the plain frame lacks
+    let dark_red = |r: u8, g: u8, bl: u8, al: u8| al == 255 && r > 40 && r < 120 && g < 30 && bl < 30;
+    assert!(b.count(dark_red) > a.count(dark_red) + 200);
+}
+
+#[test]
+fn the_caret_blinks_only_when_asked_and_only_in_an_active_field() {
+    let Some(mut p) = panel() else { return };
+    let th = Theme::default();
+    let d = menu_view(text("ab", 2, 2), None);
+    let (_, f) = draw(&mut p, &d, &th, "field-caret");
+    assert_eq!(f.redraw_in, None, "blink is off in this renderer");
+    p.set_blink(true);
+    let (_, f) = draw(&mut p, &d, &th, "field-caret-blink");
+    let t = f.redraw_in.expect("a blink timer");
+    assert!(t.as_millis() > 0 && t.as_millis() <= 530, "{t:?}");
+    let mut idle = d.clone();
+    idle.field.as_mut().expect("field").active = false;
+    let (_, f) = draw(&mut p, &idle, &th, "field-idle");
+    assert_eq!(f.redraw_in, None);
+}
+
+#[test]
+#[allow(clippy::many_single_char_names)]
+fn list_below_has_rows_selection_bar_and_new_mark() {
+    let Some(mut p) = panel() else { return };
+    let th = Theme::default();
+    let d = menu_view(text("vis", 3, 3), Some(search("vis", 8, 0)));
+    let lay = p.layout(&d, &th);
+    let (ly, lh) = lay.list.expect("list");
+    assert!(ly > th.search_height && !lay.above);
+    assert_eq!(lay.rows_shown, 0..6);
+    assert!((lh - (12.0 + 6.0 * th.row_height)).abs() < 0.01);
+    let (b, f) = draw(&mut p, &d, &th, "field-list-below");
+    assert!(b.count(is_red) > 20, "selected bar and NEW pill are red");
+    let rows: Vec<&str> = f
+        .buttons
+        .iter()
+        .filter(|(i, _)| i.starts_with(ROW_PREFIX))
+        .map(|(i, _)| i.as_str())
+        .collect();
+    assert_eq!(rows.len(), 6);
+    // without the new mark the NEW pill disappears
+    let mut plain = d.clone();
+    for r in &mut plain.search.as_mut().expect("search").rows {
+        r.new = false;
+    }
+    let (c, _) = draw(&mut p, &plain, &th, "field-list-no-new");
+    let pill = |r: u8, g: u8, bl: u8, a: u8| a == 255 && r > 20 && r < 60 && g < 14 && bl < 14;
+    assert!(b.count(pill) > c.count(pill));
+}
+
+#[test]
+fn list_above_puts_the_best_row_next_to_the_field() {
+    let Some(mut p) = panel() else { return };
+    let th = Theme::default();
+    let d = menu_view(text("vis", 3, 3), Some(search("vis", 8, 0)));
+    p.set_slot(Some(ListSlot {
+        above: true,
+        rows: 4,
+    }));
+    let lay = p.layout(&d, &th);
+    let (ly, lh) = lay.list.expect("list");
+    assert!(lay.above && ly == 0.0 && lay.field_y.expect("field") > ly + lh);
+    assert_eq!(lay.rows_shown.len(), 4);
+    let (_, f) = draw(&mut p, &d, &th, "field-list-above");
+    let y_of = |id: &str| f.buttons.iter().find(|(i, _)| i == id).expect("row").1.y;
+    // row 0 is the one nearest the field: the lowest of the list
+    assert!(y_of(&format!("{ROW_PREFIX}0")) > y_of(&format!("{ROW_PREFIX}3")));
+    p.set_slot(None);
+}
+
+#[test]
+fn rows_scroll_with_first_and_keep_the_selection_visible() {
+    let Some(p) = panel() else { return };
+    let th = Theme::default();
+    let mut s = search("a", 20, 12);
+    s.first = 10;
+    let d = menu_view(text("a", 1, 1), Some(s));
+    let lay = p.layout(&d, &th);
+    assert_eq!(lay.rows_shown, 10..16);
+    let mut s = search("a", 20, 3);
+    s.first = 10;
+    let d = menu_view(text("a", 1, 1), Some(s));
+    assert_eq!(p.layout(&d, &th).rows_shown, 3..9);
+}
+
+#[test]
+fn pinned_field_outline_follows_the_focus() {
+    let Some(fonts) = demo::load_fonts() else { return };
+    let mut r = FieldRenderer::new(Arc::new(fonts), Box::new(FsIcons::default())).expect("field");
+    r.set_blink(false);
+    let th = Theme::default();
+    let t = text("notes", 5, 5);
+    let size = field_size_px(&th, SCALE);
+    let mut on = Buf::new(size);
+    let fon = r.render_field(&t, true, false, &th, SCALE, &mut on.pb());
+    on.save("field-pinned-focused");
+    let mut off = Buf::new(size);
+    r.render_field(&t, false, false, &th, SCALE, &mut off.pb());
+    off.save("field-pinned-unfocused");
+    let mut hov = Buf::new(size);
+    r.render_field(&t, true, true, &th, SCALE, &mut hov.pb());
+    hov.save("field-pinned-hover");
+    // focused: red outline; unfocused: grey outline, no strong red outside the pin
+    assert!(on.count(is_red) > off.count(is_red) + 100);
+    assert_ne!(hov.data, on.data, "hover crosses the pin");
+    let pin = fon.pin.expect("pin button");
+    assert!(pin.x > size.0 as f32 / 2.0);
+    assert!(fon.dirty.is_some());
+}
+
+#[test]
+#[allow(clippy::many_single_char_names)]
+fn the_pin_button_of_the_menu_field_shows_a_tooltip_on_hover() {
+    let Some(mut p) = panel() else { return };
+    let th = Theme::default();
+    let d = menu_view(text("", 0, 0), None);
+    let (a, fa) = draw(&mut p, &d, &th, "field-pin-idle");
+    p.set_pin_hover(true);
+    let lay = p.layout(&d, &th);
+    assert!(lay.tip_y.is_some() && lay.height > th.search_height);
+    let (b, fb) = draw(&mut p, &d, &th, "field-pin-hover");
+    assert!(b.h > a.h);
+    assert_eq!(fa.pin.is_some(), fb.pin.is_some());
+    // a field that cannot be pinned has no pin and no tooltip
+    let mut no = d.clone();
+    no.field.as_mut().expect("field").can_pin = false;
+    let (_, f) = draw(&mut p, &no, &th, "field-no-pin");
+    assert!(f.pin.is_none());
+    p.set_pin_hover(false);
+}
+
+#[test]
+fn direct_search_without_a_menu_field_gets_a_field_from_the_query() {
+    let Some(mut p) = panel() else { return };
+    let th = Theme::default();
+    let d = DynView {
+        mode: ViewMode::Search,
+        search: Some(search("note", 3, 0)),
+        ..DynView::default()
+    };
+    let lay = p.layout(&d, &th);
+    assert_eq!(lay.field_y, Some(0.0));
+    assert!(lay.list.is_some());
+    draw(&mut p, &d, &th, "field-direct");
+}
+
+#[test]
+fn missing_icons_fall_back_to_the_builtin_one() {
+    let Some(mut p) = panel() else { return };
+    let th = Theme::default();
+    let mut s = search("a", 2, 0);
+    s.rows[0].icon = Some("C:\\no\\such\\icon.png".into());
+    let d = menu_view(text("a", 1, 1), Some(s));
+    let (b, _) = draw(&mut p, &d, &th, "field-icon-fallback");
+    // the fallback tile is drawn in the dim colour: light grey strokes at the row start
+    assert!(b.count(|r, g, bl, a| a == 255 && r > 70 && r == g && g == bl) > 100);
+}
+
+/// Cost of one full panel frame at 4K / 225 % (the field-in and list-in animations need a
+/// frame to fit in 20 ms for six frames in 120 ms). Run in release:
+/// `cargo test -p haven-ui --release --test field -- --ignored --nocapture frame_cost`.
+#[test]
+#[ignore = "timing: run in a release build"]
+fn frame_cost_at_4k_225() {
+    let Some(mut p) = panel() else { return };
+    let th = Theme::default();
+    let d = menu_view(text("vis", 3, 3), Some(search("vis", 8, 0)));
+    let scale = 2.25;
+    let lay = p.layout(&d, &th);
+    let mut b = Buf::new(lay.size_px(scale));
+    let _ = p.render(&d, &th, scale, &mut b.pb());
+    let mut times = Vec::new();
+    for i in 0..20 {
+        let mut d2 = d.clone();
+        d2.search.as_mut().expect("search").selected = Some(i % 8);
+        let t = std::time::Instant::now();
+        let _ = p.render(&d2, &th, scale, &mut b.pb());
+        times.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    times.sort_by(f64::total_cmp);
+    println!("panel {:?} px: median {:.1} ms, worst {:.1} ms", lay.size_px(scale), times[10], times[19]);
+}

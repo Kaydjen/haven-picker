@@ -10,11 +10,12 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use haven_api::{
-    Clock, Component, DynView, Failure, MenuView, OverlayCmd, Placement, PlatformEvent, Point,
-    Rect, RequestId, Surface, ThemeConfig, View, ViewMode,
+    Clock, Component, DynView, Failure, FieldPlace, MenuView, OverlayCmd, Placement,
+    PlatformEvent, Point, Rect, RequestId, Surface, UiEvent, View, ViewMode,
 };
 use haven_core::Msg;
-use haven_ui::panel::PanelRenderer;
+use haven_ui::panel::{ListSlot, PanelRenderer};
+use haven_ui::placement::{PlaceInput, place};
 use haven_ui::{DirFontSource, FsIcons, Fonts, Theme, WheelRenderer};
 
 use crate::backend::{Backend, SharedBackend};
@@ -136,6 +137,16 @@ struct Render {
     panel_anchor: Option<Point>,
     /// The panel window shows something (it was committed with content).
     panel_on: bool,
+    /// Centre the panel was last put at around a field (physical px).
+    field_anchor: Option<Point>,
+    /// Top-left corner of the panel in the virtual desktop, physical px.
+    panel_origin: Point,
+    /// The list side the core was told about last.
+    list_above: bool,
+    /// The pin button of the last frame, panel pixels.
+    pin_rect: Option<Rect>,
+    /// When the picture needs a frame again without any request (caret blink, pin hover).
+    wake: Option<Instant>,
     derived: Vec<Derived>,
     prewarm: VecDeque<(Arc<MenuView>, f32)>,
     animating: bool,
@@ -187,6 +198,11 @@ impl Render {
             panel_only: false,
             panel_anchor: None,
             panel_on: false,
+            field_anchor: None,
+            panel_origin: Point::new(0.0, 0.0),
+            list_above: false,
+            pin_rect: None,
+            wake: None,
             derived: Vec::new(),
             prewarm: VecDeque::new(),
             animating: false,
@@ -232,6 +248,7 @@ impl Render {
     fn run(mut self) {
         self.init_renderers();
         loop {
+            let mut timer = false;
             let (cmds, view, quit) = {
                 let mut g = self.shared.m.lock().unwrap_or_else(PoisonError::into_inner);
                 while !g.quit
@@ -240,14 +257,28 @@ impl Render {
                     && !self.animating
                     && self.prewarm.is_empty()
                 {
-                    g = self.shared.cv.wait(g).unwrap_or_else(PoisonError::into_inner);
+                    let Some(at) = self.wake else {
+                        g = self.shared.cv.wait(g).unwrap_or_else(PoisonError::into_inner);
+                        continue;
+                    };
+                    let left = at.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        timer = true;
+                        break;
+                    }
+                    g = self
+                        .shared
+                        .cv
+                        .wait_timeout(g, left)
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0;
                 }
                 (std::mem::take(&mut g.cmds), g.view.take(), g.quit)
             };
             if quit {
                 return;
             }
-            let outcome = catch_unwind(AssertUnwindSafe(|| self.step(cmds, view)));
+            let outcome = catch_unwind(AssertUnwindSafe(|| self.step(cmds, view, timer)));
             if outcome.is_err() {
                 self.recover();
             }
@@ -273,10 +304,10 @@ impl Render {
         }
     }
 
-    fn step(&mut self, cmds: Vec<RenderCmd>, view: Option<Box<View>>) {
+    fn step(&mut self, cmds: Vec<RenderCmd>, view: Option<Box<View>>, timer: bool) {
         let b = self.backend.get();
         let builds_before = self.wheel.as_ref().map_or(0, |w| w.cache_stats().builds);
-        let mut touched = view.is_some();
+        let mut touched = view.is_some() || timer;
         for c in cmds {
             touched = true;
             self.command(&b, c);
@@ -360,6 +391,10 @@ impl Render {
         self.panel_buttons.clear();
         self.panel_only = false;
         self.panel_on = false;
+        self.field_anchor = None;
+        self.pin_rect = None;
+        self.wake = None;
+        self.set_list_side(false);
         self.animating = false;
         let closed = View::closed();
         let now = self.now_ms();
@@ -468,6 +503,7 @@ impl Render {
             self.animating = false;
             return false;
         };
+        self.wake = None;
         let committed = if view.dynamic.mode == ViewMode::Closed || view.menu.is_none() {
             self.animating = false;
             self.frame_closed(b, &view.dynamic)
@@ -480,7 +516,8 @@ impl Render {
 
     /// Nothing open: only a card or a toast may be on screen.
     fn frame_closed(&mut self, b: &Backend, dynv: &DynView) -> bool {
-        if dynv.card.is_none() && dynv.toast.is_none() {
+        let field = dynv.field.is_some() || dynv.search.is_some();
+        if dynv.card.is_none() && dynv.toast.is_none() && !field {
             if self.panel_only {
                 b.overlay.hide();
                 self.after_hide(b);
@@ -492,7 +529,9 @@ impl Render {
             .monitor
             .as_ref()
             .map_or(Rect::new(0.0, 0.0, 1920.0, 1040.0), |m| m.work_area);
-        let theme = Theme::resolve(&ThemeConfig::default());
+        let theme = self.theme.clone();
+        let origin = self.place_field(dynv, dpi, 0.0, work);
+        self.track_pointer(b);
         let Some(panel) = &mut self.panel else {
             return false;
         };
@@ -501,9 +540,13 @@ impl Render {
             log(b.overlay.resize(Surface::Panel, w, h), "resize panel");
             self.panel_size = (w, h);
         }
-        let anchor = dynv
-            .anchor
-            .unwrap_or_else(|| Point::new(work.x + work.w / 2.0, work.y + work.h * 0.62));
+        let anchor = match origin {
+            Some(o) => Point::new(o.x + w as f32 / 2.0, o.y + h as f32 / 2.0),
+            None => dynv
+                .anchor
+                .unwrap_or_else(|| Point::new(work.x + work.w / 2.0, work.y + work.h * 0.62)),
+        };
+        self.panel_origin = Point::new(anchor.x - w as f32 / 2.0, anchor.y - h as f32 / 2.0);
         if !self.panel_only || self.panel_anchor != Some(anchor) {
             log(b.overlay.show_panel(work, anchor), "show panel");
             self.panel_only = true;
@@ -521,6 +564,7 @@ impl Render {
             || RequestId(dynv.toast.as_ref().map_or(0, |t| t.id)),
             |c| c.card,
         );
+        self.after_render(&frame);
         self.sync_card_regions(b, card, frame.buttons);
         if frame.dirty.is_some() {
             log(b.overlay.commit(Surface::Panel, None, 255), "commit panel");
@@ -528,6 +572,76 @@ impl Render {
             return true;
         }
         false
+    }
+
+    /// Decides where the field goes and which side its list takes; returns the top-left corner
+    /// of the panel (physical px), or `None` when no field is shown.
+    fn place_field(&mut self, dynv: &DynView, dpi: f32, extent: f32, work: Rect) -> Option<Point> {
+        let theme = &self.theme;
+        let panel = self.panel.as_mut()?;
+        if dynv.field.is_none() && dynv.search.is_none() {
+            panel.set_slot(None);
+            self.set_list_side(false);
+            return None;
+        }
+        let at = dynv.field.as_ref().map_or(FieldPlace::TopThird, |f| f.place);
+        let wanted = dynv.search.as_ref().map_or(0, |s| {
+            let cap = if s.max_rows == 0 { theme.max_rows } else { s.max_rows };
+            s.rows.len().min(cap)
+        });
+        let placed = place(&PlaceInput {
+            place: at,
+            centre: dynv.centre,
+            wheel_extent: extent,
+            work,
+            field: (theme.search_width * dpi, theme.search_height * dpi),
+            rows_wanted: wanted,
+            row_h: theme.row_height * dpi,
+            list_pad: haven_ui::panel::LIST_PAD * dpi,
+            gap_below: haven_ui::panel::LIST_GAP_BELOW * dpi,
+            gap_above: haven_ui::panel::LIST_GAP_ABOVE * dpi,
+            wheel_gap: 12.0 * dpi,
+        });
+        panel.set_slot(Some(ListSlot { above: placed.above, rows: placed.rows }));
+        let field_y = panel.layout(dynv, theme).field_y.unwrap_or(0.0) * dpi;
+        self.set_list_side(placed.above && wanted > 0);
+        Some(Point::new(placed.field.x, placed.field.y - field_y))
+    }
+
+    /// Tells the core when the list moved to the other side of the field.
+    fn set_list_side(&mut self, above: bool) {
+        if self.list_above != above {
+            self.list_above = above;
+            self.inbox.msg(Msg::Platform(PlatformEvent::Ui {
+                event: UiEvent::ListSide { above },
+                at: self.clock.now(),
+            }));
+        }
+    }
+
+    /// Pin button hover from the pointer position (the panel is click-through while no region
+    /// is armed, so the platform does not report it).
+    fn track_pointer(&mut self, b: &Backend) {
+        let (Some(panel), Some(pin)) = (&mut self.panel, self.pin_rect) else {
+            return;
+        };
+        let at = b.pointer.cursor_position();
+        let o = self.panel_origin;
+        let inside = at.is_some_and(|p| {
+            Rect::new(o.x + pin.x, o.y + pin.y, pin.w, pin.h).contains(p)
+        });
+        panel.set_pin_hover(inside);
+    }
+
+    /// Remembers what the next timed frame depends on.
+    fn after_render(&mut self, frame: &haven_ui::panel::PanelFrame) {
+        self.pin_rect = frame.pin;
+        let poll = frame.pin.map(|_| Duration::from_millis(80));
+        let wait = match (frame.redraw_in, poll) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        self.wake = wait.map(|d| Instant::now() + d);
     }
 
     fn sync_card_regions(&mut self, b: &Backend, card: RequestId, buttons: Vec<(String, Rect)>) {
@@ -560,6 +674,10 @@ impl Render {
                 log(b.overlay.show(&p), "show wheel");
                 self.shown[level] = true;
                 self.last_alpha[level] = None;
+                if level == 0 {
+                    // Showing the first wheel resets where the platform put the panel.
+                    self.field_anchor = None;
+                }
             }
             if !self.shown[level] {
                 continue;
@@ -601,16 +719,31 @@ impl Render {
     }
 
     fn frame_panel(&mut self, b: &Backend, sv: &View, dpi: f32) -> bool {
+        let dynv = &sv.dynamic;
+        let work = dynv
+            .monitor
+            .as_ref()
+            .map_or(Rect::new(0.0, 0.0, 1920.0, 1040.0), |m| m.work_area);
+        let extent = sv.menu.as_ref().map_or(0.0, |m| WheelRenderer::extent(m) as f32);
+        let origin = self.place_field(dynv, dpi, extent, work);
+        self.track_pointer(b);
         let Some(panel) = &mut self.panel else {
             return false;
         };
-        let dynv = &sv.dynamic;
         let lay = panel.layout(dynv, &self.theme);
         let empty = lay.is_empty();
         let (w, h) = lay.size_px(dpi);
         if !empty && (w, h) != self.panel_size {
             log(b.overlay.resize(Surface::Panel, w, h), "resize panel");
             self.panel_size = (w, h);
+        }
+        if let (Some(o), false) = (origin, empty) {
+            let anchor = Point::new(o.x + w as f32 / 2.0, o.y + h as f32 / 2.0);
+            self.panel_origin = o;
+            if self.field_anchor != Some(anchor) {
+                log(b.overlay.show_panel(work, anchor), "show panel");
+                self.field_anchor = Some(anchor);
+            }
         }
         let mut out = None;
         let theme = &self.theme;
@@ -621,11 +754,9 @@ impl Render {
             "panel buffer",
         );
         let Some(frame) = out else { return false };
-        let card = dynv.card.as_ref().map(|c| c.card);
-        match card {
-            Some(c) => self.sync_card_regions(b, c, frame.buttons),
-            None => self.sync_card_regions(b, RequestId(0), Vec::new()),
-        }
+        self.after_render(&frame);
+        let card = dynv.card.as_ref().map_or(RequestId(0), |c| c.card);
+        self.sync_card_regions(b, card, frame.buttons);
         if empty {
             // Nothing to show: the window goes away, the wheel stays.
             if self.panel_on {

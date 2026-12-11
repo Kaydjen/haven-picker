@@ -147,6 +147,7 @@ pub fn merge_theme(global: &ThemeConfig, menu: &ThemeConfig) -> ThemeConfig {
         item: over(&global.item, &menu.item),
         center: over(&global.center, &menu.center),
         search: over(&global.search, &menu.search),
+        pinned: over(&global.pinned, &menu.pinned),
         font: over(&global.font, &menu.font),
         effect: over(&global.effect, &menu.effect),
         motion: over(&global.motion, &menu.motion),

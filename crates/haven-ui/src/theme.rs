@@ -119,8 +119,26 @@ pub struct Theme {
     pub row_height: f32,
     pub row_selected_bg: Rgba,
     pub max_rows: usize,
+    /// Colour of the hint in the empty field.
+    pub placeholder: Rgba,
+    pub placeholder_text: String,
+    /// Colour of the letters of a result title that match the query.
+    pub highlight: Rgba,
 
     pub font_family: String,
+    /// `font.size` as a factor of the designed size: 13 = 1.0 (stored in pixels as written).
+    pub font_size: f32,
+    pub font_weight: u16,
+
+    /// Outline of a pinned field that has the keyboard / does not, width, opacity, corner radius.
+    pub pinned_outline: Rgba,
+    pub pinned_outline_unfocused: Rgba,
+    pub pinned_outline_width: f32,
+    pub pinned_outline_opacity: f32,
+    pub pinned_radius: f32,
+    /// The pin button while pinned.
+    pub pinned_icon: Rgba,
+    pub pinned_icon_opacity: f32,
 
     pub shadow_radius: f32,
     pub shadow_alpha: f32,
@@ -170,18 +188,30 @@ impl Default for Theme {
             label_mode: LabelMode::Always,
             label_font_size: 13.0,
             centre_radius: 34.0,
-            search_width: 440.0,
-            search_height: 44.0,
-            search_radius: 12.0,
-            search_padding: 12.0,
-            search_font_size: 15.0,
-            search_bg: Rgba::rgb(0x0b, 0x0b, 0x0b),
+            search_width: 560.0,
+            search_height: 52.0,
+            search_radius: 14.0,
+            search_padding: 20.0,
+            search_font_size: 18.0,
+            search_bg: Rgba::rgb(0x06, 0x06, 0x06),
             search_fg: Rgba::rgb(0xee, 0xee, 0xf0),
             caret: Rgba::rgb(0xe5, 0x35, 0x3b),
-            row_height: 36.0,
+            row_height: 46.0,
             row_selected_bg: Rgba::rgb(0x24, 0x24, 0x24),
             max_rows: 6,
+            placeholder: Rgba::rgb(0x5a, 0x5a, 0x5a),
+            placeholder_text: "Type to search programs".to_owned(),
+            highlight: Rgba::rgb(0xf4, 0xf4, 0xf4),
             font_family: "Segoe UI".to_owned(),
+            font_size: 13.0,
+            font_weight: 400,
+            pinned_outline: Rgba::rgb(0xe5, 0x35, 0x3b),
+            pinned_outline_unfocused: Rgba::rgb(0x3a, 0x3a, 0x3a),
+            pinned_outline_width: 2.0,
+            pinned_outline_opacity: 1.0,
+            pinned_radius: 14.0,
+            pinned_icon: Rgba::rgb(0xe5, 0x35, 0x3b),
+            pinned_icon_opacity: 0.6,
             shadow_radius: 11.0,
             shadow_alpha: 0.5,
             fill_alpha: 1.0,
@@ -252,6 +282,7 @@ impl Theme {
         let r = &cfg.ring;
         let i = &cfg.item;
         let s = &cfg.search;
+        let p = &cfg.pinned;
         let e = &cfg.effect;
         let m = &cfg.motion;
         let bg = col(c, "bg", d.bg);
@@ -295,7 +326,21 @@ impl Theme {
             row_height: num(s, "row_height", 20.0, 120.0, d.row_height),
             row_selected_bg: col(s, "row_selected_bg", d.row_selected_bg),
             max_rows: num(s, "max_rows", 1.0, 20.0, d.max_rows as f32) as usize,
-            font_family: text(&cfg.font, "family").map_or(d.font_family, str::to_owned),
+            placeholder: col(s, "placeholder", d.placeholder),
+            placeholder_text: text(s, "placeholder_text").map_or(d.placeholder_text, str::to_owned),
+            highlight: col(s, "highlight", d.highlight),
+            font_family: text(&cfg.font, "family")
+                .filter(|f| !f.trim().is_empty())
+                .map_or(d.font_family, str::to_owned),
+            font_size: num(&cfg.font, "size", 6.0, 48.0, d.font_size),
+            font_weight: num(&cfg.font, "weight", 100.0, 900.0, f32::from(d.font_weight)).round() as u16,
+            pinned_outline: col(p, "outline_color", d.pinned_outline),
+            pinned_outline_unfocused: col(p, "outline_color_unfocused", d.pinned_outline_unfocused),
+            pinned_outline_width: num(p, "outline_width", 0.0, 8.0, d.pinned_outline_width),
+            pinned_outline_opacity: num(p, "outline_opacity", 0.0, 1.0, d.pinned_outline_opacity),
+            pinned_radius: num(p, "corner_radius", 0.0, 64.0, d.pinned_radius),
+            pinned_icon: col(p, "icon_color", d.pinned_icon),
+            pinned_icon_opacity: num(p, "icon_opacity", 0.0, 1.0, d.pinned_icon_opacity),
             shadow_radius: num(e, "shadow_radius", 0.0, 64.0, d.shadow_radius),
             shadow_alpha: num(e, "shadow_alpha", 0.0, 1.0, d.shadow_alpha),
             fill_alpha: num(e, "fill_alpha", 0.0, 1.0, d.fill_alpha),

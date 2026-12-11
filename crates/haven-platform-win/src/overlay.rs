@@ -26,7 +26,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetWindowRect, HWND_TOPMOST, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongPtrW,
     SetWindowPos, ULW_ALPHA, UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_POPUP,
 };
 
@@ -93,7 +93,23 @@ pub struct HitRegion {
 /// A panel that is not a self-closing message (it has no `OPEN_BUTTON` area) is closed by a
 /// click anywhere outside of it.
 pub fn dismisses_on_outside_click(regions: &[HitRegion]) -> bool {
-    !regions.is_empty() && regions.iter().all(|r| r.button != OPEN_BUTTON)
+    let mut cards = regions.iter().filter(|r| !is_field_region(r)).peekable();
+    cards.peek().is_some() && cards.all(|r| r.button != OPEN_BUTTON)
+}
+
+/// The areas of the search field (field text, pin button, result rows) are not part of a card.
+fn is_field_region(r: &HitRegion) -> bool {
+    r.button == "haven:pin" || r.button == "haven:field" || r.button.starts_with("haven:row:")
+}
+
+/// Wheel lines for one `WM_MOUSEWHEEL` delta (a notch is 120; positive delta = up).
+pub fn wheel_lines(delta: i16) -> i32 {
+    let lines = -i32::from(delta) / 120;
+    if lines == 0 && delta != 0 {
+        if delta > 0 { -1 } else { 1 }
+    } else {
+        lines
+    }
 }
 
 /// The region under a client point, last one wins (drawn on top).
@@ -581,7 +597,7 @@ impl Handler for State {
         Ok(())
     }
 
-    fn message(&mut self, hwnd: HWND, msg: u32, _wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+    fn message(&mut self, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         match msg {
             WM_MOUSEACTIVATE => Some(MA_NOACTIVATE),
             WM_LBUTTONUP if hwnd as usize == self.slots[SLOT_PANEL].hwnd => {
@@ -593,6 +609,19 @@ impl Handler for State {
                             card: r.card,
                             button: r.button.clone(),
                         },
+                        at: haven_api::Clock::now(&*self.shared.clock),
+                    });
+                }
+                Some(0)
+            }
+            WM_MOUSEWHEEL
+                if hwnd as usize == self.slots[SLOT_PANEL].hwnd
+                    && self.regions.iter().any(|r| r.button.starts_with("haven:row:")) =>
+            {
+                let lines = wheel_lines(((wp >> 16) & 0xFFFF) as u16 as i16);
+                if lines != 0 {
+                    self.sink.post(PlatformEvent::ListScroll {
+                        lines,
                         at: haven_api::Clock::now(&*self.shared.clock),
                     });
                 }
@@ -828,6 +857,18 @@ mod tests {
         assert!(!dismisses_on_outside_click(&[]));
         assert!(dismisses_on_outside_click(&[region("a"), region("haven:close")]));
         assert!(!dismisses_on_outside_click(&[region("haven:open"), region("haven:close")]));
+        // the field and its list never count as a card
+        assert!(!dismisses_on_outside_click(&[region("haven:field"), region("haven:row:3")]));
+        assert!(dismisses_on_outside_click(&[region("haven:pin"), region("haven:close")]));
+    }
+
+    #[test]
+    fn wheel_notches_become_lines() {
+        assert_eq!(wheel_lines(-120), 1);
+        assert_eq!(wheel_lines(120), -1);
+        assert_eq!(wheel_lines(-240), 2);
+        assert_eq!(wheel_lines(30), -1);
+        assert_eq!(wheel_lines(0), 0);
     }
 
     #[test]

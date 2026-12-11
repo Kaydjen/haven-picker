@@ -425,7 +425,7 @@ impl Owner {
                 self.card_key(k);
                 true
             }
-            Msg::Platform(PlatformEvent::Ui { event, .. }) => self.ui_event(event),
+            Msg::Platform(PlatformEvent::Ui { event, at }) => self.ui_event(event, *at),
             Msg::Platform(PlatformEvent::ThreadDied { name, at }) => {
                 !self.thread_died(name, *at)
             }
@@ -847,7 +847,7 @@ impl Owner {
     }
 
     /// Card and panel events are the app's; the others (pin button, selection) go on to the core.
-    fn ui_event(&mut self, event: &UiEvent) -> bool {
+    fn ui_event(&mut self, event: &UiEvent, at: Stamp) -> bool {
         let (card, button) = match event {
             UiEvent::CardButton { card, button } => (*card, Some(button.as_str())),
             UiEvent::CardDismissed { card } => (*card, None),
@@ -855,10 +855,25 @@ impl Owner {
                 self.note_hover(*inside);
                 return true;
             }
-            UiEvent::PinButton | UiEvent::FieldSelect { .. } | UiEvent::ListSide { .. } => {
-                return false;
-            }
+            UiEvent::PinButton
+            | UiEvent::FieldSelect { .. }
+            | UiEvent::ListSide { .. }
+            | UiEvent::RowClick { .. } => return false,
         };
+        // The field's own areas are the core's: a click on them is the pin button, a row.
+        if let Some(b) = button.filter(|b| b.starts_with("haven:")) {
+            let forwarded = if b == "haven:pin" {
+                Some(UiEvent::PinButton)
+            } else {
+                b.strip_prefix("haven:row:")
+                    .and_then(|i| i.parse().ok())
+                    .map(|index| UiEvent::RowClick { index })
+            };
+            if let Some(event) = forwarded {
+                self.queue.push_front(Msg::Platform(PlatformEvent::Ui { event, at }));
+                return true;
+            }
+        }
         if self.note.as_ref().is_some_and(|n| n.id == card.0) {
             match button {
                 Some(OPEN_BUTTON) => self.open_details(),

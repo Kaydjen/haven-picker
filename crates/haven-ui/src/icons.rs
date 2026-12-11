@@ -76,6 +76,7 @@ pub fn builtin(name: &str) -> Option<String> {
         "clipboard" => {
             "<rect x='6' y='5' width='12' height='16' rx='2'/><path d='M9 5V3.5h6V5M9 11h6M9 15h6'/>"
         }
+        "app" => "<rect x='4' y='4' width='16' height='16' rx='4.5'/><path d='M9 9.5h6M9 14.5h3.5'/>",
         "keyboard" => {
             "<rect x='3' y='6.5' width='18' height='11' rx='2'/><path d='M7 10.5h.01M11 10.5h.01M15 10.5h.01M8 14h8'/>"
         }
@@ -162,6 +163,25 @@ fn raster_png(bytes: &[u8], size: u32) -> Option<Pixmap> {
     );
     Some(out)
 }
+
+/// A builtin glyph drawn at 70 % of a `size` square tile and centred in it (the fallback of a
+/// result row whose icon is missing).
+pub fn fallback_tile(svg: &[u8], size: u32) -> Option<Pixmap> {
+    let inner = (size * 7 / 10).max(1);
+    let glyph = rasterize(svg, inner)?;
+    let mut tile = Pixmap::new(size, size)?;
+    let off = i32::try_from((size - inner) / 2).ok()?;
+    tile.draw_pixmap(
+        off,
+        off,
+        glyph.as_ref(),
+        &PixmapPaint::default(),
+        Transform::identity(),
+        None,
+    );
+    Some(tile)
+}
+
 
 /// Mono style: keeps only the alpha of the icon and paints it in `col` (premultiplied result).
 pub fn tint(pm: &mut Pixmap, col: Rgba) {

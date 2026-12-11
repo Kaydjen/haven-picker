@@ -413,6 +413,7 @@ impl State {
                 }
             }
             UiEvent::ListSide { above } => self.fields.list_above = above,
+            UiEvent::RowClick { index } => self.search_click(index),
             UiEvent::CardButton { .. } | UiEvent::CardDismissed { .. } | UiEvent::PanelHover { .. } => {}
         }
     }
