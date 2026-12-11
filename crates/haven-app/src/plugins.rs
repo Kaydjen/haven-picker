@@ -133,14 +133,7 @@ impl Bridge {
             .and_then(|e| e.parent().map(Path::to_path_buf))
         {
             dirs.push(exe_dir.join("plugins"));
-            // Built from the source tree (`target/<profile>`): the bundled plugins live in the
-            // `plugins` folder of the workspace.
-            if let Some(src) = exe_dir
-                .ancestors()
-                .skip(1)
-                .map(|a| a.join("plugins"))
-                .find(|p| p.join("launcher").join("plugin.toml").is_file())
-            {
+            if let Some(src) = source_plugins_dir(&exe_dir) {
                 dirs.push(src);
             }
         }
@@ -151,8 +144,14 @@ impl Bridge {
     /// not be used (for the log).
     pub fn discover(&mut self, dirs: &[PathBuf]) -> (Vec<(PluginId, PluginFact)>, Vec<String>) {
         let found = discover_plugins(dirs);
+        let source = std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().and_then(source_plugins_dir));
         let mut facts = Vec::new();
         for p in found.plugins {
+            if source.as_deref().is_some_and(|src| is_test_plugin(src, &p.dir)) {
+                continue;
+            }
             let m = &p.manifest;
             let rpc = m.kind == PluginKind::Rpc;
             // Only a resident plugin answers search queries (declarative search is not run).
@@ -484,4 +483,34 @@ impl Bridge {
 /// Reply to a `host.*` call that needs no work.
 pub fn ok() -> Value {
     json!({ "ok": true })
+}
+
+/// Built from the source tree (`target/<profile>`): the `plugins` folder of the workspace, where
+/// the bundled launcher lives.
+fn source_plugins_dir(exe_dir: &Path) -> Option<PathBuf> {
+    exe_dir
+        .ancestors()
+        .skip(1)
+        .map(|a| a.join("plugins"))
+        .find(|p| p.join(LAUNCHER_DIR).join("plugin.toml").is_file())
+}
+
+const LAUNCHER_DIR: &str = "launcher";
+
+/// The plugins of the source tree other than the launcher (the demo ones) are for tests only.
+fn is_test_plugin(source: &Path, dir: &Path) -> bool {
+    dir.parent() == Some(source) && dir.file_name() != Some(std::ffi::OsStr::new(LAUNCHER_DIR))
+}
+
+#[cfg(test)]
+mod source_tree_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_launcher_of_the_source_tree_is_used() {
+        let src = Path::new("C:/src/haven/plugins");
+        assert!(!is_test_plugin(src, &src.join("launcher")));
+        assert!(is_test_plugin(src, &src.join("demo")));
+        assert!(!is_test_plugin(src, Path::new("C:/Users/x/haven/plugins/demo")));
+    }
 }
