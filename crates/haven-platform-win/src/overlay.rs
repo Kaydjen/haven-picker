@@ -120,13 +120,13 @@ pub fn hit_test(regions: &[HitRegion], x: f32, y: f32) -> Option<&HitRegion> {
         .find(|r| x >= r.rect.x && x < r.rect.right() && y >= r.rect.y && y < r.rect.bottom())
 }
 
-struct Dib {
-    dc: HDC,
+pub(crate) struct Dib {
+    pub(crate) dc: HDC,
     bmp: HBITMAP,
     old: HGDIOBJ,
-    bits: *mut u8,
-    w: i32,
-    h: i32,
+    pub(crate) bits: *mut u8,
+    pub(crate) w: i32,
+    pub(crate) h: i32,
 }
 
 // SAFETY: a DIB section is process memory plus GDI handles that are valid on any thread; every
@@ -134,7 +134,7 @@ struct Dib {
 unsafe impl Send for Dib {}
 
 impl Dib {
-    fn new(w: i32, h: i32) -> Option<Self> {
+    pub(crate) fn new(w: i32, h: i32) -> Option<Self> {
         // SAFETY: the info struct is fully initialised; handles are checked and released on
         // failure.
         unsafe {
@@ -260,13 +260,13 @@ fn create_window(class: &[u16], transparent: bool) -> PlatformResult<HWND> {
     }
 }
 
-fn cloak(h: HWND, on: bool) {
+pub(crate) fn cloak(h: HWND, on: bool) {
     let v: i32 = i32::from(on);
     // SAFETY: the attribute value is a 4-byte BOOL as the call expects.
     unsafe { DwmSetWindowAttribute(h, DWMWA_CLOAK, (&raw const v).cast(), 4) };
 }
 
-fn assert_topmost(h: HWND) {
+pub(crate) fn assert_topmost(h: HWND) {
     // SAFETY: re-orders our own window without moving, sizing or activating it.
     unsafe {
         SetWindowPos(
@@ -281,7 +281,7 @@ fn assert_topmost(h: HWND) {
     }
 }
 
-fn hide_window(h: HWND) {
+pub(crate) fn hide_window(h: HWND) {
     // SAFETY: hides our own window without activating anything.
     unsafe {
         SetWindowPos(
@@ -578,7 +578,7 @@ impl State {
     }
 }
 
-fn clamp_dirty(d: &Rect, w: i32, h: i32) -> Option<RECT> {
+pub(crate) fn clamp_dirty(d: &Rect, w: i32, h: i32) -> Option<RECT> {
     let r = RECT {
         left: (d.x.floor() as i32).clamp(0, w),
         top: (d.y.floor() as i32).clamp(0, h),

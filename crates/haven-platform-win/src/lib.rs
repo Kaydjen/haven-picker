@@ -47,6 +47,8 @@ mod mousehook;
 #[cfg(windows)]
 mod overlay;
 #[cfg(windows)]
+mod pinned;
+#[cfg(windows)]
 mod pipe;
 #[cfg(windows)]
 mod platform;
@@ -91,6 +93,8 @@ pub use launcher::WinLauncher;
 pub use mousehook::WinMouseHook;
 #[cfg(windows)]
 pub use overlay::{HitRegion, WinOverlay, is_topmost_fighter, panel_size, wheel_side};
+#[cfg(windows)]
+pub use pinned::WinPinned;
 #[cfg(windows)]
 pub use pipe::{current_user_sid, pipe_sddl, pipe_security_descriptor, sddl_for_sid};
 #[cfg(windows)]

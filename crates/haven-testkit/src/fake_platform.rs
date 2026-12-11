@@ -7,10 +7,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use haven_api::{
-    BindingFailure, Capabilities, Clipboard, Clock, CursorVisibility, ExecutableFinder, Displays, EnvWatch, FilterMode, Foreground,
+    BindingFailure, Capabilities, FieldId, Clipboard, Clock, CursorVisibility, ExecutableFinder, Displays, EnvWatch, FilterMode, Foreground,
     ForegroundInfo, HotkeyBinding, HotkeyEdge, HotkeyEvent, HotkeyHost, Inject, Injector,
     Key, KeyCapture, KeyCode, KeyEvent, KeyFilter, KeyName, Launcher, Mods, MonitorInfo, MouseHook, Overlay,
-    PixelBuffer, Placement, PlatformError, PlatformEvent, PlatformInfo, PlatformResult, Point,
+    PinnedRegions, PinnedWindows, PixelBuffer, Placement, PlatformError, PlatformEvent, PlatformInfo, PlatformResult, Point,
     PointerDelta, PointerFeed, PointerMode, Rect, RequestId, RunAction, SelectionReader, Sink,
     Stamp, Surface, ToastKind, Tray, TrayStatus, Vector,
 };
@@ -45,6 +45,15 @@ pub enum Call {
     CursorShow,
     CursorRefresh,
     EnvStart,
+    PinnedCreate(FieldId, Point, u32, u32),
+    PinnedDestroy(FieldId),
+    PinnedMove(FieldId, Point),
+    PinnedFocus(FieldId),
+    PinnedReturnFocus,
+    PinnedRegions(FieldId, PinnedRegions),
+    PinnedCommit(FieldId),
+    PinnedHideAll,
+    PinnedShowAll,
 }
 
 struct Clk(Instant);
@@ -81,6 +90,8 @@ struct Inner {
     cursor: Mutex<Point>,
     missing_programs: Mutex<Vec<String>>,
     launch_fails: Mutex<bool>,
+    /// Pinned windows: where each is and its buffer (keyed `pinned:<id>` in `buffers`).
+    pinned: Mutex<HashMap<u64, Rect>>,
 }
 
 /// The fake platform. Clones share everything; each clone implements every platform trait.
@@ -112,6 +123,7 @@ impl FakePlatform {
             cursor: Mutex::new(Point::new(960.0, 540.0)),
             missing_programs: Mutex::new(Vec::new()),
             launch_fails: Mutex::new(false),
+            pinned: Mutex::new(HashMap::new()),
         }))
     }
 
@@ -149,6 +161,22 @@ impl FakePlatform {
         if let Some(s) = sink {
             s.post(event);
         }
+    }
+
+    /// An event of a pinned field's window, as the adapter posts it.
+    pub fn pinned_event(&self, id: FieldId, event: haven_api::PinnedEvent) {
+        let at = self.now();
+        self.post(PlatformEvent::Pinned { id, event, at });
+    }
+
+    /// The pinned windows that exist now.
+    pub fn pinned_windows(&self) -> Vec<(FieldId, Rect)> {
+        let mut v: Vec<_> = lock(&self.0.pinned)
+            .iter()
+            .map(|(k, r)| (FieldId(*k), *r))
+            .collect();
+        v.sort_by_key(|(id, _)| id.0);
+        v
     }
 
     pub fn now(&self) -> Stamp {
@@ -426,6 +454,103 @@ impl Overlay for FakePlatform {
 
     fn set_card_regions(&self, card: RequestId, buttons: &[(String, Rect)]) {
         self.record(Call::CardRegions(card, buttons.to_vec()));
+    }
+}
+
+impl PinnedWindows for FakePlatform {
+    fn attach(&self, sink: Arc<dyn Sink>) {
+        *lock(&self.0.sink) = Some(sink);
+    }
+
+    fn create(&self, id: FieldId, pos: Point, width: u32, height: u32) -> PlatformResult<()> {
+        lock(&self.0.pinned).insert(id.0, Rect::new(pos.x, pos.y, width as f32, height as f32));
+        lock(&self.0.buffers).insert(
+            format!("pinned:{}", id.0),
+            Buf {
+                w: width,
+                h: height,
+                data: vec![0; width as usize * height as usize * 4],
+            },
+        );
+        self.record(Call::PinnedCreate(id, pos, width, height));
+        Ok(())
+    }
+
+    fn destroy(&self, id: FieldId) {
+        lock(&self.0.pinned).remove(&id.0);
+        lock(&self.0.buffers).remove(&format!("pinned:{}", id.0));
+        self.record(Call::PinnedDestroy(id));
+    }
+
+    fn move_to(&self, id: FieldId, pos: Point) {
+        if let Some(r) = lock(&self.0.pinned).get_mut(&id.0) {
+            r.x = pos.x;
+            r.y = pos.y;
+        }
+        self.record(Call::PinnedMove(id, pos));
+    }
+
+    fn resize(&self, id: FieldId, width: u32, height: u32) -> PlatformResult<()> {
+        if let Some(r) = lock(&self.0.pinned).get_mut(&id.0) {
+            r.w = width as f32;
+            r.h = height as f32;
+        }
+        lock(&self.0.buffers).insert(
+            format!("pinned:{}", id.0),
+            Buf {
+                w: width,
+                h: height,
+                data: vec![0; width as usize * height as usize * 4],
+            },
+        );
+        Ok(())
+    }
+
+    fn with_buffer(
+        &self,
+        id: FieldId,
+        draw: &mut dyn FnMut(PixelBuffer<'_>),
+    ) -> PlatformResult<()> {
+        let mut bufs = lock(&self.0.buffers);
+        let Some(b) = bufs.get_mut(&format!("pinned:{}", id.0)) else {
+            return Err(PlatformError::new("no_window", "no such pinned window"));
+        };
+        draw(PixelBuffer {
+            width: b.w,
+            height: b.h,
+            stride: b.w as usize * 4,
+            data: &mut b.data,
+        });
+        Ok(())
+    }
+
+    fn commit(&self, id: FieldId, _: Option<Rect>) -> PlatformResult<()> {
+        self.record(Call::PinnedCommit(id));
+        Ok(())
+    }
+
+    fn focus(&self, id: FieldId) {
+        self.record(Call::PinnedFocus(id));
+    }
+
+    fn return_focus(&self) {
+        self.record(Call::PinnedReturnFocus);
+    }
+
+    fn set_regions(&self, id: FieldId, regions: PinnedRegions) {
+        self.record(Call::PinnedRegions(id, regions));
+    }
+
+    fn hide_all(&self) {
+        self.record(Call::PinnedHideAll);
+    }
+
+    fn show_all(&self) {
+        self.record(Call::PinnedShowAll);
+    }
+
+    fn rect_of(&self, id: FieldId) -> Option<Rect> {
+        lock(&self.0.pinned).get(&id.0).copied()
     }
 }
 
