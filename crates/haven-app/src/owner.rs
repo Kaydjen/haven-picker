@@ -256,8 +256,9 @@ impl Owner {
     // ---- start and stop ----
 
     /// Attaches the adapters, applies the first configuration, finds the plugins.
-    pub fn boot(&mut self, loaded: Loaded) {
+    pub fn boot(&mut self, mut loaded: Loaded) {
         let b = self.backend.get();
+        follow_system_motion(&mut loaded.config, &b);
         b.attach_all(&self.sink);
         // whatever a run that died left behind
         b.cursor.show_now();
@@ -1386,7 +1387,8 @@ impl Owner {
 
     /// A freshly read configuration. Only a clean read of `config.toml` replaces the running
     /// one; a broken file keeps what runs, and the core shows why.
-    fn apply_loaded(&mut self, loaded: Loaded) {
+    fn apply_loaded(&mut self, mut loaded: Loaded) {
+        follow_system_motion(&mut loaded.config, &self.backend.get());
         for issue in &loaded.issues {
             match issue.severity {
                 Severity::Error => tracing::error!("config: {issue}"),
@@ -1580,5 +1582,13 @@ fn fail_on_purpose(fault: Fault) {
         Fault::Hang => loop {
             std::thread::park();
         },
+    }
+}
+
+/// `animations = "auto"` with the system animations off: the menus calm down as with
+/// `reduce_motion = true`.
+fn follow_system_motion(cfg: &mut Config, b: &Backend) {
+    if cfg.tuning.animations == haven_api::config::Animations::Auto && !(b.system_animations)() {
+        cfg.tuning.reduce_motion = true;
     }
 }

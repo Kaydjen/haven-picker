@@ -51,6 +51,17 @@ pub enum PointerSource {
     Raw,
 }
 
+/// Whether the menus animate when the system has animations turned off.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Animations {
+    /// Follow the system: with its animations off, as `reduce_motion = true`.
+    #[default]
+    Auto,
+    /// Animate whatever the system says.
+    On,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SameHotkey {
@@ -78,6 +89,7 @@ pub struct Tuning {
     /// slot. The dead zone, the move threshold and the launch point stay in wheel pixels.
     pub pointer_speed: f32,
     pub reduce_motion: bool,
+    pub animations: Animations,
     pub same_hotkey: SameHotkey,
     /// Hide the mouse cursor while a menu is open (the hub dot shows the direction).
     pub hide_cursor: bool,
@@ -97,6 +109,7 @@ impl Default for Tuning {
             raw_scale: 1.0,
             pointer_speed: 1.0,
             reduce_motion: false,
+            animations: Animations::Auto,
             same_hotkey: SameHotkey::Close,
             hide_cursor: true,
         }

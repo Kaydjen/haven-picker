@@ -41,6 +41,8 @@ pub struct Backend {
     pub vsync: Vsync,
     /// Sets the pixels-per-raw-count factor of the pointer's edge rule.
     pub set_raw_factor: Arc<dyn Fn(f32) + Send + Sync>,
+    /// The system wants animations (Windows: Settings > Accessibility > Visual effects).
+    pub system_animations: fn() -> bool,
     /// Directory with the system fonts (`Segoe UI` on Windows).
     pub fonts_dir: PathBuf,
     pub rebuild: Option<Rebuild>,
@@ -93,6 +95,7 @@ impl Backend {
                     pointer.set_edge_rule(haven_core::geom::edge_rule_delta, f);
                 })
             },
+            system_animations: haven_platform_win::system_animations,
             fonts_dir: windows_fonts_dir(),
             rebuild: Some(windows_rebuild(Arc::clone(&p.shared))),
         };
@@ -124,6 +127,7 @@ impl Backend {
             finder: n,
             vsync: Arc::new(|| std::thread::sleep(Duration::from_millis(8))),
             set_raw_factor: Arc::new(|_| {}),
+            system_animations: || true,
             fonts_dir: windows_fonts_dir(),
             rebuild: None,
         }

@@ -51,6 +51,19 @@ impl SinkCell {
     }
 }
 
+/// Windows animations are on (Settings > Accessibility > Visual effects > Animation effects).
+pub fn system_animations() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
+    };
+    let mut on: i32 = 1;
+    // SAFETY: the call writes one BOOL into `on`.
+    let ok = unsafe {
+        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut on).cast(), 0)
+    };
+    ok == 0 || on != 0
+}
+
 /// haven is a windowed program (no console of its own). Run from a terminal, its commands print
 /// to that terminal: attach to the parent's console when no output was handed over (a pipe or a
 /// file stays as it is).

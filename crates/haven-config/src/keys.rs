@@ -22,6 +22,7 @@ pub const TUNING: &[&str] = &[
     "raw_scale",
     "pointer_speed",
     "reduce_motion",
+    "animations",
     "same_hotkey",
     "hide_cursor",
 ];

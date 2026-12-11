@@ -56,6 +56,7 @@ pub fn backend(f: &FakePlatform) -> Backend {
         finder: Arc::new(f.clone()),
         vsync: Arc::new(|| thread::sleep(Duration::from_millis(8))),
         set_raw_factor: Arc::new(|_| {}),
+        system_animations: || true,
         fonts_dir: windir.join("Fonts"),
         rebuild: None,
     }

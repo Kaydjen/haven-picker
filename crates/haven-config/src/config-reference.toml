@@ -129,6 +129,13 @@
 #   shortened to the share set by [theme.motion] reduce_motion_scale.
 #   false = normal animations.
 
+# animations = "auto"
+#   What haven does when the animations of Windows are turned off
+#   (Settings > Accessibility > Visual effects > Animation effects):
+#     "auto" calms down as with reduce_motion = true.
+#     "on"   animates as usual anyway.
+#   Read when haven starts and whenever this file is saved.
+
 # same_hotkey = "close"
 #   What pressing the hotkey does while that menu is already open as a quick press:
 #     "close"  closes the menu.
