@@ -239,8 +239,7 @@
 #   Height of the letters of the names, in pixels. Range 6 to 96.
 
 # show_quick_key = false
-#   true = each item shows its quick key (the "quick_key" setting of the item) as a
-#   small letter. false = quick keys work but are not shown.
+#   No longer used (quick keys were removed).
 
 # ---- the centre circle: [theme.center] ----
 [theme.center]
@@ -438,9 +437,8 @@
 #   config.toml). Default: none, the item shows only its name.
 
 # quick_key = "t"
-#   One letter or digit. While the menu is open as a quick press, typing that key
-#   starts the item at once. Must be different for every item of the menu.
-#   Default: none. (Any other key you type opens the search field.)
+#   No longer used. The setting is read and ignored, and a warning is shown.
+#   Typing any key in an open menu opens the search field.
 
 # color = "#33aaff"
 #   Colour of this item's name and picture instead of color.fg, e.g. "#ff8800".
@@ -539,7 +537,7 @@
 # id = "four"
 # action = { type = "open", target = "https://example.com/4" }
 #   items      The items of the smaller wheel, written exactly like the items of a
-#              menu (id, label, icon, quick_key, color, weight, height, action).
+#              menu (id, label, icon, color, weight, height, action).
 
 # "builtin": one of haven's own commands.
 # [[menus.example.slots]]
@@ -566,7 +564,6 @@
 
 # [[menus.example.slots]]
 # id = "reload2"
-# quick_key = "r"
 # action = { type = "builtin", name = "reload" }
 
 # --------------------------------------------------------------------------------------
@@ -591,7 +588,7 @@
 #   Default: not set, haven decides by itself.
 
 # typing = "on"
-#   Whether typing in the menu (quick keys and the search field) works in front of
+#   Whether typing in the menu (the search field) works in front of
 #   this program: "on" or "off". Default: on, except in front of full-screen programs.
 
 # --------------------------------------------------------------------------------------
@@ -616,3 +613,24 @@
 
 # greeting = "hi"
 #   An example of a plugin's own setting. The names and meanings come from the plugin.
+
+# --------------------------------------------------------------------------------------
+#  [search]  -  the search field and its list of results
+#
+#  The field opens when you type in an open menu, or with the direct search hotkey (no
+#  wheel, just the field). Its text is kept when the menu closes.
+# --------------------------------------------------------------------------------------
+
+# [search]
+
+# plugin_order = ["launcher", "files"]
+#   The order of the groups in the list of results, as plugin ids. The group of the
+#   plugin named "launcher" comes first unless you list it somewhere else. Plugins you
+#   do not list follow, sorted by id. Default: empty.
+
+# max_rows = 8
+#   How many rows of the list are visible at once; the list scrolls. Range 1 to 50.
+
+# direct_hotkey = "Win+`"
+#   Opens the field alone, without the wheel, in the top third of the screen where the
+#   pointer is. Written like the "hotkey" of a menu. Empty text turns it off.

@@ -433,6 +433,16 @@ better, default 0), `action` (an action spec, run when the row is chosen; use
 `{"type":"plugin","plugin":"<id>","action":"<id>","params":{...}}` to come back to yourself).
 Respect `limit` (20): the host shows at most 20 rows per plugin and drops the rest.
 
+Row keys: Enter runs `action` (variant `"default"`), Ctrl+Shift+Enter asks for `"admin"` and
+Shift+Enter for `"folder"`. A plugin may give its own action spec for a variant in the optional
+`actions` object of the item, e.g. `"actions":{"admin":{...},"folder":{...}}`. Without one the
+host derives it from `action`: `admin` runs a `run` action elevated, `folder` opens the folder of
+the program or file. Plugins that know nothing of `actions` keep working.
+
+Rows of one search are grouped by plugin; the order of the groups is the config list
+`search.plugin_order` (plugin ids, the built-in `launcher` first by default), inside a group your
+own order is kept.
+
 When you have sent everything, answer the request with `{"search_id":42,"done":true}`. Any
 non-error result counts as done.
 

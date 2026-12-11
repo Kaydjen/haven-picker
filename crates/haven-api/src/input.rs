@@ -18,6 +18,12 @@ pub enum KeyName {
     Down,
     Left,
     Right,
+    Delete,
+    Home,
+    End,
+    /// A latin letter key (lowercase), named by the key itself so Ctrl shortcuts work in any
+    /// layout. Plain letters are `Printable`; this name is used only when Ctrl is held.
+    Letter(char),
     /// Function key `F1`..`F24`.
     F(u8),
     /// Shift, Ctrl, Alt or Win on their own.
@@ -61,6 +67,8 @@ pub enum Key {
     Code(KeyCode),
     /// Text typed with the foreground layout (translated by the hook thread).
     Text(String),
+    /// Ctrl went down and up with no other key between and not as part of the menu chord.
+    CtrlTap,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

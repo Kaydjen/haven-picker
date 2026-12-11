@@ -1,5 +1,7 @@
 //! Method names and typed parameters of the core <-> plugin conversation (protocol v0).
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -119,6 +121,10 @@ pub struct SearchItem {
     pub score: f64,
     /// An `ActionSpec` as JSON.
     pub action: Value,
+    /// Optional `ActionSpec`s for the variants `"admin"` and `"folder"` (Ctrl+Shift+Enter and
+    /// Shift+Enter on the row). Missing ones fall back to the host's own rule.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub actions: BTreeMap<String, Value>,
 }
 
 /// `search.result` notification parameters (a streamed batch).
@@ -207,6 +213,7 @@ mod tests {
                 icon: None,
                 score: 0.5,
                 action: json!({"type": "open", "target": "x"}),
+                actions: BTreeMap::from([("folder".to_owned(), json!({"type": "open", "target": "y"}))]),
             }],
         });
         round(&SearchDone { search_id: 3, done: true });

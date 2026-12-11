@@ -101,6 +101,7 @@ fn search(
                 icon: None,
                 score: 1.0 - (batch * ITEMS_PER_BATCH + i) as f64 / 10.0,
                 action: json!({ "type": "plugin", "plugin": "demo", "action": "echo" }),
+                actions: std::collections::BTreeMap::default(),
             });
         }
         if !sink.send(items) {

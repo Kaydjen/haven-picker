@@ -92,6 +92,7 @@ fn every_key_the_parser_knows_is_in_the_reference() {
             "menus" => REFERENCE.contains("# [menus.example]"),
             "apps" => REFERENCE.contains("# [apps.\"game.exe\"]"),
             "plugins" => REFERENCE.contains("# [plugins]"),
+            "search" => REFERENCE.contains("# [search]"),
             other => panic!("top-level key `{other}` is new: document it and list it here"),
         };
         assert!(found, "top-level `{key}`");
@@ -168,7 +169,9 @@ fn the_examples_in_the_reference_are_valid_settings() {
     let text = uncommented(true);
     for os in [Os::Windows, Os::Linux] {
         let p = parse(&text, os).expect("the examples parse");
-        assert!(p.issues.is_empty(), "{os:?}: {:?}", p.issues);
+        // `quick_key` is documented as unused: its example line only draws the warning
+        let issues: Vec<_> = p.issues.iter().filter(|i| !i.path.ends_with(".quick_key")).collect();
+        assert!(issues.is_empty(), "{os:?}: {issues:?}");
         let menu = &p.config.menus["example"];
         assert!(menu.disabled.is_none());
         assert!(menu.slots.iter().all(|s| s.disabled.is_none()));

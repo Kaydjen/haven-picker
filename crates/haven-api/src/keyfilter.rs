@@ -69,7 +69,7 @@ pub fn filter_key(mode: FilterMode, k: &KeyProbe) -> Verdict {
         return Verdict::Pass;
     }
     if k.mods.is_combo() {
-        return Verdict::Pass;
+        return ctrl_combo(mode, k);
     }
     let swallow = match mode {
         FilterMode::Off => false,
@@ -85,12 +85,45 @@ pub fn filter_key(mode: FilterMode, k: &KeyProbe) -> Verdict {
             k.name,
             KeyName::Printable
                 | KeyName::Backspace
+                | KeyName::Delete
+                | KeyName::Home
+                | KeyName::End
+                | KeyName::Left
+                | KeyName::Right
                 | KeyName::Up
                 | KeyName::Down
                 | KeyName::Tab
                 | KeyName::Enter
                 | KeyName::Esc
         ),
+    };
+    if swallow {
+        Verdict::Swallow
+    } else {
+        Verdict::Pass
+    }
+}
+
+/// Ctrl (with or without Shift) shortcuts of the field; Alt and Win combos always pass.
+fn ctrl_combo(mode: FilterMode, k: &KeyProbe) -> Verdict {
+    if !k.mods.ctrl || k.mods.alt || k.mods.win {
+        return Verdict::Pass;
+    }
+    let swallow = match mode {
+        FilterMode::Search => match k.name {
+            KeyName::Letter(c) => matches!(c, 'a' | 'c' | 'v' | 'x' | 'z' | 'y' | 'p'),
+            KeyName::Backspace
+            | KeyName::Left
+            | KeyName::Right
+            | KeyName::Delete
+            | KeyName::Home
+            | KeyName::End
+            | KeyName::Enter => true,
+            _ => false,
+        },
+        // Without the field only the two keys that bring it up.
+        FilterMode::Sticky { .. } => !k.mods.shift && matches!(k.name, KeyName::Letter('v' | 'z')),
+        FilterMode::Off | FilterMode::Card => false,
     };
     if swallow {
         Verdict::Swallow
@@ -210,6 +243,57 @@ mod tests {
         }
         assert_eq!(v(FilterMode::Search, KeyName::F(1)), Verdict::Pass);
         assert_eq!(v(FilterMode::Search, KeyName::Other), Verdict::Pass);
+    }
+
+    #[test]
+    fn ctrl_shortcuts_follow_the_table() {
+        let ctrl = |name| KeyProbe {
+            mods: Mods {
+                ctrl: true,
+                ..Mods::default()
+            },
+            ..probe(name)
+        };
+        for c in ['a', 'c', 'v', 'x', 'z', 'y', 'p'] {
+            assert_eq!(
+                filter_key(FilterMode::Search, &ctrl(KeyName::Letter(c))),
+                Verdict::Swallow
+            );
+        }
+        assert_eq!(
+            filter_key(FilterMode::Search, &ctrl(KeyName::Letter('w'))),
+            Verdict::Pass
+        );
+        for n in [
+            KeyName::Backspace,
+            KeyName::Left,
+            KeyName::Delete,
+            KeyName::Enter,
+        ] {
+            assert_eq!(filter_key(FilterMode::Search, &ctrl(n)), Verdict::Swallow);
+        }
+        assert_eq!(
+            filter_key(STICKY, &ctrl(KeyName::Letter('v'))),
+            Verdict::Swallow
+        );
+        assert_eq!(
+            filter_key(STICKY, &ctrl(KeyName::Letter('z'))),
+            Verdict::Swallow
+        );
+        assert_eq!(
+            filter_key(STICKY, &ctrl(KeyName::Letter('a'))),
+            Verdict::Pass
+        );
+        assert_eq!(filter_key(STICKY, &ctrl(KeyName::Backspace)), Verdict::Pass);
+        let alt = KeyProbe {
+            mods: Mods {
+                ctrl: true,
+                alt: true,
+                ..Mods::default()
+            },
+            ..probe(KeyName::Letter('v'))
+        };
+        assert_eq!(filter_key(FilterMode::Search, &alt), Verdict::Pass);
     }
 
     #[test]
