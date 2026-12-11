@@ -106,8 +106,7 @@ fn scenario_1_text_survives_pin_unpin_and_reopen() {
     assert_eq!(menu_text(&s), "");
     assert_eq!(pinned_texts(&s), vec!["hello"]);
     let id = pinned_ids(&s)[0];
-    // the menu goes away
-    s.tap("main");
+    // pinning closes the menu
     assert_eq!(s.state.mode(), MenuMode::Closed);
     assert_eq!(pinned_texts(&s), vec!["hello"], "the pinned field stays");
     // unpin: the field vanishes, its text goes back to the menu field
@@ -137,8 +136,7 @@ fn scenario_2_two_pinned_fields_and_the_history_between_them() {
     s.ui(UiEvent::PinButton);
     assert_eq!(menu_text(&s), "");
     let first = pinned_ids(&s)[0];
-    // the hotkey again: a new wheel (the first closes by the tap, the pinned field stays)
-    s.tap("main");
+    // pinning closes the menu; the hotkey again opens a new, empty one
     assert_eq!(s.state.mode(), MenuMode::Closed);
     s.tap("main");
     assert_eq!(s.state.mode(), MenuMode::Sticky);
@@ -147,7 +145,6 @@ fn scenario_2_two_pinned_fields_and_the_history_between_them() {
     s.ui(UiEvent::PinButton);
     assert_eq!(pinned_texts(&s), vec!["t1", "t2"]);
     let second = pinned_ids(&s)[1];
-    s.tap("main");
     assert_eq!(s.state.mode(), MenuMode::Closed);
     // unpin the first: it goes, the text is in the menu field, shown on the hotkey
     s.pinned(first, PinnedEvent::Unpin);
@@ -393,7 +390,6 @@ fn hotkey_while_a_pinned_field_is_focused_opens_the_wheel_and_the_hook_gets_the_
     s.type_str("pin");
     s.ui(UiEvent::PinButton);
     let id = pinned_ids(&s)[0];
-    s.tap("main");
     assert_eq!(s.state.mode(), MenuMode::Closed);
     s.pinned(id, PinnedEvent::Focus(true));
     // typing in the pinned window edits it

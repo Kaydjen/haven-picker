@@ -455,6 +455,9 @@ impl State {
         self.emit(Effect::Pinned(PinnedCmd::Create { id, pos, monitor }));
         self.fields.menu.push_entry("");
         self.text_changed(Owner::Menu, true);
+        // The pinned field takes over: the menu closes (mock-up, his scenario 2: the next hotkey
+        // opens a new, empty menu).
+        self.cancel_menu();
     }
 
     /// The unpin button of a pinned field: it closes and its text goes to the menu field as one
