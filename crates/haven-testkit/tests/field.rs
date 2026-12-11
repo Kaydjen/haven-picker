@@ -610,3 +610,60 @@ fn direct_hotkey_comes_from_the_config_and_can_be_switched_off() {
     let s = Sim::with_config(Capabilities::default(), cfg, 1.0);
     assert!(!s.all.iter().any(|e| matches!(e, Effect::SetHotkeys(set) if set.iter().any(|b| b.menu.as_str() == "haven:search"))));
 }
+
+// ---- mouse in the panel ----
+
+/// A pinned field is unpinned so the menu field holds "hello" and the wheel is up.
+fn wheel_up_with_text() -> Sim {
+    let mut s = sim();
+    s.tap("main");
+    s.type_str("hello");
+    s.ui(UiEvent::PinButton);
+    let id = pinned_ids(&s)[0];
+    s.pinned(id, PinnedEvent::Unpin);
+    s.tap("main");
+    assert_eq!(s.state.mode(), MenuMode::Sticky);
+    s
+}
+
+#[test]
+fn a_click_in_the_field_text_while_the_wheel_is_up_switches_to_the_field() {
+    let mut s = wheel_up_with_text();
+    s.ui(UiEvent::FieldSelect { anchor: 2, caret: 4 });
+    assert_eq!(s.state.mode(), MenuMode::Search);
+    let t = s.view().dynamic.field.expect("field").text;
+    assert_eq!((t.anchor, t.caret), (2, 4));
+}
+
+#[test]
+fn the_pin_button_works_with_the_wheel_up() {
+    let mut s = wheel_up_with_text();
+    s.ui(UiEvent::PinButton);
+    assert_eq!(pinned_texts(&s), vec!["hello"]);
+    assert_eq!(s.state.mode(), MenuMode::Closed);
+}
+
+#[test]
+fn a_row_click_with_the_wheel_up_is_ignored() {
+    let mut s = wheel_up_with_text();
+    let fx = s.ui(UiEvent::RowClick {
+        index: 0,
+        action: RowAction::Default,
+    });
+    assert!(activations(&fx).is_empty());
+    assert_eq!(s.state.mode(), MenuMode::Sticky);
+}
+
+#[test]
+fn a_row_click_passes_the_action_variant() {
+    for want in [RowAction::Default, RowAction::Admin, RowAction::Folder] {
+        let mut s = plugin_sim(&[("a", None)]);
+        s.tap("main");
+        s.type_str("x");
+        let fx = s.advance(30);
+        let id = search_calls(&fx)[0].1;
+        s.search_items("a", id, &["row"]);
+        let fx = s.ui(UiEvent::RowClick { index: 0, action: want });
+        assert_eq!(activations(&fx), vec![("a".to_owned(), 0, want)], "{want:?}");
+    }
+}

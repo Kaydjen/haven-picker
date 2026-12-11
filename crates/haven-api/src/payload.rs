@@ -155,6 +155,15 @@ pub enum RowAction {
 }
 
 impl RowAction {
+    /// Ctrl+Shift = admin, Shift = folder, anything else = default (as for Enter).
+    pub fn from_mods(shift: bool, ctrl: bool) -> Self {
+        match (shift, ctrl) {
+            (true, true) => Self::Admin,
+            (true, false) => Self::Folder,
+            _ => Self::Default,
+        }
+    }
+
     /// The wire name used in the protocol (`default`, `admin`, `folder`).
     pub fn as_str(self) -> &'static str {
         match self {

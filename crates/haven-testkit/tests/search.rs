@@ -253,14 +253,14 @@ fn a_click_on_a_row_selects_and_runs_it() {
         let id = start(&mut s, "x");
         s.search_items("a", id, &["a1"]);
         s.search_items("b", id, &["b1", "b2"]);
-        let fx = s.ui(haven_api::UiEvent::RowClick { index: 2 });
+        let fx = s.ui(haven_api::UiEvent::RowClick { index: 2, action: haven_api::RowAction::Default });
         assert_eq!(activations(&fx), vec![("b".to_owned(), 1)]);
         assert_eq!(s.state.mode(), MenuMode::Closing);
         // a click past the last row is ignored
         let mut s = search_sim(caps);
         let id = start(&mut s, "x");
         s.search_items("a", id, &["a1"]);
-        let fx = s.ui(haven_api::UiEvent::RowClick { index: 5 });
+        let fx = s.ui(haven_api::UiEvent::RowClick { index: 5, action: haven_api::RowAction::Default });
         assert!(activations(&fx).is_empty());
     });
 }

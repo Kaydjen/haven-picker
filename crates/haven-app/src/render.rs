@@ -38,6 +38,8 @@ pub enum RenderCmd {
     Pinned(PinnedCmd),
     /// The mouse did something in a pinned field's window.
     PinnedMouse { id: FieldId, mouse: PinnedMouse },
+    /// The mouse did something in the text of the menu field (panel-window pixels).
+    FieldMouse(PinnedMouse),
     /// Pinned windows are hidden (exclusive fullscreen in front) or shown again.
     PinnedHidden(bool),
     /// The adapter was built again: its windows are made again.
@@ -171,6 +173,10 @@ struct Render {
     list_above: bool,
     /// The pin button of the last frame, panel pixels.
     pin_rect: Option<Rect>,
+    /// The menu field of the last panel frame: its text, where the text is, the DPI scale.
+    menu_field: Option<(String, FieldGeom, f32)>,
+    /// Where a press in the menu field's text started (byte offset), while the button is held.
+    menu_anchor: Option<usize>,
     /// When the picture needs a frame again without any request (caret blink, pin hover).
     wake: Option<Instant>,
     pinned: HashMap<u64, PinnedDraw>,
@@ -233,6 +239,8 @@ impl Render {
             panel_origin: Point::new(0.0, 0.0),
             list_above: false,
             pin_rect: None,
+            menu_field: None,
+            menu_anchor: None,
             wake: None,
             pinned: HashMap::new(),
             pinned_hidden: false,
@@ -394,6 +402,7 @@ impl Render {
             }
             RenderCmd::Pinned(cmd) => self.pinned_cmd(b, cmd),
             RenderCmd::PinnedMouse { id, mouse } => self.pinned_mouse(id, mouse),
+            RenderCmd::FieldMouse(mouse) => self.field_mouse(mouse),
             RenderCmd::PinnedHidden(hide) => {
                 if hide != self.pinned_hidden {
                     self.pinned_hidden = hide;
@@ -458,6 +467,8 @@ impl Render {
         self.panel_on = false;
         self.field_anchor = None;
         self.pin_rect = None;
+        self.menu_field = None;
+        self.menu_anchor = None;
         self.wake = None;
         self.set_list_side(false);
         self.animating = false;
@@ -692,6 +703,37 @@ impl Render {
         Some(r.hit_offset(&d.text.text, bx.max(0.0), &self.theme, d.dpi))
     }
 
+    /// Caret offset under panel-window `x` in the menu field's text.
+    fn menu_hit(&self, x: i32) -> Option<usize> {
+        let (text, geom, dpi) = self.menu_field.as_ref()?;
+        let bx = (x as f32 - geom.view.x) + geom.scroll;
+        Some(self.panel.as_ref()?.hit_offset(text, bx.max(0.0), &self.theme, *dpi))
+    }
+
+    fn field_select(&self, anchor: usize, caret: usize) {
+        self.inbox.msg(Msg::Platform(PlatformEvent::Ui {
+            event: UiEvent::FieldSelect { anchor, caret },
+            at: self.clock.now(),
+        }));
+    }
+
+    fn field_mouse(&mut self, mouse: PinnedMouse) {
+        match mouse {
+            PinnedMouse::TextDown { x, .. } => {
+                if let Some(off) = self.menu_hit(x) {
+                    self.menu_anchor = Some(off);
+                    self.field_select(off, off);
+                }
+            }
+            PinnedMouse::TextDrag { x, .. } => {
+                if let (Some(anchor), Some(caret)) = (self.menu_anchor, self.menu_hit(x)) {
+                    self.field_select(anchor, caret);
+                }
+            }
+            PinnedMouse::PinHover(_) | PinnedMouse::EndClick | PinnedMouse::Drag(_) => {}
+        }
+    }
+
     fn pinned_mouse(&mut self, id: FieldId, mouse: PinnedMouse) {
         match mouse {
             PinnedMouse::PinHover(h) => {
@@ -854,6 +896,10 @@ impl Render {
             || RequestId(dynv.toast.as_ref().map_or(0, |t| t.id)),
             |c| c.card,
         );
+        self.menu_field = match (&frame.field, &dynv.field) {
+            (Some(geom), Some(field)) => Some((field.text.text.clone(), *geom, dpi)),
+            _ => None,
+        };
         self.after_render(&frame);
         self.sync_card_regions(b, card, frame.buttons);
         if frame.dirty.is_some() {
@@ -1062,6 +1108,7 @@ impl Render {
         }
         false
     }
+
 }
 
 fn min_instant(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {

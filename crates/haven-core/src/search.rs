@@ -465,15 +465,12 @@ impl State {
 
     /// Enter, Ctrl+Shift+Enter, Shift+Enter.
     pub(crate) fn row_action_of(c: &KeyCode) -> RowAction {
-        match (c.mods.shift, c.mods.ctrl) {
-            (true, true) => RowAction::Admin,
-            (true, false) => RowAction::Folder,
-            _ => RowAction::Default,
-        }
+        RowAction::from_mods(c.mods.shift, c.mods.ctrl)
     }
 
-    /// A mouse click on a result row: select it and run it like Enter.
-    pub(crate) fn search_click(&mut self, index: usize) {
+    /// A mouse click on a result row: select it and run it like Enter (with Shift or Ctrl like
+    /// the Enter variants).
+    pub(crate) fn search_click(&mut self, index: usize, action: RowAction) {
         let max_rows = self.max_rows();
         let Some(s) = self.search.as_mut() else {
             return;
@@ -483,7 +480,7 @@ impl State {
         }
         s.selected = index;
         s.reveal(max_rows);
-        self.activate_selected_row(RowAction::Default);
+        self.activate_selected_row(action);
     }
 
     fn activate_selected_row(&mut self, action: RowAction) {

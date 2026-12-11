@@ -7,7 +7,7 @@ use crate::field::FieldId;
 use crate::geom::Point;
 use crate::ids::{MenuId, PluginId, RequestId, TimerId};
 use crate::input::{EnvEvent, HotkeyEvent, Key, KeyEvent, PointerDelta};
-use crate::payload::Origin;
+use crate::payload::{Origin, RowAction};
 use crate::time::Stamp;
 
 /// The adapter or thread a report comes from.
@@ -85,8 +85,16 @@ pub enum UiEvent {
     /// The result list is drawn above or below the field (decides what Up and Down mean).
     ListSide { above: bool },
     /// A result row was clicked: it is selected and activated like Enter (`index` is the row's
-    /// place in the whole result list, not in the visible window).
-    RowClick { index: usize },
+    /// place in the whole result list, not in the visible window); Shift and Ctrl change what
+    /// the activation does, as with Enter.
+    RowClick {
+        index: usize,
+        #[serde(default)]
+        action: RowAction,
+    },
+    /// The mouse did something in the menu field's text (panel-window pixels); the render side
+    /// turns the points into `FieldSelect` because it knows the text metrics.
+    FieldMouse { mouse: PinnedMouse },
     /// The mouse did something in a pinned field's window (window-local pixels); the render
     /// side turns the points into selections because it knows the text metrics.
     PinnedMouse { id: FieldId, mouse: PinnedMouse },

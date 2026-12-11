@@ -873,6 +873,10 @@ impl Owner {
                 self.render.send(RenderCmd::PinnedMouse { id: *id, mouse: *mouse });
                 return true;
             }
+            UiEvent::FieldMouse { mouse } => {
+                self.render.send(RenderCmd::FieldMouse(*mouse));
+                return true;
+            }
             UiEvent::PinButton
             | UiEvent::FieldSelect { .. }
             | UiEvent::ListSide { .. }
@@ -885,7 +889,7 @@ impl Owner {
             } else {
                 b.strip_prefix("haven:row:")
                     .and_then(|i| i.parse().ok())
-                    .map(|index| UiEvent::RowClick { index })
+                    .map(|index| UiEvent::RowClick { index, action: haven_api::RowAction::Default })
             };
             if let Some(event) = forwarded {
                 self.queue.push_front(Msg::Platform(PlatformEvent::Ui { event, at }));

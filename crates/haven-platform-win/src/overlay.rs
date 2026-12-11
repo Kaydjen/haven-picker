@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use haven_api::{
     OPEN_BUTTON, Overlay, PixelBuffer, Placement, PlatformError, PlatformEvent, PlatformResult,
-    Point, Rect, RequestId, Sink, Surface, UiEvent,
+    PinnedMouse, Point, Rect, RequestId, RowAction, Sink, Surface, UiEvent,
 };
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
@@ -19,13 +19,15 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_LBUTTON,
+    GetAsyncKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    VK_LBUTTON,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW,
     GetCursorPos, GetWindowRect, HWND_TOPMOST, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongPtrW,
-    SetWindowPos, ULW_ALPHA, UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect, WM_LBUTTONUP,
+    SetWindowPos, ULW_ALPHA, UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect, WM_LBUTTONDOWN,
+    WM_LBUTTONUP,
     WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_POPUP,
 };
@@ -52,6 +54,10 @@ const SIDE_FACTOR: f32 = 1.1;
 /// Panel height relative to its width (945 x 522 px in the probe).
 const PANEL_ASPECT: f32 = 522.0 / 945.0;
 const MA_NOACTIVATE: isize = 3;
+/// Key flags of a mouse message.
+const MK_LBUTTON: usize = 0x1;
+const MK_SHIFT: usize = 0x4;
+const MK_CONTROL: usize = 0x8;
 const DWMWA_CLOAK: u32 = 13;
 
 fn slot_of(s: Surface) -> PlatformResult<usize> {
@@ -110,6 +116,11 @@ pub fn wheel_lines(delta: i16) -> i32 {
     } else {
         lines
     }
+}
+
+/// Client coordinates of a mouse message (signed 16-bit halves).
+fn client_point(lp: LPARAM) -> (i32, i32) {
+    (i32::from((lp & 0xFFFF) as i16), i32::from(((lp >> 16) & 0xFFFF) as i16))
 }
 
 /// The region under a client point, last one wins (drawn on top).
@@ -226,6 +237,8 @@ struct State {
     hovering: bool,
     /// The left button was down at the last tick (for the edge).
     button_was_down: bool,
+    /// A press in the field text is going on (the panel window holds the mouse capture).
+    text_press: bool,
     sink: Arc<SinkCell>,
     shared: Arc<Shared>,
     class: Vec<u16>,
@@ -404,6 +417,17 @@ impl State {
         if s.visible {
             place_window(s.hwnd(), px, py, pw, ph, false);
         }
+        self.publish_panel();
+    }
+
+    /// Tells the mouse hook where the panel takes clicks: its window while it is shown and
+    /// hit-testable.
+    fn publish_panel(&self) {
+        let s = &self.slots[SLOT_PANEL];
+        let rect = (s.visible && !self.regions.is_empty())
+            .then(|| self.bufs()[SLOT_PANEL].as_ref().map(|d| (s.x, s.y, d.w, d.h)))
+            .flatten();
+        self.shared.set_panel_rect(rect);
     }
 
     fn resize(&mut self, slot: usize, w: i32, h: i32) -> PlatformResult<()> {
@@ -435,6 +459,7 @@ impl State {
         s.visible = false;
         s.cloaked = false;
         s.committed = false;
+        self.publish_panel();
     }
 
     fn hide(&mut self) {
@@ -450,6 +475,7 @@ impl State {
         self.regions.clear();
         self.panel_anchor = None;
         self.set_panel_transparent(true);
+        self.publish_panel();
     }
 
     fn commit(&mut self, slot: usize, dirty: Option<Rect>, alpha: u8) -> PlatformResult<()> {
@@ -464,6 +490,7 @@ impl State {
             s.committed = false;
             place_window(s.hwnd(), s.x, s.y, w, h, true);
             s.visible = true;
+            self.publish_panel();
         } else if !self.slots[slot].visible {
             return Err(PlatformError::new("not_shown", "the wheel is not shown"));
         }
@@ -530,6 +557,13 @@ impl State {
                 SetWindowLongPtrW(h, GWL_EXSTYLE, new);
             }
         }
+    }
+
+    fn post_field_mouse(&self, mouse: PinnedMouse) {
+        self.sink.post(PlatformEvent::Ui {
+            event: UiEvent::FieldMouse { mouse },
+            at: haven_api::Clock::now(&*self.shared.clock),
+        });
     }
 
     fn post_hover(&self, inside: bool) {
@@ -600,15 +634,36 @@ impl Handler for State {
     fn message(&mut self, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         match msg {
             WM_MOUSEACTIVATE => Some(MA_NOACTIVATE),
+            WM_LBUTTONDOWN if hwnd as usize == self.slots[SLOT_PANEL].hwnd => {
+                let (x, y) = client_point(lp);
+                if hit_test(&self.regions, x as f32, y as f32).is_some_and(|r| r.button == "haven:field") {
+                    self.text_press = true;
+                    // SAFETY: captures the mouse for our own window; released on button-up.
+                    unsafe { SetCapture(hwnd) };
+                    self.post_field_mouse(PinnedMouse::TextDown { x, y });
+                }
+                Some(0)
+            }
             WM_LBUTTONUP if hwnd as usize == self.slots[SLOT_PANEL].hwnd => {
-                let x = f32::from((lp & 0xFFFF) as i16);
-                let y = f32::from(((lp >> 16) & 0xFFFF) as i16);
-                if let Some(r) = hit_test(&self.regions, x, y) {
-                    self.sink.post(PlatformEvent::Ui {
-                        event: UiEvent::CardButton {
+                if std::mem::take(&mut self.text_press) {
+                    // SAFETY: lets go of the capture taken on the press.
+                    unsafe { ReleaseCapture() };
+                    return Some(0);
+                }
+                let (x, y) = client_point(lp);
+                if let Some(r) = hit_test(&self.regions, x as f32, y as f32) {
+                    let event = match r.button.strip_prefix("haven:row:").and_then(|i| i.parse().ok()) {
+                        Some(index) => UiEvent::RowClick {
+                            index,
+                            action: RowAction::from_mods(wp & MK_SHIFT != 0, wp & MK_CONTROL != 0),
+                        },
+                        None => UiEvent::CardButton {
                             card: r.card,
                             button: r.button.clone(),
                         },
+                    };
+                    self.sink.post(PlatformEvent::Ui {
+                        event,
                         at: haven_api::Clock::now(&*self.shared.clock),
                     });
                 }
@@ -625,6 +680,13 @@ impl Handler for State {
                         at: haven_api::Clock::now(&*self.shared.clock),
                     });
                 }
+                Some(0)
+            }
+            WM_MOUSEMOVE
+                if hwnd as usize == self.slots[SLOT_PANEL].hwnd && self.text_press && wp & MK_LBUTTON != 0 =>
+            {
+                let (x, y) = client_point(lp);
+                self.post_field_mouse(PinnedMouse::TextDrag { x, y });
                 Some(0)
             }
             WM_MOUSEMOVE if hwnd as usize == self.slots[SLOT_PANEL].hwnd && !self.hovering => {
@@ -717,6 +779,7 @@ impl WinOverlay {
                 regions: Vec::new(),
                 hovering: false,
                 button_was_down: false,
+                text_press: false,
                 sink: s,
                 shared: sh,
                 class: Vec::new(),
@@ -734,6 +797,7 @@ impl WinOverlay {
                 s.hovering = false;
             }
             s.regions = regions;
+            s.publish_panel();
         });
     }
 }

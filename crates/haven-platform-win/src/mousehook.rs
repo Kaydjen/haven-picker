@@ -1,6 +1,7 @@
 //! `MouseHook`: a `WH_MOUSE_LL` hook on its own thread, installed on `arm` and removed on
 //! `disarm`. While armed the left button press is swallowed (and its release, so no app sees half
-//! a click) and reported as `MouseClick`. The callback does nothing else.
+//! a click) and reported as `MouseClick`. A click inside the clickable panel window is let
+//! through (it belongs to the panel) and not reported. The callback does nothing else.
 
 use std::cell::{Cell, RefCell};
 use std::ptr;
@@ -10,7 +11,7 @@ use haven_api::{Clock, MouseHook, PlatformError, PlatformEvent, PlatformResult, 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DestroyWindow, HHOOK, SetWindowsHookExW, UnhookWindowsHookEx, WH_MOUSE_LL,
+    CallNextHookEx, DestroyWindow, HHOOK, MSLLHOOKSTRUCT, SetWindowsHookExW, UnhookWindowsHookEx, WH_MOUSE_LL,
     WM_LBUTTONDOWN, WM_LBUTTONUP,
 };
 
@@ -40,6 +41,11 @@ unsafe extern "system" fn ll_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT 
                 let Some(ctx) = guard.as_ref() else {
                     return false;
                 };
+                // SAFETY: for WH_MOUSE_LL `lp` points to an `MSLLHOOKSTRUCT`.
+                let pt = unsafe { (*(lp as *const MSLLHOOKSTRUCT)).pt };
+                if ctx.shared.panel_has(pt.x, pt.y) {
+                    return false;
+                }
                 ctx.sink.post(PlatformEvent::MouseClick(ctx.shared.clock.now()));
                 true
             }),

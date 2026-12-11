@@ -408,15 +408,19 @@ impl State {
         match event {
             UiEvent::PinButton => self.pin_menu_field(),
             UiEvent::FieldSelect { anchor, caret } => {
+                // A click in the field while the wheel is up (the mouse hook lets it through)
+                // is the switch to the field, as a click anywhere else is.
+                self.on_mouse_click();
                 if self.m.mode == MenuMode::Search {
                     self.fields.menu.set_selection(anchor, caret);
                 }
             }
             UiEvent::ListSide { above } => self.fields.list_above = above,
-            UiEvent::RowClick { index } => self.search_click(index),
+            UiEvent::RowClick { index, action } => self.search_click(index, action),
             UiEvent::CardButton { .. }
             | UiEvent::CardDismissed { .. }
             | UiEvent::PanelHover { .. }
+            | UiEvent::FieldMouse { .. }
             | UiEvent::PinnedMouse { .. } => {}
         }
     }

@@ -1,6 +1,7 @@
 //! State shared by the adapters: the clock and the chords of the registered menu hotkeys
 //! (the keyboard hook lets them through, the injector waits for them to be released).
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use haven_api::Clock;
@@ -15,6 +16,30 @@ pub struct Shared {
     /// Chord of the menu that was opened by its hotkey (the only one the keyboard hook lets
     /// through as "chord", so the keys of other menus' chords can be typed).
     active: Mutex<Option<Chord>>,
+    /// Screen rectangle of the clickable panel window, packed (see `pack_rect`); 0 = none.
+    panel: AtomicU64,
+}
+
+/// `x`, `y` as `i16` and `w`, `h` as `u16` in one word (a screen is far below 32k pixels a
+/// side); an empty rectangle is 0.
+fn pack_rect(x: i32, y: i32, w: i32, h: i32) -> u64 {
+    if w <= 0 || h <= 0 {
+        return 0;
+    }
+    let signed = |v: i32| u64::from(v.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16 as u16);
+    let size = |v: i32| u64::from(v.clamp(0, i32::from(u16::MAX)) as u16);
+    signed(x) | signed(y) << 16 | size(w) << 32 | size(h) << 48
+}
+
+fn rect_has(packed: u64, px: i32, py: i32) -> bool {
+    if packed == 0 {
+        return false;
+    }
+    let x = i32::from(packed as u16 as i16);
+    let y = i32::from((packed >> 16) as u16 as i16);
+    let w = i32::from((packed >> 32) as u16);
+    let h = i32::from((packed >> 48) as u16);
+    px >= x && px < x + w && py >= y && py < y + h
 }
 
 impl Shared {
@@ -23,6 +48,7 @@ impl Shared {
             clock: Arc::new(QpcClock::new()),
             chords: Mutex::new(Vec::new()),
             active: Mutex::new(None),
+            panel: AtomicU64::new(0),
         })
     }
 
@@ -44,6 +70,18 @@ impl Shared {
     /// Sets the chord of the menu that is open now (`None` after its hook was disarmed).
     pub fn set_active_chord(&self, chord: Option<Chord>) {
         *self.active.lock().unwrap_or_else(PoisonError::into_inner) = chord;
+    }
+
+    /// Publishes where the panel window takes mouse clicks (`None` = nowhere). The mouse hook
+    /// reads it without a lock.
+    pub fn set_panel_rect(&self, rect: Option<(i32, i32, i32, i32)>) {
+        let v = rect.map_or(0, |(x, y, w, h)| pack_rect(x, y, w, h));
+        self.panel.store(v, Ordering::Relaxed);
+    }
+
+    /// The screen point is inside the clickable panel window.
+    pub fn panel_has(&self, x: i32, y: i32) -> bool {
+        rect_has(self.panel.load(Ordering::Relaxed), x, y)
     }
 
     /// `vk` belongs to the chord of the open menu. Never blocks (the hook calls it): a busy lock
@@ -110,5 +148,26 @@ mod tests {
         assert!(!s.in_chord(0x20));
         s.set_active_chord(None);
         assert!(!s.in_chord(0x7B));
+    }
+}
+
+#[cfg(test)]
+mod panel_rect_tests {
+    use super::*;
+
+    #[test]
+    fn packed_rect_contains_its_points_and_not_the_edges() {
+        let p = pack_rect(-1920, 40, 600, 200);
+        assert!(rect_has(p, -1920, 40));
+        assert!(rect_has(p, -1321, 239));
+        assert!(!rect_has(p, -1320, 100));
+        assert!(!rect_has(p, -1500, 240));
+        assert!(!rect_has(p, -1921, 100));
+    }
+
+    #[test]
+    fn an_empty_rect_contains_nothing() {
+        assert!(!rect_has(pack_rect(0, 0, 0, 10), 0, 0));
+        assert!(!rect_has(0, 0, 0));
     }
 }
