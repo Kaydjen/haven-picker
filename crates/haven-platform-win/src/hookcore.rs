@@ -48,6 +48,8 @@ pub struct HookCore {
     pressed: Vec<u32>,
     /// Keys that were already down when the hook was armed (pass entirely until released).
     down_at_arm: Vec<u32>,
+    /// A Ctrl key went down on its own and nothing else was pressed since (a possible tap).
+    ctrl_tap: Option<u32>,
 }
 
 fn mods_of(pressed: &[u32]) -> Mods {
@@ -77,6 +79,7 @@ impl HookCore {
             tracker: SwallowTracker::new(),
             pressed: held_at_arm.clone(),
             down_at_arm: held_at_arm,
+            ctrl_tap: None,
         }
     }
 
@@ -86,10 +89,23 @@ impl HookCore {
         }
         let vk = key.vk;
         if !key.down {
+            let was_tap = self.ctrl_tap == Some(vk);
+            if was_tap {
+                self.ctrl_tap = None;
+            }
             self.pressed.retain(|k| *k != vk);
             if let Some(i) = self.down_at_arm.iter().position(|k| *k == vk) {
                 self.down_at_arm.swap_remove(i);
                 return PASS;
+            }
+            if was_tap && mode != FilterMode::Off && !env.in_chord(vk) {
+                return Outcome {
+                    verdict: self.tracker.on_up(vk),
+                    event: Some(KeyEvent {
+                        key: Key::CtrlTap,
+                        at: env.now(),
+                    }),
+                };
             }
             return Outcome {
                 verdict: self.tracker.on_up(vk),
@@ -97,8 +113,15 @@ impl HookCore {
             };
         }
         let repeat = self.pressed.contains(&vk);
+        let first_key = self.pressed.is_empty();
         if !repeat {
             self.pressed.push(vk);
+        }
+        // Only a lone Ctrl press can become a tap; any other key down spoils it.
+        if matches!(vk, VK_LCONTROL | VK_RCONTROL) && first_key && !self.down_at_arm.contains(&vk) {
+            self.ctrl_tap = Some(vk);
+        } else if !repeat {
+            self.ctrl_tap = None;
         }
         if is_modifier_vk(vk) {
             return PASS;
@@ -338,6 +361,42 @@ mod tests {
         let o = c.process(STICKY, down(0x41), &e);
         assert_eq!(o.verdict, Verdict::Swallow, "not a combo any more");
         assert_eq!(o.event.unwrap().key, Key::Text("a".into()));
+    }
+
+    #[test]
+    fn a_lone_ctrl_press_is_a_tap() {
+        let (mut c, e) = core(vec![]);
+        // the chord is Ctrl+F11, but only while F11 is part of it: here Ctrl is in the chord list
+        // so use the right Ctrl, which is not
+        assert_eq!(c.process(STICKY, down(VK_RCONTROL), &e), PASS);
+        let o = c.process(STICKY, up(VK_RCONTROL), &e);
+        assert_eq!(o.event.map(|k| k.key), Some(Key::CtrlTap));
+    }
+
+    #[test]
+    fn ctrl_with_another_key_is_no_tap() {
+        let (mut c, e) = core(vec![]);
+        c.process(STICKY, down(VK_RCONTROL), &e);
+        c.process(STICKY, down(0x43), &e);
+        c.process(STICKY, up(0x43), &e);
+        assert_eq!(c.process(STICKY, up(VK_RCONTROL), &e).event, None);
+        // another key held first, then Ctrl: no tap either
+        c.process(STICKY, down(0x41), &e);
+        c.process(STICKY, down(VK_RCONTROL), &e);
+        c.process(STICKY, up(VK_RCONTROL), &e);
+        assert_eq!(c.process(STICKY, up(0x41), &e).event, None);
+    }
+
+    #[test]
+    fn a_chord_ctrl_or_a_disarmed_hook_gives_no_tap() {
+        let (mut c, e) = core(vec![]);
+        c.process(STICKY, down(VK_LCONTROL), &e);
+        assert_eq!(c.process(STICKY, up(VK_LCONTROL), &e).event, None);
+        c.process(FilterMode::Off, down(VK_RCONTROL), &e);
+        assert_eq!(c.process(FilterMode::Off, up(VK_RCONTROL), &e).event, None);
+        // Ctrl held from before the arm
+        let (mut c, e) = core(vec![VK_RCONTROL]);
+        assert_eq!(c.process(STICKY, up(VK_RCONTROL), &e).event, None);
     }
 
     #[test]
