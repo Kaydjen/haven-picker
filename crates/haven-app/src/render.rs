@@ -177,6 +177,8 @@ struct Render {
     menu_field: Option<(String, FieldGeom, f32)>,
     /// Where a press in the menu field's text started (byte offset), while the button is held.
     menu_anchor: Option<usize>,
+    /// The panel window fades in: when it started and for how long (ms).
+    fade: Option<(Instant, f32)>,
     /// When the picture needs a frame again without any request (caret blink, pin hover).
     wake: Option<Instant>,
     pinned: HashMap<u64, PinnedDraw>,
@@ -241,6 +243,7 @@ impl Render {
             pin_rect: None,
             menu_field: None,
             menu_anchor: None,
+            fade: None,
             wake: None,
             pinned: HashMap::new(),
             pinned_hidden: false,
@@ -469,6 +472,7 @@ impl Render {
         self.pin_rect = None;
         self.menu_field = None;
         self.menu_anchor = None;
+        self.fade = None;
         self.wake = None;
         self.set_list_side(false);
         self.animating = false;
@@ -1050,7 +1054,7 @@ impl Render {
         }
         self.drawn_to = active;
         committed |= self.frame_panel(b, &sv, dpi);
-        self.animating = animating;
+        self.animating = animating || self.fade.is_some();
         committed
     }
 
@@ -1099,16 +1103,41 @@ impl Render {
                 b.overlay.hide_panel();
                 self.panel_on = false;
             }
+            self.fade = None;
             return false;
         }
-        if frame.dirty.is_some() {
-            log(b.overlay.commit(Surface::Panel, None, 255), "commit panel");
+        if !self.panel_on {
+            self.fade = self.fade_in(dynv);
+        }
+        if frame.dirty.is_some() || self.fade.is_some() {
+            let alpha = self.fade_alpha();
+            log(b.overlay.commit(Surface::Panel, None, alpha), "commit panel");
             self.panel_on = true;
             return true;
         }
         false
     }
 
+    /// The panel window appears with a field: it fades in over `field_in_ms` (none with 0 or
+    /// when the panel carries only a message, a card or a list). The list appearing later is
+    /// not faded: the window is one, and fading it again would dim the field under it.
+    fn fade_in(&self, dynv: &DynView) -> Option<(Instant, f32)> {
+        let m = &self.theme;
+        let scale = if self.reduce_motion { m.reduce_motion_scale } else { 1.0 };
+        let ms = m.field_in_ms * scale;
+        (dynv.field.is_some() && ms >= 1.0).then(|| (Instant::now(), ms))
+    }
+
+    /// Window alpha of this frame; ends the fade when its time is up.
+    fn fade_alpha(&mut self) -> u8 {
+        let Some((t0, ms)) = self.fade else { return 255 };
+        let k = t0.elapsed().as_secs_f32() * 1000.0 / ms;
+        if k >= 1.0 {
+            self.fade = None;
+            return 255;
+        }
+        (k * 255.0).round().clamp(0.0, 255.0) as u8
+    }
 }
 
 fn min_instant(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
