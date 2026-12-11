@@ -1,15 +1,17 @@
 //! The text panel: search field with result rows, toast and result card, drawn by Slint's
 //! software renderer (no Slint event loop, no window system) into the buffer of `Surface::Panel`.
-//! Geometry is computed here in logical pixels and handed to the Slint component, so the card
-//! button rectangles for hit testing are known without asking Slint.
+//! Geometry is computed here in logical pixels and handed to the Slint component, so the hit
+//! rectangles (card buttons, pin button, rows) are known without asking Slint.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use haven_api::{CardView, DynView, PixelBuffer, Rect, SearchView, ToastKind, ToastView};
+use haven_api::{
+    CardView, DynView, FieldPlace, FieldView, PixelBuffer, Rect, SearchView, TextView, ToastKind,
+    ToastView,
+};
 use slint::platform::software_renderer::{
     MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
 };
@@ -21,13 +23,15 @@ use slint::{
 
 use crate::fonts::Fonts;
 use crate::icons::{self, IconSource};
+use crate::pin::{self, PinColours, PinState};
+use crate::rows::{self, Lru};
 use crate::theme::{Rgba, Theme};
 
 #[allow(clippy::all, clippy::pedantic, clippy::nursery, clippy::unwrap_used)]
 mod ui {
     slint::include_modules!();
 }
-use ui::{BtnData, Panel, RowData};
+use ui::{BtnData, Panel, RowData, SegData};
 
 const GAP: f32 = 8.0;
 const TOAST_H: f32 = 36.0;
@@ -38,6 +42,29 @@ const MAX_BUTTONS: usize = 3;
 const CLOSE: f32 = 28.0;
 /// The longest body of a card, in lines; the rest is cut (the log has it all).
 const MAX_BODY_LINES: usize = 8;
+/// Space between the field and a list below it / above it.
+pub const LIST_GAP_BELOW: f32 = 1.0;
+pub const LIST_GAP_ABOVE: f32 = 8.0;
+/// Padding inside the list, top and bottom each.
+pub const LIST_PAD: f32 = 6.0;
+/// Pin button: the clickable square and the icon in it.
+const PIN_BTN: f32 = 36.0;
+const PIN_ICON: f32 = 20.0;
+const PIN_RIGHT: f32 = 8.0;
+/// Icon tile of a result row.
+const ICON_TILE: f32 = 28.0;
+/// Caret blink: on for this long, then off for the same.
+const BLINK: Duration = Duration::from_millis(530);
+/// Icons kept decoded (visible rows only are decoded, the rest is evicted by use).
+pub const ICON_CACHE: usize = 64;
+
+pub const PIN_ID: &str = "haven:pin";
+pub const FIELD_ID: &str = "haven:field";
+/// Prefix of a result row region; the rest is the row index in the whole result list.
+pub const ROW_PREFIX: &str = "haven:row:";
+
+const TIP_PIN: &str = "Pin on top (Ctrl+P)";
+const TIP_UNPIN: &str = "Unpin";
 
 thread_local! {
     static NEXT_WINDOW: RefCell<Option<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(None) };
@@ -60,18 +87,51 @@ impl Platform for Backend {
     }
 }
 
+/// Side of the list and rows that fit, as decided by the placement (physical screen maths).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListSlot {
+    pub above: bool,
+    /// Rows that fit; the list shows at most this many.
+    pub rows: usize,
+}
+
+/// Text sizes of the field and the rows, logical pixels (the theme's font size is a factor on
+/// the default 13).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextSizes {
+    pub field: f32,
+    pub row: f32,
+    pub sub: f32,
+}
+
+pub fn text_sizes(theme: &Theme) -> TextSizes {
+    let k = (theme.font_size / 13.0).clamp(0.4, 4.0);
+    TextSizes {
+        field: theme.search_font_size * k,
+        row: 14.0 * k,
+        sub: 11.0 * k,
+    }
+}
+
 /// Where each block of the panel sits, logical pixels.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PanelLayout {
     pub width: f32,
     pub height: f32,
-    pub search: Option<(f32, f32)>,
+    /// Top of the field.
+    pub field_y: Option<f32>,
+    /// Top and height of the list.
+    pub list: Option<(f32, f32)>,
+    /// The list is above the field.
+    pub above: bool,
     pub toast_y: Option<f32>,
     /// Hit areas of a closable message, logical pixels: the whole message and its cross.
     pub toast_hits: Option<(Rect, Rect)>,
     pub card: Option<CardLayout>,
-    /// Rows shown (a window of the result list around the selected row).
+    /// Rows shown: a window of the result list (indices into `SearchView::rows`).
     pub rows_shown: std::ops::Range<usize>,
+    /// Top of the tooltip over the pin button.
+    pub tip_y: Option<f32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -89,7 +149,7 @@ use haven_api::{CLOSE_BUTTON as CLOSE_ID, OPEN_BUTTON as OPEN_ID};
 
 impl PanelLayout {
     pub fn is_empty(&self) -> bool {
-        self.search.is_none() && self.toast_y.is_none() && self.card.is_none()
+        self.field_y.is_none() && self.toast_y.is_none() && self.card.is_none()
     }
 
     /// Buffer size the platform should give the panel, physical pixels.
@@ -101,24 +161,37 @@ impl PanelLayout {
     }
 }
 
+/// Dynamic state of the field that is not in the view: pin hover and the way it is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct FieldLook {
+    /// Pointer is over the pin button.
+    pub pin_hover: bool,
+    /// Drawn as a pinned field: the focus (outline colour); the pin is filled.
+    pub pinned: Option<bool>,
+}
+
+/// Where the text of the field is, for turning a mouse position into a caret offset.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FieldGeom {
+    /// Visible text area, buffer pixels.
+    pub view: Rect,
+    /// How far the text is scrolled left, buffer pixels.
+    pub scroll: f32,
+}
+
 /// Result of one panel render.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PanelFrame {
     /// Whole buffer when something was drawn or cleared, `None` when nothing changed.
     pub dirty: Option<Rect>,
-    /// Hit rectangles of the card buttons in buffer pixels (empty without a card).
+    /// Hit rectangles in buffer pixels: card buttons, `haven:pin`, `haven:row:<i>`,
+    /// `haven:field` (empty when nothing is clickable). Later entries win.
     pub buttons: Vec<(String, Rect)>,
-}
-
-/// Number of rows of `search` that fit: the window around the selected row.
-fn rows_window(search: &SearchView, max: usize) -> std::ops::Range<usize> {
-    let n = search.rows.len();
-    if n <= max {
-        return 0..n;
-    }
-    let sel = search.selected.unwrap_or(0).min(n - 1);
-    let start = (sel + 1).saturating_sub(max);
-    start..start + max
+    /// The pin button, buffer pixels.
+    pub pin: Option<Rect>,
+    pub field: Option<FieldGeom>,
+    /// The picture changes by itself after this long (caret blink).
+    pub redraw_in: Option<Duration>,
 }
 
 fn wrap_lines(fonts: &Fonts, text: &str, px: f32, max_w: f32) -> usize {
@@ -142,25 +215,91 @@ fn wrap_lines(fonts: &Fonts, text: &str, px: f32, max_w: f32) -> usize {
     lines
 }
 
-/// Pure layout of the panel for a view (needs only font metrics).
+/// Rows of `search` shown now: `first..` limited by `max` (the setting / the room), moved so
+/// that the selected row is inside.
+fn rows_window(search: &SearchView, max: usize) -> std::ops::Range<usize> {
+    let n = search.rows.len();
+    let max = max.max(1).min(n);
+    let mut start = search.first.min(n - max);
+    if let Some(sel) = search.selected.filter(|s| *s < n) {
+        if sel < start {
+            start = sel;
+        } else if sel >= start + max {
+            start = sel + 1 - max;
+        }
+    }
+    start..start + max
+}
+
+fn tip_height(sizes: &TextSizes) -> f32 {
+    sizes.sub * 2.3
+}
+
+/// Pure layout of the panel for a view with the default list slot (below the field, all rows
+/// the view allows).
 pub fn layout(fonts: &Fonts, dynv: &DynView, theme: &Theme) -> PanelLayout {
+    layout_with(fonts, dynv, theme, None, false)
+}
+
+/// Pure layout with the list slot the placement decided and the tooltip state.
+pub fn layout_with(
+    fonts: &Fonts,
+    dynv: &DynView,
+    theme: &Theme,
+    slot: Option<ListSlot>,
+    tip: bool,
+) -> PanelLayout {
     let w = theme.search_width;
+    let sizes = text_sizes(theme);
     let mut y = 0.0;
     let mut out = PanelLayout {
         width: w,
         ..PanelLayout::default()
     };
-    if let Some(s) = &dynv.search {
-        let win = rows_window(s, theme.max_rows);
-        let n = win.len();
-        let h = if n == 0 {
-            theme.search_height + 2.0 * theme.search_padding
-        } else {
-            theme.search_padding + theme.search_height + 6.0 + n as f32 * theme.row_height + 6.0
-        };
-        out.search = Some((y, h));
-        out.rows_shown = win;
-        y += h + GAP;
+    // The field exists with the menu field and in direct search (a result list alone is not
+    // drawn: the list hangs off a field).
+    if dynv.field.is_some() || dynv.search.is_some() {
+        let mut list_h = None;
+        if let Some(s) = dynv.search.as_ref().filter(|s| !s.rows.is_empty()) {
+            let wanted = if s.max_rows == 0 {
+                theme.max_rows
+            } else {
+                s.max_rows
+            };
+            let fit = slot.map_or(wanted, |l| l.rows.min(wanted));
+            let win = rows_window(s, fit);
+            if fit > 0 && !win.is_empty() {
+                list_h = Some(2.0 * LIST_PAD + win.len() as f32 * theme.row_height);
+                out.rows_shown = win;
+            }
+        }
+        let above = slot.is_some_and(|l| l.above) && list_h.is_some();
+        out.above = above;
+        let mut field_y = 0.0;
+        if let Some(h) = list_h {
+            if above {
+                out.list = Some((0.0, h));
+                field_y = h + LIST_GAP_ABOVE;
+            } else {
+                out.list = Some((theme.search_height + LIST_GAP_BELOW, h));
+            }
+        }
+        out.field_y = Some(field_y);
+        y = field_y + theme.search_height;
+        if let Some((ly, lh)) = out.list.filter(|_| !above) {
+            y = ly + lh;
+        }
+        if tip {
+            if out.list.is_none() {
+                out.tip_y = Some(field_y + theme.search_height + 4.0);
+                y += 4.0 + tip_height(&sizes);
+            } else if above {
+                out.tip_y = Some(field_y - 4.0 - tip_height(&sizes));
+            } else {
+                out.tip_y = Some(field_y + theme.search_height + 4.0);
+            }
+        }
+        y += GAP;
     }
     if dynv.toast.is_some() {
         out.toast_y = Some(y);
@@ -210,6 +349,29 @@ fn colour(c: Rgba) -> slint::Color {
     slint::Color::from_argb_u8(c.a, c.r, c.g, c.b)
 }
 
+/// The colour with its alpha scaled by `k` (0..1).
+fn faded(c: Rgba, k: f32) -> Rgba {
+    Rgba {
+        a: (f32::from(c.a) * k.clamp(0.0, 1.0)).round() as u8,
+        ..c
+    }
+}
+
+fn image_of(pm: &tiny_skia::Pixmap) -> Image {
+    let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(pm.width(), pm.height());
+    buf.make_mut_bytes().copy_from_slice(pm.data());
+    Image::from_rgba8_premultiplied(buf)
+}
+
+/// Offsets where the text splits: the selection `(lo, hi)` and whether the caret is at its end.
+fn split_text(t: &TextView) -> (usize, usize, bool) {
+    let len = t.text.len();
+    let ok = |i: usize| i <= len && t.text.is_char_boundary(i);
+    let c = if ok(t.caret) { t.caret } else { len };
+    let a = if ok(t.anchor) { t.anchor } else { len };
+    (c.min(a), c.max(a), c > a)
+}
+
 pub struct PanelRenderer {
     fonts: Arc<Fonts>,
     icons: Box<dyn IconSource>,
@@ -218,10 +380,17 @@ pub struct PanelRenderer {
     rows: Rc<VecModel<RowData>>,
     buttons: Rc<VecModel<BtnData>>,
     scratch: Vec<PremultipliedRgbaColor>,
-    icon_cache: HashMap<(String, u32), Option<Image>>,
+    icon_cache: Lru<(String, u32), Option<Image>>,
+    pin_cache: Lru<(PinState, u32, [u8; 4]), Option<Image>>,
     scale: f32,
     size: (u32, u32),
     shown: bool,
+    slot: Option<ListSlot>,
+    look: FieldLook,
+    /// Last text of the field and when it changed (the caret stays on while typing).
+    last_text: Option<TextView>,
+    changed: Instant,
+    blink: bool,
 }
 
 impl PanelRenderer {
@@ -250,54 +419,209 @@ impl PanelRenderer {
             rows,
             buttons,
             scratch: Vec::new(),
-            icon_cache: HashMap::new(),
+            icon_cache: Lru::new(ICON_CACHE),
+            pin_cache: Lru::new(8),
             scale: 0.0,
             size: (0, 0),
             shown: false,
+            slot: None,
+            look: FieldLook::default(),
+            last_text: None,
+            changed: Instant::now(),
+            blink: true,
         })
     }
 
+    /// Side and size of the list as the placement decided (`None` = below, all rows).
+    pub fn set_slot(&mut self, slot: Option<ListSlot>) {
+        self.slot = slot;
+    }
+
+    pub fn set_pin_hover(&mut self, hover: bool) {
+        self.look.pin_hover = hover;
+    }
+
+    pub fn pin_hover(&self) -> bool {
+        self.look.pin_hover
+    }
+
+    /// Turns the caret blink off (solid caret), for snapshots.
+    pub fn set_blink(&mut self, on: bool) {
+        self.blink = on;
+    }
+
     pub fn layout(&self, dynv: &DynView, theme: &Theme) -> PanelLayout {
-        layout(&self.fonts, dynv, theme)
+        layout_with(&self.fonts, dynv, theme, self.slot, self.tip_wanted(dynv))
     }
 
-    fn row_icon(&mut self, key: &str, px: u32) -> Option<Image> {
-        if self.icon_cache.len() > 128 {
-            self.icon_cache.clear();
-        }
+    fn tip_wanted(&self, dynv: &DynView) -> bool {
+        self.look.pin_hover && dynv.field.as_ref().is_some_and(|f| f.can_pin)
+    }
+
+    /// Icon of a row: the file at `key` (absolute PNG path or a builtin name), the builtin app
+    /// icon when it is missing or broken. Decoded for visible rows only; at most
+    /// [`ICON_CACHE`] stay in memory.
+    fn row_icon(&mut self, key: Option<&str>, px: u32, tint: Rgba) -> Image {
+        let key = key.unwrap_or("builtin:app").to_owned();
         let icons = &*self.icons;
-        self.icon_cache
-            .entry((key.to_owned(), px))
-            .or_insert_with(|| {
-                let pm = icons::rasterize(&icons.load(key)?, px)?;
-                let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(pm.width(), pm.height());
-                buf.make_mut_bytes().copy_from_slice(pm.data());
-                Some(Image::from_rgba8_premultiplied(buf))
-            })
-            .clone()
+        let got = self
+            .icon_cache
+            .get_or_insert_with(&(key.clone(), px), || {
+                let pm = icons::rasterize(&icons.load(&key)?, px)?;
+                Some(image_of(&pm))
+            });
+        got.unwrap_or_else(|| {
+            self.icon_cache
+                .get_or_insert_with(&("builtin:app".to_owned(), px), || {
+                    let svg = icons::builtin("app")?;
+                    let mut pm = icons::fallback_tile(svg.as_bytes(), px)?;
+                    icons::tint(&mut pm, tint);
+                    icons::fade(&mut pm, 0.55);
+                    Some(image_of(&pm))
+                })
+                .unwrap_or_default()
+        })
     }
 
-    fn set_search(&mut self, s: &SearchView, theme: &Theme, lay: &PanelLayout, scale: f32) {
-        self.ui.set_query(SharedString::from(s.query.as_str()));
-        let scope = s.scope.clone().unwrap_or_default();
-        let scope_px = self
+    fn pin_image(&mut self, state: PinState, px: u32, theme: &Theme) -> Image {
+        let c = PinColours {
+            grey: theme.fg_dim,
+            pinned: faded(theme.pinned_icon, theme.pinned_icon_opacity),
+            cross: theme.accent,
+            cut: theme.search_bg,
+        };
+        let key = (state, px, [c.pinned.r, c.pinned.g, c.pinned.b, c.pinned.a]);
+        self.pin_cache
+            .get_or_insert_with(&key, || pin::draw(px, state, &c).map(|pm| image_of(&pm)))
+            .unwrap_or_default()
+    }
+
+    fn set_field(
+        &mut self,
+        f: &FieldView,
+        theme: &Theme,
+        sizes: &TextSizes,
+        lay: &PanelLayout,
+        scale: f32,
+    ) -> FieldGeom {
+        let y = lay.field_y.unwrap_or(0.0);
+        let (outline, outline_w, radius) = match self.look.pinned {
+            Some(focused) => (
+                faded(
+                    if focused {
+                        theme.pinned_outline
+                    } else {
+                        theme.pinned_outline_unfocused
+                    },
+                    theme.pinned_outline_opacity,
+                ),
+                theme.pinned_outline_width,
+                theme.pinned_radius,
+            ),
+            None => (theme.border, 1.0, theme.search_radius),
+        };
+        let (lo, hi, after) = split_text(&f.text);
+        let t = &f.text.text;
+        let shows_pin = f.can_pin || self.look.pinned.is_some();
+        let pin_img = shows_pin.then(|| {
+            let state = match (self.look.pinned, self.look.pin_hover) {
+                (Some(_), true) => PinState::PinnedHover,
+                (Some(_), false) => PinState::Pinned,
+                (None, _) => PinState::Idle,
+            };
+            self.pin_image(state, (PIN_ICON * scale).round() as u32, theme)
+        });
+        // caret
+        let now = Instant::now();
+        if self.last_text.as_ref() != Some(&f.text) {
+            self.last_text = Some(f.text.clone());
+            self.changed = now;
+        }
+        let phase = (now - self.changed).as_millis() / BLINK.as_millis().max(1);
+        let caret_on = f.active && (!self.blink || phase % 2 == 0);
+
+        let ui = &self.ui;
+        ui.set_field_y(y);
+        ui.set_field_h(theme.search_height);
+        ui.set_field_r(radius);
+        ui.set_field_outline(colour(outline));
+        ui.set_field_outline_w(outline_w);
+        ui.set_field_pad(theme.search_padding);
+        ui.set_t_pre(SharedString::from(&t[..lo]));
+        ui.set_t_sel(SharedString::from(&t[lo..hi]));
+        ui.set_t_post(SharedString::from(&t[hi..]));
+        ui.set_caret_after_sel(after);
+        ui.set_caret_on(caret_on);
+        ui.set_placeholder(SharedString::from(theme.placeholder_text.as_str()));
+        ui.set_c_placeholder(colour(theme.placeholder));
+        ui.set_c_selection(colour(theme.accent.with_alpha_f(0.35)));
+        ui.set_c_highlight(colour(theme.highlight));
+        ui.set_text_px(sizes.field);
+        ui.set_text_weight(i32::from(theme.font_weight));
+        ui.set_show_pin(shows_pin);
+        ui.set_pin_size(PIN_ICON);
+        if let Some(img) = pin_img {
+            ui.set_pin_icon(img);
+        }
+        // geometry of the text for mouse selection (same maths as the Slint scroll)
+        let pin_w = if shows_pin { PIN_ICON + 14.0 } else { 14.0 };
+        let view_w = lay.width - theme.search_padding - pin_w;
+        let caret_x = self
             .fonts
-            .measure(&scope, theme.search_font_size * 0.85, false);
-        self.ui.set_scope(SharedString::from(scope.as_str()));
-        self.ui.set_scope_w(scope_px);
-        let icon_px = (20.0 * scale).round() as u32;
+            .measure(&t[..if after { hi } else { lo }], sizes.field, false);
+        let scroll = (caret_x + 2.0 - view_w).max(0.0);
+        FieldGeom {
+            view: Rect::new(
+                theme.search_padding * scale,
+                y * scale,
+                view_w * scale,
+                theme.search_height * scale,
+            ),
+            scroll: scroll * scale,
+        }
+    }
+
+    fn set_list(
+        &mut self,
+        s: &SearchView,
+        theme: &Theme,
+        sizes: &TextSizes,
+        lay: &PanelLayout,
+        scale: f32,
+    ) {
+        let Some((y, h)) = lay.list else { return };
+        self.ui.set_show_list(true);
+        self.ui.set_list_y(y);
+        self.ui.set_list_h(h);
+        self.ui.set_list_pad(LIST_PAD);
+        self.ui.set_row_h(theme.row_height);
+        self.ui.set_row_px(sizes.row);
+        self.ui.set_sub_px(sizes.sub);
+        self.ui.set_icon_px(ICON_TILE);
+        let px = (ICON_TILE * scale).round() as u32;
         let mut data = Vec::new();
         for i in lay.rows_shown.clone() {
             let r = &s.rows[i];
-            let icon = r.icon.as_deref().and_then(|k| self.row_icon(k, icon_px));
+            let icon = self.row_icon(r.icon.as_deref(), px, theme.fg_dim);
+            let segs: Vec<SegData> = rows::segments(&r.title, &s.query)
+                .into_iter()
+                .map(|(text, hit)| SegData {
+                    text: SharedString::from(text),
+                    hit,
+                })
+                .collect();
             data.push(RowData {
-                title: SharedString::from(r.title.as_str()),
+                segs: ModelRc::from(Rc::new(VecModel::from(segs))),
                 sub: SharedString::from(r.subtitle.as_deref().unwrap_or("")),
-                has_icon: icon.is_some(),
-                icon: icon.unwrap_or_default(),
+                icon,
                 selected: s.selected == Some(i),
                 dim: r.dim,
+                new: r.new,
             });
+        }
+        if lay.above {
+            // the best row sits next to the field, which is below the list
+            data.reverse();
         }
         self.rows.set_vec(data);
     }
@@ -343,6 +667,12 @@ impl PanelRenderer {
 
     fn set_theme(&self, theme: &Theme) {
         let ui = &self.ui;
+        let family = if theme.font_family.is_empty() {
+            self.fonts.family()
+        } else {
+            theme.font_family.as_str()
+        };
+        ui.set_font(SharedString::from(family));
         ui.set_c_raised(colour(theme.bg));
         ui.set_c_border(colour(theme.border));
         ui.set_c_field(colour(theme.search_bg));
@@ -355,8 +685,6 @@ impl PanelRenderer {
         ui.set_radius(theme.search_radius);
         ui.set_pad(theme.search_padding);
         ui.set_font_px(theme.search_font_size);
-        ui.set_field_h(theme.search_height);
-        ui.set_row_h(theme.row_height);
     }
 
     /// Draws the panel for `dynv` into `buf` (premultiplied BGRA, sized from [`layout`]).
@@ -367,7 +695,7 @@ impl PanelRenderer {
         scale: f32,
         buf: &mut PixelBuffer<'_>,
     ) -> PanelFrame {
-        let lay = layout(&self.fonts, dynv, theme);
+        let lay = self.layout(dynv, theme);
         if lay.is_empty() {
             let dirty = self.shown.then(|| {
                 for y in 0..buf.height as usize {
@@ -376,9 +704,10 @@ impl PanelRenderer {
                 Rect::new(0.0, 0.0, buf.width as f32, buf.height as f32)
             });
             self.shown = false;
+            self.last_text = None;
             return PanelFrame {
                 dirty,
-                buttons: Vec::new(),
+                ..PanelFrame::default()
             };
         }
         if (self.scale - scale).abs() > f32::EPSILON {
@@ -394,11 +723,48 @@ impl PanelRenderer {
             self.size = (buf.width, buf.height);
         }
         self.set_theme(theme);
-        self.ui.set_show_search(lay.search.is_some());
-        if let (Some((y, h)), Some(s)) = (lay.search, &dynv.search) {
-            self.ui.set_search_y(y);
-            self.ui.set_search_h(h);
-            self.set_search(s, theme, &lay, scale);
+        let sizes = text_sizes(theme);
+        let mut frame = PanelFrame::default();
+        // The field: the menu field, or one made from the query for direct search.
+        let direct;
+        let field = match (&dynv.field, &dynv.search) {
+            (Some(f), _) => Some(f),
+            (None, Some(s)) => {
+                direct = FieldView {
+                    text: TextView {
+                        text: s.query.clone(),
+                        caret: s.query.len(),
+                        anchor: s.query.len(),
+                    },
+                    active: true,
+                    place: FieldPlace::TopThird,
+                    can_pin: false,
+                };
+                Some(&direct)
+            }
+            (None, None) => None,
+        };
+        self.ui.set_show_field(lay.field_y.is_some());
+        self.ui.set_show_list(false);
+        self.ui.set_show_tip(false);
+        if let (Some(f), Some(_)) = (field, lay.field_y) {
+            frame.field = Some(self.set_field(f, theme, &sizes, &lay, scale));
+            if let Some(s) = &dynv.search {
+                self.set_list(s, theme, &sizes, &lay, scale);
+            }
+            if let Some(ty) = lay.tip_y {
+                let text = if self.look.pinned.is_some() {
+                    TIP_UNPIN
+                } else {
+                    TIP_PIN
+                };
+                self.ui.set_show_tip(true);
+                self.ui.set_tip_y(ty);
+                self.ui.set_tip_text(SharedString::from(text));
+                self.ui
+                    .set_tip_w(self.fonts.measure(text, sizes.sub * 1.1, false) + 20.0);
+                self.ui.set_sub_px(sizes.sub);
+            }
         }
         self.ui.set_show_toast(lay.toast_y.is_some());
         if let (Some(y), Some(t)) = (lay.toast_y, &dynv.toast) {
@@ -431,6 +797,37 @@ impl PanelRenderer {
         self.shown = true;
         let px = |r: &Rect| Rect::new(r.x * scale, r.y * scale, r.w * scale, r.h * scale);
         let mut buttons: Vec<(String, Rect)> = Vec::new();
+        if let (Some(fy), Some(f)) = (lay.field_y, field) {
+            if self.look.pinned.is_some() || f.can_pin {
+                frame.pin = Some(px(&Rect::new(
+                    lay.width - PIN_RIGHT - PIN_BTN,
+                    fy + (theme.search_height - PIN_BTN) / 2.0,
+                    PIN_BTN,
+                    PIN_BTN,
+                )));
+            }
+            if let Some(g) = &frame.field {
+                buttons.push((FIELD_ID.to_owned(), g.view));
+            }
+            if let Some(r) = frame.pin {
+                buttons.push((PIN_ID.to_owned(), r));
+            }
+        }
+        if let Some((ly, _)) = lay.list {
+            let n = lay.rows_shown.len();
+            for (k, i) in lay.rows_shown.clone().enumerate() {
+                let slot = if lay.above { n - 1 - k } else { k };
+                buttons.push((
+                    format!("{ROW_PREFIX}{i}"),
+                    px(&Rect::new(
+                        LIST_PAD,
+                        ly + LIST_PAD + slot as f32 * theme.row_height,
+                        lay.width - 2.0 * LIST_PAD,
+                        theme.row_height,
+                    )),
+                ));
+            }
+        }
         if let Some((all, cross)) = &lay.toast_hits {
             // later entries win: the cross is on top of the message
             buttons.push((OPEN_ID.to_owned(), px(all)));
@@ -440,9 +837,113 @@ impl PanelRenderer {
             buttons.extend(c.buttons.iter().map(|(id, r)| (id.clone(), px(r))));
             buttons.push((CLOSE_ID.to_owned(), px(&c.close)));
         }
-        PanelFrame {
-            dirty: Some(Rect::new(0.0, 0.0, buf.width as f32, buf.height as f32)),
-            buttons,
+        frame.dirty = Some(Rect::new(0.0, 0.0, buf.width as f32, buf.height as f32));
+        frame.buttons = buttons;
+        if self.blink && field.is_some_and(|f| f.active) {
+            let t = self.changed.elapsed().as_millis() % BLINK.as_millis().max(1);
+            frame.redraw_in = Some(BLINK.saturating_sub(Duration::from_millis(t as u64)));
         }
+        frame
+    }
+
+    /// Byte offset in `text` under `x` pixels (buffer pixels) from the start of the text, scroll
+    /// included; for mouse selection in the field.
+    pub fn hit_offset(&self, text: &str, x: f32, theme: &Theme, scale: f32) -> usize {
+        let px = text_sizes(theme).field;
+        let target = x / scale.max(0.01);
+        let mut acc = 0.0;
+        for (i, c) in text.char_indices() {
+            let a = self.fonts.advance(c, px, false);
+            if target < acc + a / 2.0 {
+                return i;
+            }
+            acc += a;
+        }
+        text.len()
+    }
+
+    /// How the field is drawn (pinned look, pin hover); see [`FieldLook`].
+    pub fn set_look(&mut self, look: FieldLook) {
+        self.look = look;
+    }
+}
+
+/// Size of a pinned field window, physical pixels.
+pub fn field_size_px(theme: &Theme, scale: f32) -> (u32, u32) {
+    (
+        (theme.search_width * scale).ceil() as u32,
+        (theme.search_height * scale).ceil() as u32,
+    )
+}
+
+/// One text field drawn alone (for the windows of pinned fields): outline by focus, filled pin
+/// button, no list. The window is [`field_size_px`] large.
+pub struct FieldRenderer {
+    inner: PanelRenderer,
+}
+
+/// Result of drawing one pinned field.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FieldFrame {
+    /// The buffer was redrawn (whole).
+    pub dirty: Option<Rect>,
+    /// Hit rectangle of the pin button (click = unpin), buffer pixels.
+    pub pin: Option<Rect>,
+    pub text: Option<FieldGeom>,
+    /// The picture changes by itself after this long (caret blink).
+    pub redraw_in: Option<Duration>,
+}
+
+impl FieldRenderer {
+    pub fn new(
+        fonts: Arc<Fonts>,
+        icons: Box<dyn IconSource>,
+    ) -> Result<Self, slint::PlatformError> {
+        Ok(Self {
+            inner: PanelRenderer::new(fonts, icons)?,
+        })
+    }
+
+    /// Turns the caret blink off (solid caret), for snapshots.
+    pub fn set_blink(&mut self, on: bool) {
+        self.inner.set_blink(on);
+    }
+
+    /// Draws `text` into `buf` (size from [`field_size_px`]). `focused` picks the outline and
+    /// shows the caret; `pin_hover` draws the crossed pin.
+    pub fn render_field(
+        &mut self,
+        text: &TextView,
+        focused: bool,
+        pin_hover: bool,
+        theme: &Theme,
+        scale: f32,
+        buf: &mut PixelBuffer<'_>,
+    ) -> FieldFrame {
+        self.inner.set_look(FieldLook {
+            pin_hover,
+            pinned: Some(focused),
+        });
+        let dynv = DynView {
+            field: Some(FieldView {
+                text: text.clone(),
+                active: focused,
+                place: FieldPlace::OverWheel,
+                can_pin: false,
+            }),
+            ..DynView::default()
+        };
+        let f = self.inner.render(&dynv, theme, scale, buf);
+        FieldFrame {
+            dirty: f.dirty,
+            pin: f.pin,
+            text: f.field,
+            redraw_in: f.redraw_in,
+        }
+    }
+
+    /// Caret offset for a click `x` buffer pixels from the start of the text (scroll added).
+    pub fn hit_offset(&self, text: &str, x: f32, theme: &Theme, scale: f32) -> usize {
+        self.inner.hit_offset(text, x, theme, scale)
     }
 }

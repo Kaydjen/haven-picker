@@ -273,8 +273,9 @@ fn panel_search_and_toast_stack_without_overlap() {
         ..DynView::default()
     };
     let lay = p.layout(&d, &th);
-    let (sy, sh) = lay.search.expect("search block");
-    assert!(lay.toast_y.expect("toast") >= sy + sh);
+    let (ly, lh) = lay.list.expect("list block");
+    assert!(lay.field_y.expect("field") < ly);
+    assert!(lay.toast_y.expect("toast") >= ly + lh);
     assert_eq!(lay.rows_shown.len(), th.max_rows);
     assert!(lay.rows_shown.contains(&9), "the selected row is in view");
     let (w, h) = lay.size_px(1.0);
