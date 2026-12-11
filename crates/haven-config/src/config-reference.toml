@@ -322,7 +322,7 @@
 # fill_alpha = 1.0
 #   How solid the items are: 1 = fully solid, 0 = see-through. Range 0 to 1.
 #   Lower it to see what lies behind the wheel.
-#   (veil_opacity is gone: the screen is never dimmed. Setting it gives a warning.)
+#   (The old veil_opacity is gone: the screen is never dimmed.)
 
 # ---- animation: [theme.motion] ----
 [theme.motion]

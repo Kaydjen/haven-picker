@@ -72,7 +72,6 @@ pub const THEME_SECTIONS: &[(&str, &[&str])] = &[
             "shadow_radius",
             "shadow_alpha",
             "fill_alpha",
-            "veil_opacity",
         ],
     ),
     (

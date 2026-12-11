@@ -125,14 +125,6 @@ fn theme(t: &mut ThemeConfig, scope: &Scope, path: &str, issues: &mut Vec<Issue>
             "colour must look like `#rrggbb` or `#rrggbbaa`; the token is ignored",
         ));
     }
-    if t.effect.remove("veil_opacity").is_some() {
-        issues.push(Issue::warning(
-            IssueKind::Range,
-            scope.clone(),
-            format!("{path}.effect.veil_opacity"),
-            "the screen is no longer dimmed behind a menu; this setting is no longer used",
-        ));
-    }
     for key in ["shadow_alpha", "fill_alpha"] {
         let ok = t
             .effect
