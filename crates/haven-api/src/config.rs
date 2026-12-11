@@ -247,6 +247,18 @@ pub const DEFAULT_MAX_ROWS: u32 = 8;
 /// Plugin id that sorts first in the result list by default.
 pub const LAUNCHER_PLUGIN: &str = "launcher";
 
+/// Where the field of the direct search opens on the pointer's monitor.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DirectPosition {
+    /// Centre of the top third.
+    #[default]
+    Top,
+    /// Middle of the screen.
+    #[serde(alias = "center")]
+    Centre,
+}
+
 /// `[search]`: the field and its result list.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -258,6 +270,8 @@ pub struct SearchConfig {
     pub max_rows: u32,
     /// Hotkey that opens the field with no wheel; empty turns it off.
     pub direct_hotkey: String,
+    /// Where the direct search field opens.
+    pub direct_position: DirectPosition,
 }
 
 impl Default for SearchConfig {
@@ -266,6 +280,7 @@ impl Default for SearchConfig {
             plugin_order: Vec::new(),
             max_rows: DEFAULT_MAX_ROWS,
             direct_hotkey: DEFAULT_DIRECT_HOTKEY.to_owned(),
+            direct_position: DirectPosition::Top,
         }
     }
 }

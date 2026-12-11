@@ -28,6 +28,8 @@ pub enum FieldPlace {
     BelowWheel,
     /// Centre of the top third of the pointer's monitor (direct search).
     TopThird,
+    /// Middle of the pointer's monitor (direct search, `direct_position = "centre"`).
+    Centre,
 }
 
 /// The menu field as drawn now.

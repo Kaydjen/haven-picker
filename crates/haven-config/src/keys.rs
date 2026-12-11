@@ -8,7 +8,7 @@ pub const TOP: &[&str] = &[
     "version", "tuning", "theme", "menus", "apps", "plugins", "search",
 ];
 /// Keys accepted in this table.
-pub const SEARCH: &[&str] = &["plugin_order", "max_rows", "direct_hotkey"];
+pub const SEARCH: &[&str] = &["plugin_order", "max_rows", "direct_hotkey", "direct_position"];
 /// Keys accepted in this table.
 pub const TUNING: &[&str] = &[
     "dead_zone",

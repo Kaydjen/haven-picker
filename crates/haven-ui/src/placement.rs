@@ -58,8 +58,9 @@ pub fn place(i: &PlaceInput) -> Placed {
         FieldPlace::OverWheel => i.centre.y - h / 2.0,
         FieldPlace::BelowWheel => i.centre.y + i.wheel_extent + i.wheel_gap,
         FieldPlace::TopThird => i.work.y + i.work.h / 6.0 - h / 2.0,
+        FieldPlace::Centre => i.work.y + i.work.h / 2.0 - h / 2.0,
     };
-    let x = if i.place == FieldPlace::TopThird {
+    let x = if matches!(i.place, FieldPlace::TopThird | FieldPlace::Centre) {
         clamp(i.work.x + (i.work.w - w) / 2.0, i.work.x, i.work.right() - w)
     } else {
         x

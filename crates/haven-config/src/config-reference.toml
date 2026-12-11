@@ -716,5 +716,10 @@
 #   How many rows of the list are visible at once; the list scrolls. Range 1 to 50.
 
 # direct_hotkey = "Win+`"
-#   Opens the field alone, without the wheel, in the top third of the screen where the
-#   pointer is. Written like the "hotkey" of a menu. Empty text turns it off.
+#   Opens the field alone, without the wheel, on the screen where the pointer is.
+#   Written like the "hotkey" of a menu. Empty text turns it off.
+
+# direct_position = "top"
+#   Where that field opens: "top" = the middle of the top third of the screen,
+#   "centre" = the middle of the screen. The field always opens at the same place;
+#   the wheel opens where its menu's "position" says.

@@ -698,12 +698,13 @@ fn search_section_has_defaults_and_is_validated() {
     assert_eq!(cfg.search.direct_hotkey, "Win+`");
     assert_eq!(cfg.search.plugin_order, Vec::<String>::new());
     let text = format!(
-        "[search]\nplugin_order = [\"b\", \"a\"]\nmax_rows = 0\ndirect_hotkey = \"Ctrl+Alt+F\"\n{}",
+        "[search]\nplugin_order = [\"b\", \"a\"]\nmax_rows = 0\ndirect_hotkey = \"Ctrl+Alt+F\"\ndirect_position = \"center\"\n{}",
         menu_with(4, "")
     );
     let (cfg, issues) = ok(&text);
     assert_eq!(cfg.search.plugin_order, vec!["b", "a"]);
     assert_eq!(cfg.search.direct_hotkey, "Ctrl+Alt+F");
+    assert_eq!(cfg.search.direct_position, haven_api::config::DirectPosition::Centre);
     assert_eq!(cfg.search.max_rows, 8, "out of range: the default");
     assert!(issues.iter().any(|i| i.path == "search.max_rows"), "{issues:?}");
 }

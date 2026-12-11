@@ -595,7 +595,10 @@ impl State {
             return None;
         }
         let place = match (self.m.kind, self.m.mode) {
-            (Kind::Direct, _) => FieldPlace::TopThird,
+            (Kind::Direct, _) => match self.config.search.direct_position {
+                haven_api::config::DirectPosition::Top => FieldPlace::TopThird,
+                haven_api::config::DirectPosition::Centre => FieldPlace::Centre,
+            },
             (Kind::Wheel, MenuMode::Search) if !self.m.field_below => FieldPlace::OverWheel,
             (Kind::Wheel, _) => FieldPlace::BelowWheel,
         };

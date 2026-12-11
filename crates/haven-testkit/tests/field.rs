@@ -605,6 +605,17 @@ fn row_keys_pass_the_action_variant() {
 // ---- direct search ----
 
 #[test]
+fn direct_search_field_can_open_in_the_middle_of_the_screen() {
+    let mut cfg = std_config();
+    cfg.search.direct_position = haven_api::config::DirectPosition::Centre;
+    let mut s = Sim::with_config(Capabilities::default(), cfg, 1.0);
+    s.press("haven:search");
+    s.release("haven:search");
+    let f = s.view().dynamic.field.expect("field");
+    assert_eq!(f.place, FieldPlace::Centre);
+}
+
+#[test]
 fn direct_search_opens_only_the_field_and_an_emptied_field_stays() {
     let mut s = sim();
     s.press("haven:search");

@@ -358,7 +358,12 @@ impl State {
         };
         let field_at = Point::new(
             monitor.rect.x + monitor.rect.w / 2.0,
-            monitor.rect.y + monitor.rect.h / 6.0,
+            monitor.rect.y
+                + monitor.rect.h
+                    * match self.config.search.direct_position {
+                        haven_api::config::DirectPosition::Top => 1.0 / 6.0,
+                        haven_api::config::DirectPosition::Centre => 0.5,
+                    },
         );
         self.search_reset();
         self.m = Machine {
