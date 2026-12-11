@@ -72,7 +72,7 @@ fn main() {
     closed.dynamic.mode = ViewMode::Closed;
     let mut open = Vec::new();
     let mut open_frames = 0;
-    for run in 0..25u64 {
+    for run in 0..30u64 {
         let t0 = 100_000 + run * 10_000;
         wheel.frame(&closed, t0 - 1, &mut buf.pixel_buffer());
         let mut t = 0;

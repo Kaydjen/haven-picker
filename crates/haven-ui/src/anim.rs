@@ -1,31 +1,17 @@
 //! Animation as pure functions of time. The view carries targets only; this module turns
-//! `(targets, now_ms)` into the visual values of one frame (Q26): open = fade + sector stagger +
-//! a small radial inward offset (no whole-wheel scaling), hot pop and colour transition, flash on
-//! select, fade-out on close. The caller passes the clock; nothing here reads one.
+//! `(targets, now_ms)` into the visual values of one frame: open = the whole wheel grows from
+//! `open_scale` to 1 while it fades in (no per-sector stagger), the hot cell lifts, the wheel fades
+//! out and back when the field takes the keyboard, flash on select, fade-out on close. The caller
+//! passes the clock; nothing here reads one.
 
 use haven_api::{DynView, ViewMode};
 
 use crate::theme::{Easing, Theme};
 
-/// Stagger between neighbouring sectors, milliseconds.
-pub const STAGGER_STEP_MS: f32 = 14.0;
-/// The whole stagger (delay of the last sector) never exceeds this.
-pub const STAGGER_CAP_MS: f32 = 60.0;
-/// Radial offset at the start of the open animation, logical pixels, inward.
-pub const OPEN_OFFSET_PX: f32 = 10.0;
-/// Pop of the hot slot outward, logical pixels (baked into the hot layer).
-pub const HOT_POP_PX: f32 = 6.0;
+/// Share of the lifted cell size added at full lift (1.04 at `hot = 1`).
+pub const LIFT_GROW: f32 = 0.04;
 const FLASH_RISE_MS: f32 = 45.0;
 const FLASH_HOLD: f32 = 0.55;
-
-/// Delay between sectors for `n` slots: `min(14, 60 / (n - 1))`.
-pub fn stagger_step(n: usize) -> f32 {
-    if n <= 1 {
-        0.0
-    } else {
-        STAGGER_STEP_MS.min(STAGGER_CAP_MS / (n - 1) as f32)
-    }
-}
 
 /// Easing curve value for `t` in `[0, 1]`.
 pub fn ease(e: Easing, t: f32) -> f32 {
@@ -55,23 +41,48 @@ fn bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
     at(y1, y2, f32::midpoint(lo, hi))
 }
 
+/// Accent line on the outer edge of the hot cell.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Accent {
+    #[default]
+    None,
+    /// Grows from the middle of the cell with the pointer's progress (`0..=1`).
+    Grow(f32),
+    /// The slot was chosen: full length, thicker, brighter.
+    Fire,
+}
+
+/// Scale of the lifted cell at lift amount `hot` (`0..=1`).
+pub fn lift_scale(hot: f32) -> f32 {
+    1.0 + LIFT_GROW * hot.clamp(0.0, 1.0)
+}
+
+/// Whole-wheel scale during the open animation: `from` at `open = 0`, 1 at `open = 1`.
+pub fn open_scale_at(from: f32, open: f32) -> f32 {
+    from + (1.0 - from) * open.clamp(0.0, 1.0)
+}
+
 /// Visual values of one slot for one frame.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct SlotAnim {
     /// Opacity of the whole sector, `0..=1`.
     pub alpha: f32,
-    /// Remaining inward offset as a fraction of [`OPEN_OFFSET_PX`], `1` at the start, `0` at rest.
-    pub inward: f32,
-    /// Hot look amount, `0..=1`: cross-fade between the normal and the hot layer.
+    /// Lift amount, `0..=1`: 0 = resting cell, 1 = fully lifted (moved out and larger).
     pub hot: f32,
     /// Flash amount, `0..=1`.
     pub flash: f32,
+    pub accent: Accent,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct AnimFrame {
     pub slots: Vec<SlotAnim>,
     pub hub_alpha: f32,
+    /// Progress of the open animation, `0..=1` (eased); 1 = at rest.
+    pub open: f32,
+    /// Opacity of the whole wheel window: 1 when the wheel is shown, less while it fades for
+    /// the field.
+    pub fade: f32,
     /// Nothing is shown (closed).
     pub closed: bool,
     /// Something still moves: the caller keeps ticking until this is false.
@@ -85,12 +96,18 @@ impl AnimFrame {
             slots: (0..n)
                 .map(|i| SlotAnim {
                     alpha: 1.0,
-                    inward: 0.0,
                     hot: if hot == Some(i) { 1.0 } else { 0.0 },
                     flash: 0.0,
+                    accent: if hot == Some(i) {
+                        Accent::Grow(1.0)
+                    } else {
+                        Accent::None
+                    },
                 })
                 .collect(),
             hub_alpha: 1.0,
+            open: 1.0,
+            fade: 1.0,
             closed: false,
             animating: false,
         }
@@ -127,7 +144,9 @@ impl Tween {
     }
 
     fn running(&self, now: u64, dur: f32) -> bool {
-        dur > 0.0 && ((now.saturating_sub(self.t0)) as f32) < dur
+        dur > 0.0
+            && (self.to - self.from).abs() > f32::EPSILON
+            && ((now.saturating_sub(self.t0)) as f32) < dur
     }
 }
 
@@ -137,8 +156,8 @@ pub struct Animator {
     phase: Phase,
     hot: Vec<Tween>,
     flash_t0: Option<u64>,
-    /// Search mode began here: the panel takes the wheel's place and the wheel fades out.
-    search_t0: Option<u64>,
+    /// Opacity of the wheel for the field: eased towards 1 (wheel shown) or 0.
+    fade: Tween,
     flash_ms: f32,
 }
 
@@ -154,7 +173,11 @@ impl Animator {
             phase: Phase::Closed,
             hot: Vec::new(),
             flash_t0: None,
-            search_t0: None,
+            fade: Tween {
+                from: 1.0,
+                to: 1.0,
+                t0: 0,
+            },
             flash_ms: 110.0,
         }
     }
@@ -168,7 +191,11 @@ impl Animator {
         self.phase = Phase::Closed;
         self.hot.clear();
         self.flash_t0 = None;
-        self.search_t0 = None;
+        self.fade = Tween {
+            from: 1.0,
+            to: 1.0,
+            t0: 0,
+        };
     }
 
     /// Marks the level as shown at rest with slot `hot` lit (a parent wheel in the trail), so
@@ -204,7 +231,8 @@ impl Animator {
         };
         let open_ms = theme.open_ms * k;
         let close_ms = theme.close_ms * k;
-        let hover_ms = theme.hover_ms * k;
+        let lift_ms = theme.lift_ms * k;
+        let fade_ms = theme.fade_ms * k;
         let e = theme.easing;
 
         // Phase transitions.
@@ -230,6 +258,8 @@ impl Animator {
             return AnimFrame {
                 slots: vec![SlotAnim::default(); n],
                 hub_alpha: 0.0,
+                open: 0.0,
+                fade: 0.0,
                 closed: true,
                 animating: false,
             };
@@ -261,23 +291,45 @@ impl Animator {
                     t0: now_ms,
                 };
             } else if (t.to - to).abs() > f32::EPSILON {
-                let cur = t.at(now_ms, hover_ms, e);
+                let cur = t.at(now_ms, lift_ms, e);
                 *t = Tween {
                     from: cur,
                     to,
                     t0: now_ms,
                 };
             }
-            animating |= t.running(now_ms, hover_ms);
+            animating |= t.running(now_ms, lift_ms);
         }
 
-        // Open / closing envelope per slot.
-        let step = stagger_step(n) * k;
-        let last_delay = step * n.saturating_sub(1) as f32;
-        let slot_dur = (open_ms - last_delay).max(1.0);
-        let mut slots = Vec::with_capacity(n);
-        let (open_t, closing_q) = match self.phase {
-            Phase::Open { t0 } => (now_ms.saturating_sub(t0) as f32, None),
+        // Wheel visibility for the field.
+        let fade_to = if view.wheel_visible { 1.0 } else { 0.0 };
+        if fresh {
+            self.fade = Tween {
+                from: fade_to,
+                to: fade_to,
+                t0: now_ms,
+            };
+        } else if (self.fade.to - fade_to).abs() > f32::EPSILON {
+            self.fade = Tween {
+                from: self.fade.at(now_ms, fade_ms, e),
+                to: fade_to,
+                t0: now_ms,
+            };
+        }
+        animating |= self.fade.running(now_ms, fade_ms);
+        let fade = self.fade.at(now_ms, fade_ms, e);
+
+        // Open / closing envelope.
+        let (open, closing_q) = match self.phase {
+            Phase::Open { t0 } => {
+                let t = now_ms.saturating_sub(t0) as f32;
+                if open_ms > 0.0 && t < open_ms {
+                    animating = true;
+                    (ease(e, t / open_ms), None)
+                } else {
+                    (1.0, None)
+                }
+            }
             Phase::Closing { t0 } => {
                 let q = if close_ms <= 0.0 {
                     1.0
@@ -285,45 +337,26 @@ impl Animator {
                     now_ms.saturating_sub(t0) as f32 / close_ms
                 };
                 // The wheel was fully open when the choice was made.
-                (open_ms + 1.0, Some(q.clamp(0.0, 1.0)))
+                (1.0, Some(q.clamp(0.0, 1.0)))
             }
-            Phase::Settled => (1.0e9, None),
-            Phase::Closed => (0.0, None),
+            Phase::Settled | Phase::Closed => (1.0, None),
         };
-        if open_ms > 0.0 && open_t < open_ms {
-            animating = true;
-        }
-        if view.mode == ViewMode::Search {
-            self.search_t0.get_or_insert(now_ms);
-        } else {
-            self.search_t0 = None;
-        }
-        let search_k = self.search_t0.map(|t0| {
-            let q = if close_ms <= 0.0 {
-                1.0
-            } else {
-                (now_ms.saturating_sub(t0) as f32 / close_ms).clamp(0.0, 1.0)
-            };
-            if q < 1.0 {
-                animating = true;
-            }
-            1.0 - ease(e, q)
-        });
         let flash_t = self.flash_t0.map(|t0| now_ms.saturating_sub(t0) as f32);
+        let mut slots = Vec::with_capacity(n);
         for i in 0..n {
-            let (alpha, inward) = if open_ms <= 0.0 {
-                (1.0, 0.0)
-            } else {
-                let p = ((open_t - i as f32 * step) / slot_dur).clamp(0.0, 1.0);
-                let ep = ease(e, p);
-                (ep, 1.0 - ep)
-            };
             let mut s = SlotAnim {
-                alpha,
-                inward,
-                hot: self.hot[i].at(now_ms, hover_ms, e),
+                alpha: 1.0,
+                hot: self.hot[i].at(now_ms, lift_ms, e),
                 flash: 0.0,
+                accent: Accent::None,
             };
+            if target_hot == Some(i) {
+                s.accent = if closing_q.is_some() {
+                    Accent::Fire
+                } else {
+                    Accent::Grow(view.hot_progress.clamp(0.0, 1.0))
+                };
+            }
             if let Some(q) = closing_q {
                 let chosen = view.flash == Some(i);
                 if !chosen {
@@ -332,9 +365,6 @@ impl Animator {
                 if chosen && let Some(ft) = flash_t {
                     s.flash = flash_curve(ft, self.flash_ms * k);
                 }
-            }
-            if let Some(k) = search_k {
-                s.alpha *= k;
             }
             slots.push(s);
         }
@@ -350,11 +380,13 @@ impl Animator {
         }
         let hub_alpha = match closing_q {
             Some(q) => 1.0 - ease(e, q),
-            None => slots.first().map_or(1.0, |s| s.alpha),
+            None => 1.0,
         };
         AnimFrame {
             slots,
             hub_alpha,
+            open,
+            fade,
             closed: false,
             animating,
         }
@@ -382,20 +414,9 @@ mod tests {
     fn open_view() -> DynView {
         DynView {
             mode: ViewMode::Hold,
+            wheel_visible: true,
             ..DynView::default()
         }
-    }
-
-    #[test]
-    fn stagger_is_capped_at_60_ms() {
-        for n in 1..=12 {
-            let total = stagger_step(n) * n.saturating_sub(1) as f32;
-            assert!(total <= STAGGER_CAP_MS + 1e-3, "n={n} total={total}");
-        }
-        assert!((stagger_step(4) - 14.0).abs() < 1e-4);
-        assert!((stagger_step(5) - 14.0).abs() < 1e-4);
-        assert!((stagger_step(12) - 60.0 / 11.0).abs() < 1e-4);
-        assert!((stagger_step(8) * 7.0 - 60.0).abs() < 1e-3);
     }
 
     #[test]
@@ -413,33 +434,47 @@ mod tests {
     }
 
     #[test]
-    fn open_staggers_and_ends_at_open_ms() {
+    fn lift_and_open_transforms() {
+        assert!((lift_scale(0.0) - 1.0).abs() < 1e-6);
+        assert!((lift_scale(1.0) - 1.04).abs() < 1e-6);
+        assert!((lift_scale(5.0) - 1.04).abs() < 1e-6);
+        assert!((open_scale_at(0.94, 0.0) - 0.94).abs() < 1e-6);
+        assert!((open_scale_at(0.94, 1.0) - 1.0).abs() < 1e-6);
+        assert!((open_scale_at(0.94, 0.5) - 0.97).abs() < 1e-6);
+    }
+
+    #[test]
+    fn open_is_one_ramp_for_the_whole_wheel_and_ends_at_open_ms() {
         let th = Theme::default();
         let mut a = Animator::new();
         let v = open_view();
         let f0 = a.update(&v, 8, &th, false, 1000);
         assert!(f0.animating && !f0.closed);
-        assert!(f0.slots[0].alpha < 0.01);
-        assert!((f0.slots[7].inward - 1.0).abs() < 1e-3);
-        // At 40 ms the first sectors are further along than the last.
-        let f40 = a.update(&v, 8, &th, false, 1040);
-        assert!(f40.slots[0].alpha > f40.slots[3].alpha);
-        assert!(f40.slots[3].alpha > f40.slots[7].alpha);
-        assert!(f40.slots[7].alpha < 0.01);
-        // Done exactly at open_ms.
-        let f159 = a.update(&v, 8, &th, false, 1159);
-        assert!(f159.animating);
-        let f160 = a.update(&v, 8, &th, false, 1160);
-        assert!(!f160.animating);
-        assert!(
-            f160.slots
-                .iter()
-                .all(|s| (s.alpha - 1.0).abs() < 1e-3 && s.inward.abs() < 1e-3)
-        );
+        assert!(f0.open < 0.01);
+        // every sector is at full strength: the wheel animates as one picture
+        assert!(f0.slots.iter().all(|s| (s.alpha - 1.0).abs() < 1e-6));
+        let f60 = a.update(&v, 8, &th, false, 1060);
+        assert!(f60.open > 0.3 && f60.open < 1.0);
+        let f119 = a.update(&v, 8, &th, false, 1119);
+        assert!(f119.animating);
+        let f120 = a.update(&v, 8, &th, false, 1120);
+        assert!(!f120.animating);
+        assert!((f120.open - 1.0).abs() < 1e-6);
     }
 
     #[test]
-    fn hot_tween_takes_hover_ms_and_starts_from_current() {
+    fn open_ms_zero_shows_the_wheel_at_once() {
+        let th = Theme {
+            open_ms: 0.0,
+            ..Theme::default()
+        };
+        let mut a = Animator::new();
+        let f = a.update(&open_view(), 4, &th, false, 10);
+        assert!(!f.animating && (f.open - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn hot_tween_takes_lift_ms_and_starts_from_current() {
         let th = Theme::default();
         let mut a = Animator::new();
         let mut v = open_view();
@@ -455,9 +490,34 @@ mod tests {
         assert!(f.animating);
         assert!(f.slots[1].hot < 1.0 && f.slots[1].hot > 0.0);
         assert!(f.slots[2].hot > 0.0 && f.slots[2].hot < 1.0);
-        let f = a.update(&v, 4, &th, false, 600);
+        let f = a.update(&v, 4, &th, false, 620);
         assert!(!f.animating);
         assert!((f.slots[2].hot - 1.0).abs() < 1e-3 && f.slots[1].hot.abs() < 1e-3);
+    }
+
+    #[test]
+    fn accent_follows_the_pointer_progress_and_fires_on_closing() {
+        let th = Theme::default();
+        let mut a = Animator::new();
+        let mut v = open_view();
+        v.hot = Some(1);
+        v.hot_progress = 0.4;
+        a.update(&v, 4, &th, false, 0);
+        let f = a.update(&v, 4, &th, false, 500);
+        assert_eq!(f.slots[1].accent, Accent::Grow(0.4));
+        assert_eq!(f.slots[0].accent, Accent::None);
+        v.hot = None;
+        assert_eq!(
+            a.update(&v, 4, &th, false, 501).slots[1].accent,
+            Accent::None
+        );
+        v.hot = Some(1);
+        v.mode = ViewMode::Closing;
+        v.flash = Some(1);
+        assert_eq!(
+            a.update(&v, 4, &th, false, 600).slots[1].accent,
+            Accent::Fire
+        );
     }
 
     #[test]
@@ -484,19 +544,41 @@ mod tests {
     }
 
     #[test]
-    fn search_fades_the_wheel_out() {
+    fn the_wheel_fades_out_for_the_field_and_back_in() {
         let th = Theme::default();
         let mut a = Animator::new();
         let mut v = open_view();
         a.update(&v, 4, &th, false, 0);
         a.update(&v, 4, &th, false, 500);
-        v.mode = ViewMode::Search;
+        v.wheel_visible = false;
         let f = a.update(&v, 4, &th, false, 600);
-        assert!(f.animating && f.slots[0].alpha > 0.9);
-        let f = a.update(&v, 4, &th, false, 660);
-        assert!(f.slots[0].alpha < 0.9 && f.hub_alpha < 0.9);
+        assert!(f.animating && f.fade > 0.99);
+        let f = a.update(&v, 4, &th, false, 670);
+        assert!(f.fade < 0.9 && f.fade > 0.0 && f.animating);
+        let f = a.update(&v, 4, &th, false, 740);
+        assert!(!f.animating && f.fade < 0.01);
+        // back: fades in again from where it stood
+        v.wheel_visible = true;
         let f = a.update(&v, 4, &th, false, 800);
-        assert!(!f.animating && f.slots[0].alpha < 0.01 && f.hub_alpha < 0.01);
+        assert!(f.fade < 0.01 && f.animating);
+        let f = a.update(&v, 4, &th, false, 870);
+        assert!(f.fade > 0.1 && f.fade < 1.0);
+        let f = a.update(&v, 4, &th, false, 940);
+        assert!(!f.animating && f.fade > 0.99);
+    }
+
+    #[test]
+    fn fade_ms_zero_switches_at_once() {
+        let th = Theme {
+            fade_ms: 0.0,
+            ..Theme::default()
+        };
+        let mut a = Animator::new();
+        let mut v = open_view();
+        a.update(&v, 4, &th, false, 0);
+        v.wheel_visible = false;
+        let f = a.update(&v, 4, &th, false, 500);
+        assert!(f.fade < 1e-6 && !f.animating);
     }
 
     #[test]
@@ -505,6 +587,6 @@ mod tests {
         let mut a = Animator::new();
         let v = open_view();
         a.update(&v, 8, &th, true, 0);
-        assert!(!a.update(&v, 8, &th, true, 41).animating);
+        assert!(!a.update(&v, 8, &th, true, 31).animating);
     }
 }

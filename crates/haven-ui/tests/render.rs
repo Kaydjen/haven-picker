@@ -89,8 +89,8 @@ fn hot_change_touches_two_sectors_only() {
     w.frame(&v, 2000, &mut b.pb());
     assert!(b.has_accent(), "the hot slot carries the accent");
     v.dynamic.hot = Some(4);
-    // The tween starts at the change: no pixel moves in that very frame, then it does.
-    assert!(w.frame(&v, 2016, &mut b.pb()).dirty.is_none());
+    // The accent follows the new target at once; the lift tween starts at the change.
+    assert!(w.frame(&v, 2016, &mut b.pb()).dirty.is_some());
     let f = w.frame(&v, 2040, &mut b.pb());
     let r = f.dirty.expect("changed");
     // Slot 0 (top) and slot 4 (bottom): the union is tall, but never the whole window area.
@@ -169,6 +169,7 @@ fn parent_levels_are_faded_by_constant_alpha_without_animation() {
         menu: Some(child),
         dynamic: DynView {
             mode: ViewMode::Hold,
+            wheel_visible: true,
             trail: vec![TrailLevel {
                 menu,
                 centre: Point::new(0.0, 0.0),
@@ -197,8 +198,11 @@ fn parent_levels_are_faded_by_constant_alpha_without_animation() {
     assert_eq!(rest.len(), 0);
     let mut c = Buf::new(side, side);
     let f1 = w.frame(&v, 1000, &mut c.pb());
-    assert_eq!(f1.alpha, 255);
+    assert!(f1.alpha < 255, "the open ramp starts transparent");
     assert!(!f1.done_animating);
+    let f2 = w.frame(&v, 1200, &mut c.pb());
+    assert_eq!(f2.alpha, 255);
+    assert!(f2.done_animating);
 }
 
 #[test]

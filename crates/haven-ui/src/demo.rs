@@ -105,6 +105,7 @@ pub fn open_view(menu: &Arc<MenuView>, hot: Option<usize>, dot: Point) -> View {
         menu: Some(menu.clone()),
         dynamic: DynView {
             mode: ViewMode::Hold,
+            wheel_visible: true,
             hot,
             dot,
             ..DynView::default()

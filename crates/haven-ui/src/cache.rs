@@ -166,6 +166,21 @@ impl Layer {
         Self::new(x, y, pm.width(), pm.height(), px)
     }
 
+    /// The pixel at layer column `x`, row `y`; 0 outside the layer.
+    #[inline]
+    pub fn get(&self, x: i32, y: i32) -> u32 {
+        if x < 0 || y < 0 || y >= self.h as i32 {
+            return 0;
+        }
+        let row = y as usize;
+        let (a, b) = self.spans[row];
+        let x = x as u32;
+        if x < a || x >= b {
+            return 0;
+        }
+        self.px[(self.offs[row] + x - a) as usize]
+    }
+
     pub fn rect(&self) -> IRect {
         IRect::new(
             self.x,
@@ -190,6 +205,8 @@ pub struct SlotLayers {
     pub bounds: IRect,
     /// Unit vector of the slot's middle angle (`x` right, `y` down).
     pub dir: (f32, f32),
+    /// Middle of the cell relative to the wheel centre: the lifted cell grows around it.
+    pub pivot: (f32, f32),
 }
 
 /// Everything the compositor needs for one menu at one DPI.

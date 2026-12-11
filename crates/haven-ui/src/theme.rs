@@ -40,6 +40,17 @@ impl Rgba {
         }
     }
 
+    /// A lighter shade: each channel moves 15 % of the way to white.
+    pub fn brighter(self) -> Self {
+        let up = |c: u8| (f32::from(c) + (255.0 - f32::from(c)) * 0.15).round() as u8;
+        Self {
+            r: up(self.r),
+            g: up(self.g),
+            b: up(self.b),
+            a: self.a,
+        }
+    }
+
     pub fn with_alpha_f(self, a: f32) -> Self {
         let a = (f32::from(self.a) * a.clamp(0.0, 1.0)).round() as u8;
         Self { a, ..self }
@@ -94,8 +105,6 @@ pub struct Theme {
     pub icon_style: IconStyle,
     pub label_mode: LabelMode,
     pub label_font_size: f32,
-    /// Draw the quick-key digit/letter near the hub of each slot.
-    pub show_quick_key: bool,
 
     pub centre_radius: f32,
 
@@ -120,7 +129,17 @@ pub struct Theme {
 
     pub open_ms: f32,
     pub close_ms: f32,
-    pub hover_ms: f32,
+    /// Wheel fade when the field takes over the keyboard, and back.
+    pub fade_ms: f32,
+    /// Hot cell lift (and its way back).
+    pub lift_ms: f32,
+    /// How far the hot cell moves outward, logical pixels.
+    pub lift_px: f32,
+    /// Start size of the open animation (1 = fade only).
+    pub open_scale: f32,
+    /// Appear time of the field and of the list; read by the panel.
+    pub field_in_ms: f32,
+    pub list_in_ms: f32,
     pub easing: Easing,
     /// Duration multiplier when reduce motion is on.
     pub reduce_motion_scale: f32,
@@ -132,7 +151,7 @@ impl Default for Theme {
         Self {
             bg,
             bg_hover: Rgba::rgb(0x1e, 0x1e, 0x1e),
-            bg_active: Rgba::rgb(0x24, 0x24, 0x24),
+            bg_active: Rgba::rgb(0x22, 0x22, 0x22),
             hub: Rgba::rgb(0x0e, 0x0e, 0x0e),
             dead: Rgba::rgb(0x10, 0x10, 0x10),
             fg: Rgba::rgb(0xee, 0xee, 0xf0),
@@ -150,7 +169,6 @@ impl Default for Theme {
             icon_style: IconStyle::Mono,
             label_mode: LabelMode::Always,
             label_font_size: 13.0,
-            show_quick_key: false,
             centre_radius: 34.0,
             search_width: 440.0,
             search_height: 44.0,
@@ -167,9 +185,14 @@ impl Default for Theme {
             shadow_radius: 11.0,
             shadow_alpha: 0.5,
             fill_alpha: 1.0,
-            open_ms: 160.0,
+            open_ms: 120.0,
             close_ms: 110.0,
-            hover_ms: 100.0,
+            fade_ms: 140.0,
+            lift_ms: 120.0,
+            lift_px: 8.0,
+            open_scale: 0.94,
+            field_in_ms: 120.0,
+            list_in_ms: 120.0,
             easing: Easing::Out,
             reduce_motion_scale: 0.25,
         }
@@ -260,10 +283,6 @@ impl Theme {
                 _ => d.label_mode,
             },
             label_font_size: num(i, "label_font_size", 6.0, 96.0, d.label_font_size),
-            show_quick_key: match i.get("show_quick_key") {
-                Some(Value::Bool(b)) => *b,
-                _ => d.show_quick_key,
-            },
             centre_radius: num(&cfg.center, "radius", 4.0, 1000.0, d.centre_radius),
             search_width: num(s, "width", 200.0, 2000.0, d.search_width),
             search_height: num(s, "height", 24.0, 200.0, d.search_height),
@@ -282,7 +301,12 @@ impl Theme {
             fill_alpha: num(e, "fill_alpha", 0.0, 1.0, d.fill_alpha),
             open_ms: num(m, "open_ms", 0.0, 2000.0, d.open_ms),
             close_ms: num(m, "close_ms", 0.0, 2000.0, d.close_ms),
-            hover_ms: num(m, "hover_ms", 0.0, 2000.0, d.hover_ms),
+            fade_ms: num(m, "fade_ms", 0.0, 2000.0, d.fade_ms),
+            lift_ms: num(m, "lift_ms", 0.0, 2000.0, d.lift_ms),
+            lift_px: num(m, "lift_px", 0.0, 40.0, d.lift_px),
+            open_scale: num(m, "open_scale", 0.5, 1.0, d.open_scale),
+            field_in_ms: num(m, "field_in_ms", 0.0, 2000.0, d.field_in_ms),
+            list_in_ms: num(m, "list_in_ms", 0.0, 2000.0, d.list_in_ms),
             easing: parse_easing(m, d.easing),
             reduce_motion_scale: num(m, "reduce_motion_scale", 0.0, 1.0, d.reduce_motion_scale),
         }
@@ -352,13 +376,32 @@ mod tests {
     }
 
     #[test]
-    fn quick_keys_are_hidden_unless_asked() {
-        assert!(!Theme::default().show_quick_key);
+    fn motion_defaults_match_the_mock_up() {
+        let t = Theme::resolve(&ThemeConfig::default());
+        assert_eq!(
+            (t.open_ms, t.fade_ms, t.lift_ms, t.lift_px, t.field_in_ms, t.list_in_ms),
+            (120.0, 140.0, 120.0, 8.0, 120.0, 120.0)
+        );
+        assert!((t.open_scale - 0.94).abs() < 1e-6);
+    }
+
+    #[test]
+    fn motion_values_are_clamped_and_bad_ones_fall_back() {
         let mut cfg = ThemeConfig::default();
-        cfg.item.insert("show_quick_key".into(), Value::Bool(true));
-        assert!(Theme::resolve(&cfg).show_quick_key);
-        cfg.item.insert("show_quick_key".into(), Value::Str("yes".into()));
-        assert!(!Theme::resolve(&cfg).show_quick_key);
+        let m = &mut cfg.motion;
+        m.insert("open_ms".into(), Value::Int(0));
+        m.insert("fade_ms".into(), Value::Int(-5));
+        m.insert("lift_ms".into(), Value::Int(99_999));
+        m.insert("lift_px".into(), Value::Float(12.5));
+        m.insert("field_in_ms".into(), Value::Str("slow".into()));
+        m.insert("open_scale".into(), Value::Float(0.1));
+        let t = Theme::resolve(&cfg);
+        assert_eq!(t.open_ms, 0.0);
+        assert_eq!(t.fade_ms, 0.0);
+        assert_eq!(t.lift_ms, 2000.0);
+        assert!((t.lift_px - 12.5).abs() < 1e-6);
+        assert_eq!(t.field_in_ms, 120.0);
+        assert!((t.open_scale - 0.5).abs() < 1e-6);
     }
 
     #[test]

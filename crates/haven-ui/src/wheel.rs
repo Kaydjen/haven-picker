@@ -13,7 +13,7 @@ use tiny_skia::{
     Transform,
 };
 
-use crate::anim::{AnimFrame, Animator, HOT_POP_PX, OPEN_OFFSET_PX, SlotAnim};
+use crate::anim::{Accent, AnimFrame, Animator, SlotAnim, lift_scale, open_scale_at};
 use crate::cache::{
     CacheKey, CacheStats, DEFAULT_CAP_BYTES, IRect, Layer, LayerCache, SlotLayers, WheelLayers,
 };
@@ -97,12 +97,21 @@ pub fn slot_at_point(menu: &MenuView, theme: &Theme, centre: Point, p: Point) ->
 /// Half-size of the square window that holds the wheel, physical pixels.
 pub fn extent_px(menu: &MenuView, theme: &Theme, scale: f32) -> i32 {
     let g = geometry(menu, theme);
-    ((ring_radius(&g) + theme.shadow_radius * 2.0 + 12.0) * scale).ceil() as i32
+    ((ring_radius(&g, theme.lift_px) + theme.shadow_radius * 2.0 + 12.0) * scale).ceil() as i32
 }
 
-fn ring_radius(g: &Geom) -> f32 {
-    g.slots.iter().map(|s| s.r_out).fold(g.outer, f32::max) + HOT_POP_PX + 7.0
+/// Outer radius of the resting ring (the longest slot), logical pixels.
+fn body_radius(g: &Geom) -> f32 {
+    g.slots.iter().map(|s| s.r_out).fold(g.outer, f32::max)
 }
+
+/// Radius that holds the ring, a lifted cell and its accent line.
+fn ring_radius(g: &Geom, lift_px: f32) -> f32 {
+    body_radius(g) + lift_px + ACCENT_ROOM
+}
+
+/// Room outside a lifted cell for its accent line (radius + 4, stroke, growth), logical pixels.
+const ACCENT_ROOM: f32 = 14.0;
 
 // ---------------------------------------------------------------- paths
 
@@ -257,7 +266,6 @@ struct Ctx<'a> {
 struct SlotContent {
     icon: Option<Pixmap>,
     label: Option<String>,
-    quick: Option<String>,
     colour: Option<Rgba>,
 }
 
@@ -281,15 +289,15 @@ fn draw_slot(
     let mut pm = Pixmap::new(size.0, size.1).expect("layer size is non-zero");
     let ts = Transform::from_translate(-(origin.0 as f32), -(origin.1 as f32));
     let hot = look == Look::Hot;
-    let r_out = g.r_out * s + if hot { HOT_POP_PX * s } else { 0.0 };
+    let r_out = g.r_out * s;
     let r_in = g.r_in * s;
     let gap = t.gap * s;
     let Some((path, rule)) = sector_path(g.a0, g.a1, r_in, r_out, gap) else {
         return pm;
     };
 
-    // Lift of the hot sector: a short soft shadow under it. The resting wheel has one shadow
-    // for the whole ring (in the ring layer), not one per sector.
+    // The lifted cell: a short soft shadow under it, baked here so lifting is only a move. The
+    // resting wheel has one shadow for the whole ring (in the ring layer), not one per sector.
     if hot && dim.is_none() {
         let shift = Transform::from_translate(-(origin.0 as f32), -(origin.1 as f32) + 3.0 * s);
         for k in 1..=2 {
@@ -405,48 +413,11 @@ fn draw_slot(
         let text = fonts.ellipsize(l, px, hot, max_w);
         fonts.draw_centred(&mut pm, &text, cx - ox, y + line_h / 2.0 - oy, px, hot, col);
     }
-    if let Some(q) = content.quick.as_ref().filter(|_| t.show_quick_key) {
-        let (qx, qy) = pt(r_in + 12.0 * s, mid);
-        fonts.draw_centred(
-            &mut pm,
-            q,
-            qx - ox,
-            qy - oy,
-            px * 0.78,
-            false,
-            t.fg_dim.with_alpha_f(dimf),
-        );
-    }
-
     // Markers on the outer rim.
-    let rim = if hot { r_out } else { r_n };
+    let rim = r_out;
     let a = mid.to_radians();
     let tang = (a.cos(), a.sin());
-    if hot && dim.is_none() {
-        // The accent: a thin red arc on the outer edge of the hot sector.
-        let inset = (gap / rim.max(1.0)).to_degrees() + 1.5;
-        let (e0, e1) = (g.a0 + inset, g.a1 - inset);
-        if e1 > e0 {
-            let r = rim - 1.5 * s;
-            let mut pb = PathBuilder::new();
-            let st = pt(r, e0);
-            pb.move_to(st.0, st.1);
-            arc_to(&mut pb, r, e0, e1);
-            if let Some(p) = pb.finish() {
-                pm.stroke_path(
-                    &p,
-                    &paint(t.accent),
-                    &Stroke {
-                        width: 2.5 * s,
-                        line_cap: LineCap::Round,
-                        ..Stroke::default()
-                    },
-                    ts,
-                    None,
-                );
-            }
-        }
-    } else if slot.has_children && dim.is_none() {
+    if slot.has_children && dim.is_none() {
         let (tip, base) = (pt(rim - 7.0 * s, mid), pt(rim - 11.5 * s, mid));
         let half = 3.8 * s;
         let mut pb = PathBuilder::new();
@@ -542,7 +513,6 @@ pub fn build_layers(
                 .and_then(|k| icon_src.load(k))
                 .and_then(|b| icons::rasterize(&b, icon_px)),
             label: Some(sv.label.clone()),
-            quick: None,
             colour: sv.color.as_deref().and_then(Rgba::parse),
         };
         let dim = sv.dim.as_ref().or(menu.dim.as_ref()).map(|d| d.kind);
@@ -550,7 +520,7 @@ pub fn build_layers(
             g.a0,
             g.a1,
             g.r_in * s,
-            g.r_out * s + HOT_POP_PX * s,
+            g.r_out * s + (theme.lift_px + ACCENT_ROOM) * s,
             theme.gap * s,
         )
         .map(|p| p.0);
@@ -576,6 +546,7 @@ pub fn build_layers(
             flash: OnceLock::new(),
             bounds: b,
             dir: (m.sin(), -m.cos()),
+            pivot: pt(f32::midpoint(g.r_in, g.r_out) * s, g.mid()),
         });
     }
 
@@ -583,13 +554,13 @@ pub fn build_layers(
     // distance from the body edge), dithered so 8-bit alpha shows no rings. Then an opaque dark
     // base under every sector, so the gaps between sectors and the band between hub and sectors
     // read as thin dark lines on any background.
-    let ring_r = ring_radius(&geom) * s;
+    let ring_r = ring_radius(&geom, theme.lift_px) * s;
     let spread = theme.shadow_radius * 2.0 * s;
     let down = 8.0 * s;
     let rr = (ring_r + spread + down + 3.0 * s).ceil() as i32;
     let mut pm = centred_pixmap(rr);
     if theme.shadow_alpha > 0.0 {
-        let body_r = (ring_r - 7.0 * s - HOT_POP_PX * s).max(1.0);
+        let body_r = (body_radius(&geom) * s).max(1.0);
         paint_shadow(&mut pm, rr, down, body_r, spread, theme.shadow, theme.shadow_alpha * 0.7);
     }
     let base = theme.hub.with_alpha_f(theme.fill_alpha);
@@ -651,7 +622,7 @@ pub fn build_layers(
 }
 
 impl WheelLayers {
-    /// The accent shape of slot `i` at the hot size, built on first use.
+    /// A white copy of the cell, built on first use: the flash lightens the chosen cell with it.
     pub fn flash_layer(&self, i: usize) -> &Layer {
         let sl = &self.slots[i];
         sl.flash.get_or_init(|| {
@@ -663,12 +634,12 @@ impl WheelLayers {
                 g.a0,
                 g.a1,
                 g.r_in * s,
-                g.r_out * s + HOT_POP_PX * s,
+                g.r_out * s,
                 self.theme.gap * s,
             ) {
                 pm.fill_path(
                     &p,
-                    &paint(self.theme.accent),
+                    &paint(Rgba::rgb(255, 255, 255)),
                     rule,
                     Transform::from_translate(-(b.x0 as f32), -(b.y0 as f32)),
                     None,
@@ -780,10 +751,12 @@ fn clear(dst: &mut PixelBuffer<'_>, r: IRect) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlotVis {
     pub alpha: u8,
-    pub dx: i32,
-    pub dy: i32,
+    /// Lift amount.
     pub hot: u8,
     pub flash: u8,
+    /// 0 = no accent line, 1 = growing line (length in `grow`), 2 = the chosen cell's line.
+    pub accent: u8,
+    pub grow: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -800,19 +773,22 @@ fn q8(v: f32) -> u8 {
 
 /// Turns animation values into quantised pixel-level state.
 pub fn visual(layers: &WheelLayers, anim: &AnimFrame, dot: Option<(f32, f32)>) -> Vis {
-    let s = layers.scale;
     let slots = layers
         .slots
         .iter()
         .zip(&anim.slots)
-        .map(|(l, a): (&SlotLayers, &SlotAnim)| {
-            let off = OPEN_OFFSET_PX * s * a.inward;
+        .map(|(_, a): (&SlotLayers, &SlotAnim)| {
+            let (accent, grow) = match a.accent {
+                Accent::None => (0, 0),
+                Accent::Grow(p) => (1, q8(p)),
+                Accent::Fire => (2, 255),
+            };
             SlotVis {
                 alpha: q8(a.alpha),
-                dx: (-l.dir.0 * off).round() as i32,
-                dy: (-l.dir.1 * off).round() as i32,
                 hot: q8(a.hot),
                 flash: q8(a.flash),
+                accent,
+                grow,
             }
         })
         .collect();
@@ -824,12 +800,8 @@ pub fn visual(layers: &WheelLayers, anim: &AnimFrame, dot: Option<(f32, f32)>) -
     }
 }
 
-fn slot_rect(l: &SlotLayers, v: &SlotVis) -> IRect {
-    if v.alpha == 0 {
-        IRect::default()
-    } else {
-        l.bounds.translate(v.dx, v.dy)
-    }
+fn slot_rect(l: &SlotLayers, v: SlotVis) -> IRect {
+    if v.alpha == 0 { IRect::default() } else { l.bounds }
 }
 
 fn dot_rect(layers: &WheelLayers, d: (i32, i32, u8)) -> IRect {
@@ -853,7 +825,7 @@ pub fn diff_rect(layers: &WheelLayers, old: &Vis, new: &Vis) -> IRect {
     let mut r = IRect::default();
     for ((l, a), b) in layers.slots.iter().zip(&old.slots).zip(&new.slots) {
         if a != b {
-            r = r.union(slot_rect(l, a)).union(slot_rect(l, b));
+            r = r.union(slot_rect(l, *a)).union(slot_rect(l, *b));
         }
     }
     if old.hub != new.hub {
@@ -869,6 +841,147 @@ pub fn diff_rect(layers: &WheelLayers, old: &Vis, new: &Vis) -> IRect {
     r
 }
 
+/// Bilinear mix of four premultiplied pixels `[00, 10, 01, 11]`; `fx`, `fy` in `0..=256`.
+#[inline]
+fn bilerp(p: [u32; 4], fx: u32, fy: u32) -> u32 {
+    const M: u32 = 0x00FF_00FF;
+    let w00 = ((256 - fx) * (256 - fy)) >> 8;
+    let w10 = (fx * (256 - fy)) >> 8;
+    let w01 = ((256 - fx) * fy) >> 8;
+    let w11 = 256 - w00 - w10 - w01;
+    let w = [w00, w10, w01, w11];
+    let lane = |sh: u32| {
+        let mut sum = 0;
+        for k in 0..4 {
+            sum += ((p[k] >> sh) & M) * w[k];
+        }
+        (sum >> 8) & M
+    };
+    lane(0) | (lane(8) << 8)
+}
+
+/// Where the lifted cell goes: the bitmap is moved `lift_px` outward and grown about the cell's
+/// middle. Returns the move in physical pixels and the scale.
+pub fn lift_transform(layers: &WheelLayers, slot: usize, hot: f32) -> ((f32, f32), f32) {
+    let l = &layers.slots[slot];
+    let d = layers.theme.lift_px * layers.scale * hot.clamp(0.0, 1.0);
+    ((l.dir.0 * d, l.dir.1 * d), lift_scale(hot))
+}
+
+/// Source-over of `layer` moved by `shift` and scaled by `sc` about `pivot` (both relative to the
+/// wheel centre `centre` in the buffer), bilinear, opacity `op`, only inside `clip` (buffer pixels).
+fn blit_xf(
+    dst: &mut PixelBuffer<'_>,
+    layer: &Layer,
+    centre: (i32, i32),
+    pivot: (f32, f32),
+    sc: f32,
+    shift: (f32, f32),
+    op: u8,
+    clip: IRect,
+) {
+    if op == 0 || sc <= 0.0 {
+        return;
+    }
+    let map = |x: f32, p: f32, sh: f32| p + (x - p) * sc + sh;
+    let r = layer.rect();
+    let bx0 = map(r.x0 as f32, pivot.0, shift.0).floor() as i32 - 1;
+    let bx1 = map(r.x1 as f32, pivot.0, shift.0).ceil() as i32 + 1;
+    let by0 = map(r.y0 as f32, pivot.1, shift.1).floor() as i32 - 1;
+    let by1 = map(r.y1 as f32, pivot.1, shift.1).ceil() as i32 + 1;
+    let area = IRect::new(bx0 + centre.0, by0 + centre.1, bx1 + centre.0, by1 + centre.1)
+        .intersect(clip)
+        .intersect(IRect::new(0, 0, dst.width as i32, dst.height as i32));
+    if area.is_empty() {
+        return;
+    }
+    let opq = u32::from(op);
+    let inv = 1.0 / sc;
+    for y in area.y0..area.y1 {
+        let v = pivot.1 + ((y - centre.1) as f32 + 0.5 - shift.1 - pivot.1) * inv - layer.y as f32 - 0.5;
+        let (vy, fy) = (v.floor(), v - v.floor());
+        let (vy, fy) = (vy as i32, (fy * 256.0) as u32);
+        for x in area.x0..area.x1 {
+            let u = pivot.0 + ((x - centre.0) as f32 + 0.5 - shift.0 - pivot.0) * inv - layer.x as f32 - 0.5;
+            let (ux, fx) = (u.floor(), u - u.floor());
+            let (ux, fx) = (ux as i32, (fx * 256.0) as u32);
+            let (p00, p10) = (layer.get(ux, vy), layer.get(ux + 1, vy));
+            let (p01, p11) = (layer.get(ux, vy + 1), layer.get(ux + 1, vy + 1));
+            if p00 | p10 | p01 | p11 == 0 {
+                continue;
+            }
+            let src = bilerp([p00, p10, p01, p11], fx, fy);
+            let src = if op == 255 { src } else { mul_lanes(src, opq) };
+            let sa = src >> 24;
+            if sa == 0 {
+                continue;
+            }
+            let d = &mut dst.data[y as usize * dst.stride + x as usize * 4..][..4];
+            if sa == 255 {
+                d.copy_from_slice(&src.to_le_bytes());
+            } else {
+                let dv = u32::from_le_bytes([d[0], d[1], d[2], d[3]]);
+                d.copy_from_slice(&add_sat(src, mul_lanes(dv, 255 - sa)).to_le_bytes());
+            }
+        }
+    }
+}
+
+/// The growing accent line of slot `i`: an even arc along the outer edge of the lifted cell,
+/// radius `r_out + 4`, round caps. It grows from the middle of the cell: 20 % of its length at
+/// `grow = 0`, all of it at 1. Returns the line as a layer already moved with the cell.
+fn accent_layer(layers: &WheelLayers, i: usize, accent: u8, grow: f32, hot: f32) -> Option<Layer> {
+    let (g, l, t, s) = (&layers.geom.slots[i], &layers.slots[i], &layers.theme, layers.scale);
+    let fire = accent == 2;
+    let r_out = g.r_out;
+    let mid_r = f32::midpoint(g.r_in, g.r_out);
+    let half_full = (g.a1 - g.a0) / 2.0 - 0.8 * 140.0 / mid_r - 5.0 * 140.0 / r_out;
+    let half = accent_half_angle(half_full, if fire { 1.0 } else { grow });
+    if half <= 0.0 {
+        return None;
+    }
+    let r = (r_out + 4.0) * s;
+    let mid = g.mid();
+    let mut pb = PathBuilder::new();
+    let st = pt(r, mid - half);
+    pb.move_to(st.0, st.1);
+    arc_to(&mut pb, r, mid - half, mid + half);
+    let path = pb.finish()?;
+    let (shift, sc) = lift_transform(layers, i, hot);
+    let ts = Transform::from_translate(shift.0, shift.1)
+        .pre_translate(l.pivot.0, l.pivot.1)
+        .pre_scale(sc, sc)
+        .pre_translate(-l.pivot.0, -l.pivot.1);
+    let width = if fire { 4.0 } else { 2.5 } * s;
+    let b = path.clone().transform(ts)?.bounds();
+    let pad = width + 2.0;
+    let rect = IRect::new(
+        (b.left() - pad).floor() as i32,
+        (b.top() - pad).floor() as i32,
+        (b.right() + pad).ceil() as i32,
+        (b.bottom() + pad).ceil() as i32,
+    );
+    let mut pm = Pixmap::new((rect.x1 - rect.x0) as u32, (rect.y1 - rect.y0) as u32)?;
+    let colour = if fire { t.accent.brighter() } else { t.accent };
+    pm.stroke_path(
+        &path,
+        &paint(colour),
+        &Stroke {
+            width,
+            line_cap: LineCap::Round,
+            ..Stroke::default()
+        },
+        ts.post_translate(-(rect.x0 as f32), -(rect.y0 as f32)),
+        None,
+    );
+    Some(Layer::from_pixmap(&pm, rect.x0, rect.y0))
+}
+
+/// Half-length in degrees of the accent line at pointer progress `p`: 20 % of `full` at 0.
+pub fn accent_half_angle(full: f32, p: f32) -> f32 {
+    full * (0.2 + 0.8 * p.clamp(0.0, 1.0))
+}
+
 /// Draws everything that touches `clip` (centre-relative) into the buffer.
 fn compose(
     dst: &mut PixelBuffer<'_>,
@@ -881,30 +994,121 @@ fn compose(
     let clip_abs = clip.translate(cx, cy);
     clear(dst, clip_abs);
     blit_mode(dst, &layers.ring, cx, cy, 255, clip_abs, true);
+    let touches = |l: &SlotLayers, v: &SlotVis| {
+        v.alpha != 0 && !slot_rect(l, *v).translate(cx, cy).intersect(clip_abs).is_empty()
+    };
+    // resting cells first, lifted ones on top of their neighbours
+    for (l, v) in layers.slots.iter().zip(&vis.slots) {
+        if v.hot == 0 && touches(l, v) {
+            blit(dst, &l.normal, cx, cy, v.alpha, clip_abs);
+        }
+    }
     for (i, (l, v)) in layers.slots.iter().zip(&vis.slots).enumerate() {
-        if v.alpha == 0
-            || slot_rect(l, v)
-                .translate(cx, cy)
-                .intersect(clip_abs)
-                .is_empty()
-        {
+        if v.hot == 0 {
+            if v.flash > 0 && touches(l, v) {
+                blit(dst, layers.flash_layer(i), cx, cy, flash_op(*v), clip_abs);
+            }
             continue;
         }
-        let (px, py) = (cx + v.dx, cy + v.dy);
-        blit(dst, &l.normal, px, py, v.alpha, clip_abs);
-        if v.hot > 0 {
-            let a = (u32::from(v.alpha) * u32::from(v.hot) / 255) as u8;
-            blit(dst, &l.hot, px, py, a, clip_abs);
+        if !touches(l, v) {
+            continue;
         }
+        let h = f32::from(v.hot) / 255.0;
+        let (shift, sc) = lift_transform(layers, i, h);
+        blit_xf(dst, &l.hot, centre, l.pivot, sc, shift, v.alpha, clip_abs);
         if v.flash > 0 {
-            let a = (u32::from(v.alpha) * u32::from(v.flash) * 140 / (255 * 255)) as u8;
-            blit(dst, layers.flash_layer(i), px, py, a, clip_abs);
+            blit_xf(dst, layers.flash_layer(i), centre, l.pivot, sc, shift, flash_op(*v), clip_abs);
+        }
+    }
+    for (i, (l, v)) in layers.slots.iter().zip(&vis.slots).enumerate() {
+        if v.accent == 0 || !touches(l, v) {
+            continue;
+        }
+        let h = f32::from(v.hot) / 255.0;
+        if let Some(a) = accent_layer(layers, i, v.accent, f32::from(v.grow) / 255.0, h) {
+            blit(dst, &a, cx, cy, v.alpha, clip_abs);
         }
     }
     blit(dst, &layers.hub, cx, cy, vis.hub, clip_abs);
     if let Some(d) = vis.dot {
         blit(dst, &layers.dot, cx + d.0, cy + d.1, d.2, clip_abs);
     }
+}
+
+/// Opacity of the flash copy of a cell: a light lift of its fill, never a colour change.
+fn flash_op(v: SlotVis) -> u8 {
+    (u32::from(v.alpha) * u32::from(v.flash) * 20 / (255 * 255)) as u8
+}
+
+/// Draws `snap` (a copy of the finished wheel) into `dst` scaled by `sc` about `centre`, bilinear,
+/// inside the square of half-size `half` around the centre. The rest of the square is cleared.
+pub fn scale_snapshot(
+    dst: &mut PixelBuffer<'_>,
+    snap: &[u8],
+    centre: (i32, i32),
+    sc: f32,
+    half: i32,
+) -> IRect {
+    let (w, h) = (dst.width as i32, dst.height as i32);
+    let area = IRect::new(centre.0 - half, centre.1 - half, centre.0 + half, centre.1 + half)
+        .intersect(IRect::new(0, 0, w, h));
+    if area.is_empty() || sc <= 0.0 {
+        return area;
+    }
+    clear(dst, area);
+    let inv = 1.0 / sc;
+    // per column: first source pixel and the fraction towards the next, 0..=256
+    let cols: Vec<(i32, u32)> = (area.x0..area.x1)
+        .map(|x| {
+            let u = centre.0 as f32 + ((x - centre.0) as f32 + 0.5) * inv - 0.5;
+            let f = u.floor();
+            (f as i32, ((u - f) * 256.0) as u32)
+        })
+        .collect();
+    let stride = dst.stride;
+    let px = |x: i32, y: i32| -> u32 {
+        if x < 0 || y < 0 || x >= w || y >= h {
+            return 0;
+        }
+        let o = y as usize * stride + x as usize * 4;
+        u32::from_le_bytes([snap[o], snap[o + 1], snap[o + 2], snap[o + 3]])
+    };
+    let rows = (area.y1 - area.y0) as usize;
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .clamp(1, 6)
+        .min(rows.div_ceil(64));
+    let per = rows.div_ceil(threads).max(1);
+    let body = &mut dst.data[area.y0 as usize * stride..area.y1 as usize * stride];
+    let work = |first: usize, chunk: &mut [u8]| {
+        for (k, line) in chunk.chunks_mut(stride).enumerate() {
+            let y = area.y0 + (first + k) as i32;
+            let v = centre.1 as f32 + ((y - centre.1) as f32 + 0.5) * inv - 0.5;
+            let (vf, fy) = (v.floor(), ((v - v.floor()) * 256.0) as u32);
+            let vy = vf as i32;
+            let row = &mut line[..w as usize * 4];
+            for (x, &(ux, fx)) in (area.x0..area.x1).zip(&cols) {
+                let (p00, p10) = (px(ux, vy), px(ux + 1, vy));
+                let (p01, p11) = (px(ux, vy + 1), px(ux + 1, vy + 1));
+                if p00 | p10 | p01 | p11 == 0 {
+                    continue;
+                }
+                let o = bilerp([p00, p10, p01, p11], fx, fy);
+                row[x as usize * 4..][..4].copy_from_slice(&o.to_le_bytes());
+            }
+        }
+    };
+    if threads <= 1 {
+        work(0, body);
+    } else {
+        std::thread::scope(|sc| {
+            for (i, chunk) in body.chunks_mut(per * stride).enumerate() {
+                let work = &work;
+                sc.spawn(move || work(i * per, chunk));
+            }
+        });
+    }
+    area
 }
 
 // ---------------------------------------------------------------- renderer
@@ -925,6 +1129,11 @@ struct Level {
     vis: Option<Vis>,
     key: Option<CacheKey>,
     dims: (u32, u32),
+    /// The finished wheel, drawn once when the open animation starts; each frame of the open
+    /// animation only scales this picture. Empty when no open animation runs.
+    snap: Vec<u8>,
+    /// The buffer holds a scaled copy of `snap`, not the wheel at rest.
+    scaled: bool,
 }
 
 /// Opacity of a parent wheel `depth` levels behind the active one (1 = direct parent).
@@ -1105,14 +1314,53 @@ impl WheelRenderer {
         let redraw_all = lvl.vis.is_none()
             || lvl.key.as_ref() != Some(&key)
             || lvl.dims != (buf.width, buf.height);
-        let (clip, dirty) = if redraw_all {
+        let open_a = if anim.open < 1.0 { q8(anim.open) } else { 255 };
+        let fade = u32::from(q8(anim.fade)) * u32::from(open_a);
+        let alpha = (u32::from(alpha) * fade / (255 * 255)) as u8;
+        let opening = chosen.is_none() && anim.open < 1.0;
+        let mut dirty;
+        if opening {
+            // Open animation: the wheel is drawn once with its shadow; a frame is that picture
+            // scaled a little plus the window opacity.
+            if redraw_all || lvl.snap.is_empty() {
+                compose(buf, &layers, &vis, centre, full.translate(-centre.0, -centre.1));
+                lvl.snap = buf.data[..buf.stride * buf.height as usize].to_vec();
+                lvl.vis = Some(vis.clone());
+                lvl.key = Some(key);
+                lvl.dims = (buf.width, buf.height);
+                lvl.scaled = false;
+                dirty = Some(full);
+            } else {
+                dirty = None;
+            }
+            let sc = open_scale_at(layers.theme.open_scale, anim.open);
+            if sc < 0.999 {
+                let half = layers.extent + 2;
+                dirty = Some(scale_snapshot(buf, &lvl.snap, centre, sc, half));
+                lvl.scaled = true;
+            }
+            return FrameOutput {
+                dirty: dirty.map(IRect::to_api),
+                done_animating: !anim.animating,
+                alpha,
+            };
+        }
+        let restored = lvl.scaled && !lvl.snap.is_empty();
+        if restored {
+            let n = buf.stride * buf.height as usize;
+            buf.data[..n].copy_from_slice(&lvl.snap);
+        }
+        lvl.scaled = false;
+        lvl.snap = Vec::new();
+        let (clip, d) = if redraw_all {
             (full.translate(-centre.0, -centre.1), Some(full))
         } else {
             let d = diff_rect(&layers, lvl.vis.as_ref().unwrap_or(&vis), &vis);
             let abs = d.translate(centre.0, centre.1).intersect(full);
             (d, (!d.is_empty() && !abs.is_empty()).then_some(abs))
         };
-        if dirty.is_some() {
+        dirty = if restored { Some(full) } else { d };
+        if d.is_some() {
             compose(buf, &layers, &vis, centre, clip);
         }
         lvl.vis = Some(vis);
@@ -1268,6 +1516,69 @@ mod tests {
     }
 
     #[test]
+    fn accent_grows_from_a_fifth_to_the_full_cell() {
+        assert!((accent_half_angle(40.0, 0.0) - 8.0).abs() < 1e-4);
+        assert!((accent_half_angle(40.0, 1.0) - 40.0).abs() < 1e-4);
+        assert!(accent_half_angle(40.0, 0.5) > accent_half_angle(40.0, 0.25));
+        assert!((accent_half_angle(40.0, 7.0) - 40.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn scaled_snapshot_shrinks_about_the_centre() {
+        // 8x8 buffer, an opaque 4x4 block in the middle.
+        let mut snap = vec![0u8; 8 * 8 * 4];
+        for y in 2..6 {
+            for x in 2..6 {
+                snap[(y * 8 + x) * 4..][..4].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+            }
+        }
+        let mut data = vec![0u8; 8 * 8 * 4];
+        let mut buf = PixelBuffer {
+            width: 8,
+            height: 8,
+            stride: 32,
+            data: &mut data[..],
+        };
+        let area = scale_snapshot(&mut buf, &snap, (4, 4), 0.5, 4);
+        assert_eq!(area, IRect::new(0, 0, 8, 8));
+        let at = |d: &[u8], x: usize, y: usize| d[(y * 8 + x) * 4 + 3];
+        assert_eq!(at(buf.data, 4, 4), 255);
+        assert_eq!(at(buf.data, 1, 1), 0);
+        assert_eq!(at(buf.data, 2, 4), 0);
+        // Scale 1 reproduces the block.
+        scale_snapshot(&mut buf, &snap, (4, 4), 1.0, 4);
+        assert_eq!(at(buf.data, 2, 2), 255);
+        assert_eq!(at(buf.data, 1, 1), 0);
+    }
+
+    #[test]
+    fn lifted_blit_moves_and_scales_the_cell() {
+        let layer = Layer::new(0, 0, 2, 2, vec![0xFFFF_FFFF; 4]);
+        let mut data = vec![0u8; 16 * 16 * 4];
+        let mut buf = PixelBuffer {
+            width: 16,
+            height: 16,
+            stride: 64,
+            data: &mut data[..],
+        };
+        let clip = IRect::new(0, 0, 16, 16);
+        blit_xf(&mut buf, &layer, (8, 8), (1.0, 1.0), 1.0, (4.0, 0.0), 255, clip);
+        let a = |x: usize, y: usize| buf.data[(y * 16 + x) * 4 + 3];
+        assert_eq!(a(8 + 4, 8), 255);
+        assert_eq!(a(8, 8), 0);
+        // op 0 draws nothing.
+        let mut data2 = vec![0u8; 16 * 16 * 4];
+        let mut b2 = PixelBuffer {
+            width: 16,
+            height: 16,
+            stride: 64,
+            data: &mut data2[..],
+        };
+        blit_xf(&mut b2, &layer, (8, 8), (1.0, 1.0), 1.0, (0.0, 0.0), 0, clip);
+        assert!(b2.data.iter().all(|b| *b == 0));
+    }
+
+    #[test]
     fn dirty_rect_covers_changes_only() {
         // Build layers without fonts is not possible; use a synthetic layer set.
         let l = |x0: i32, y0: i32, x1: i32, y1: i32| SlotLayers {
@@ -1276,6 +1587,7 @@ mod tests {
             flash: OnceLock::new(),
             bounds: IRect::new(x0, y0, x1, y1),
             dir: (0.0, -1.0),
+            pivot: (0.0, 0.0),
         };
         let empty = Layer::new(-2, -2, 0, 0, vec![]);
         let layers = WheelLayers {
@@ -1291,10 +1603,10 @@ mod tests {
         };
         let sv = SlotVis {
             alpha: 255,
-            dx: 0,
-            dy: 0,
             hot: 0,
             flash: 0,
+            accent: 0,
+            grow: 0,
         };
         let a = Vis {
             slots: vec![sv, sv],

@@ -281,6 +281,7 @@ fn main() {
             menu: Some(grand.clone()),
             dynamic: DynView {
                 mode: ViewMode::Hold,
+                wheel_visible: true,
                 centre: c2,
                 dot: Point::new(c2.x + 25.0, c2.y - 55.0),
                 hot: Some(0),
@@ -406,6 +407,7 @@ fn main() {
         ] {
             let d = DynView {
                 mode: ViewMode::Hold,
+                wheel_visible: true,
                 toast: Some(ToastView::plain(k, "Plugin notes stopped answering")),
                 ..DynView::default()
             };
@@ -414,6 +416,7 @@ fn main() {
         let card = |n: usize| {
             DynView {
             mode: ViewMode::Hold,
+            wheel_visible: true,
             card: Some(CardView {
                 card: RequestId(1),
                 title: "Translation".to_owned(),
