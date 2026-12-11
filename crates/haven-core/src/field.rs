@@ -179,6 +179,7 @@ impl State {
             && !self.fields.menu.is_empty()
         {
             self.m.field_shown = true;
+            self.m.field_below = true;
             self.fields.menu.select_all();
         }
     }
@@ -205,6 +206,8 @@ impl State {
         self.search_reset();
         self.m.mode = MenuMode::Sticky;
         self.m.field_shown = !self.fields.menu.is_empty();
+        // Erased to empty: the next typing brings the field over the wheel's place.
+        self.m.field_below &= self.m.field_shown;
         self.m.forced_scope = None;
         self.show_cursor(false);
         if let Some(centre) = self.m.levels.last().map(|l| l.centre) {
@@ -593,7 +596,7 @@ impl State {
         }
         let place = match (self.m.kind, self.m.mode) {
             (Kind::Direct, _) => FieldPlace::TopThird,
-            (Kind::Wheel, MenuMode::Search) => FieldPlace::OverWheel,
+            (Kind::Wheel, MenuMode::Search) if !self.m.field_below => FieldPlace::OverWheel,
             (Kind::Wheel, _) => FieldPlace::BelowWheel,
         };
         Some(FieldView {

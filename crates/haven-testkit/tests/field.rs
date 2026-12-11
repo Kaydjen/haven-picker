@@ -129,6 +129,36 @@ fn scenario_1_text_survives_pin_unpin_and_reopen() {
 }
 
 #[test]
+fn saved_text_comes_with_the_wheel_and_stays_below_its_place() {
+    haven_testkit::each_caps(|caps| {
+        let mut s = Sim::new(caps);
+        s.tap("main");
+        s.type_str("hello");
+        s.key(KeyName::Esc);
+        assert_eq!(s.state.mode(), MenuMode::Closed);
+        // pressed (still held): the field is up at once, together with the wheel
+        s.press("main");
+        let f = s.view().dynamic.field.expect("field shown with the wheel");
+        assert_eq!(f.place, FieldPlace::BelowWheel);
+        if s.state.mode() == MenuMode::Hold {
+            s.release("main");
+        }
+        assert_eq!(s.state.mode(), MenuMode::Sticky);
+        // editing: the wheel goes, the field keeps its place
+        s.type_str("x");
+        assert_eq!(s.state.mode(), MenuMode::Search);
+        let f = s.view().dynamic.field.expect("field");
+        assert_eq!(f.text.text, "x");
+        assert_eq!(f.place, FieldPlace::BelowWheel);
+        // erased to empty: the wheel is back; typing again puts the field over the wheel's place
+        s.key(KeyName::Backspace);
+        assert_eq!(s.state.mode(), MenuMode::Sticky);
+        s.type_str("y");
+        assert_eq!(s.view().dynamic.field.expect("field").place, FieldPlace::OverWheel);
+    });
+}
+
+#[test]
 fn scenario_2_two_pinned_fields_and_the_history_between_them() {
     let mut s = sim();
     s.tap("main");

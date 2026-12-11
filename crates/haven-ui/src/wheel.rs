@@ -1214,6 +1214,13 @@ impl WheelRenderer {
         extent_px(menu, &Theme::resolve(&menu.theme), menu.scale)
     }
 
+    /// Radius of what is drawn (ring, a lifted cell and its accent line, no shadow), physical
+    /// pixels: a field below the wheel starts past it.
+    pub fn drawn_radius(menu: &MenuView) -> f32 {
+        let theme = Theme::resolve(&menu.theme);
+        ring_radius(&geometry(menu, &theme), theme.lift_px) * menu.scale
+    }
+
     /// Forgets what was drawn at `level`; the next frame redraws the whole buffer.
     pub fn invalidate(&mut self, level: usize) {
         if let Some(l) = self.levels.get_mut(level) {

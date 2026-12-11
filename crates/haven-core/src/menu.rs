@@ -75,6 +75,8 @@ pub(crate) struct Machine {
     pub kind: Kind,
     /// The menu field is on screen in the wheel phase (saved text, or the field phase before).
     pub field_shown: bool,
+    /// The field came up with the wheel (saved text): it stays below the wheel's place.
+    pub field_below: bool,
     /// Where the direct field sits (centre of the top third of the monitor).
     pub field_at: Point,
     /// A `search` slot scoped to a plugin without a keyword.
@@ -113,6 +115,7 @@ impl Default for Machine {
             hook: None,
             kind: Kind::Wheel,
             field_shown: false,
+            field_below: false,
             field_at: Point::default(),
             forced_scope: None,
             mouse: false,
@@ -211,7 +214,7 @@ impl State {
         }
     }
 
-    /// Hold to the tap-menu (wheel phase): the saved text shows.
+    /// Hold to the tap-menu (wheel phase).
     fn become_sticky(&mut self) {
         if self.m.mode == MenuMode::Hold {
             self.m.mode = MenuMode::Sticky;
@@ -311,9 +314,8 @@ impl State {
             pointer_on: true,
             ..Machine::default()
         };
-        if !hold {
-            self.init_field();
-        }
+        // The saved text comes up together with the wheel, also while the hotkey is held.
+        self.init_field();
         if !blind {
             self.emit(Effect::Overlay(OverlayCmd::Show(Placement {
                 monitor,

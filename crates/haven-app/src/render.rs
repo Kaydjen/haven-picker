@@ -1067,7 +1067,7 @@ impl Render {
             .monitor
             .as_ref()
             .map_or(Rect::new(0.0, 0.0, 1920.0, 1040.0), |m| m.work_area);
-        let extent = sv.menu.as_ref().map_or(0.0, |m| WheelRenderer::extent(m) as f32);
+        let extent = sv.menu.as_ref().map_or(0.0, |m| WheelRenderer::drawn_radius(m));
         let origin = self.place_field(dynv, dpi, extent, work);
         self.track_pointer(b);
         let Some(panel) = &mut self.panel else {
