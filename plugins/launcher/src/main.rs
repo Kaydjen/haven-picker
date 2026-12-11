@@ -56,6 +56,14 @@ fn settings_changed(_ctx: &Ctx, values: Value) {
     }
 }
 
+/// The row's `ActionSpec`: a `launch` call back to this plugin with the row variant.
+fn launch_spec(key: &str, q: &str, variant: &str) -> Value {
+    json!({
+        "type": "plugin", "plugin": "launcher", "action": "launch",
+        "params": { "id": key, "q": q, "action": variant },
+    })
+}
+
 #[allow(clippy::unnecessary_wraps)]
 fn search(
     _ctx: &Ctx,
@@ -77,10 +85,11 @@ fn search(
             subtitle: Some(if r.is_new { format!("New - {}", r.subtitle) } else { r.subtitle }),
             icon: r.icon.map(|p| p.to_string_lossy().into_owned()),
             score: r.score,
-            action: json!({
-                "type": "plugin", "plugin": "launcher", "action": "launch",
-                "params": { "id": r.key, "q": q },
-            }),
+            action: launch_spec(&r.key, &q, "default"),
+            actions: ["admin", "folder"]
+                .into_iter()
+                .map(|v| (v.to_owned(), launch_spec(&r.key, &q, v)))
+                .collect(),
         })
         .collect();
     sink.send(items);
