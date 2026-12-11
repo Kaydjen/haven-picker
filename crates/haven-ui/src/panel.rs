@@ -472,12 +472,22 @@ impl PanelRenderer {
     fn row_icon(&mut self, key: Option<&str>, px: u32, tint: Rgba) -> Image {
         let key = key.unwrap_or("builtin:app").to_owned();
         let icons = &*self.icons;
-        let got = self
-            .icon_cache
-            .get_or_insert_with(&(key.clone(), px), || {
-                let pm = icons::rasterize(&icons.load(&key)?, px)?;
+        let ck = (key.clone(), px);
+        // A file that is not there yet (the plugin is still writing its icons) is not
+        // remembered as missing: the next draw looks again.
+        let bytes = if self.icon_cache.contains(&ck) {
+            None
+        } else {
+            icons.load(&key)
+        };
+        let got = if self.icon_cache.contains(&ck) || bytes.is_some() {
+            self.icon_cache.get_or_insert_with(&ck, || {
+                let pm = icons::rasterize(&bytes?, px)?;
                 Some(image_of(&pm))
-            });
+            })
+        } else {
+            None
+        };
         got.unwrap_or_else(|| {
             self.icon_cache
                 .get_or_insert_with(&("builtin:app".to_owned(), px), || {
@@ -955,5 +965,43 @@ impl FieldRenderer {
     /// Caret offset for a click `x` buffer pixels from the start of the text (scroll added).
     pub fn hit_offset(&self, text: &str, x: f32, theme: &Theme, scale: f32) -> usize {
         self.inner.hit_offset(text, x, theme, scale)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::icons::FsIcons;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// Has no file until `ready` is set, like a plugin still writing its icons.
+    struct Late(Arc<AtomicBool>);
+
+    impl IconSource for Late {
+        fn load(&self, key: &str) -> Option<Vec<u8>> {
+            if key.starts_with("builtin:") {
+                return FsIcons::default().load(key);
+            }
+            self.0
+                .load(Ordering::SeqCst)
+                .then(|| FsIcons::default().load("builtin:search"))
+                .flatten()
+        }
+    }
+
+    #[test]
+    fn an_icon_written_later_is_picked_up() {
+        let Some(fonts) = crate::demo::load_fonts() else {
+            return;
+        };
+        let ready = Arc::new(AtomicBool::new(false));
+        let mut p = PanelRenderer::new(Arc::new(fonts), Box::new(Late(Arc::clone(&ready))))
+            .expect("panel");
+        let tint = Rgba::rgb(0xff, 0xff, 0xff);
+        let _ = p.row_icon(Some("C:/icons/app.png"), 32, tint);
+        assert!(!p.icon_cache.contains(&("C:/icons/app.png".to_owned(), 32)));
+        ready.store(true, Ordering::SeqCst);
+        let _ = p.row_icon(Some("C:/icons/app.png"), 32, tint);
+        assert!(p.icon_cache.contains(&("C:/icons/app.png".to_owned(), 32)));
     }
 }
