@@ -604,6 +604,7 @@ impl State {
                 trail,
                 hot: m.hot,
                 flash: m.flash,
+                hot_progress: self.hot_progress(),
                 dot: m.p,
                 search: self.search_view(),
                 field: self.field_view(),
@@ -614,6 +615,24 @@ impl State {
                 anchor: None,
             },
         }
+    }
+
+    /// Pointer progress toward the launch distance for the hot slot; 1 while a slot flashes.
+    fn hot_progress(&self) -> f32 {
+        if self.m.flash.is_some() {
+            return 1.0;
+        }
+        if self.m.hot.is_none() || !matches!(self.m.mode, MenuMode::Hold | MenuMode::Sticky) {
+            return 0.0;
+        }
+        let Some(wheel) = self.active_wheel() else {
+            return 0.0;
+        };
+        let t = &self.config.tuning;
+        let dpi = self.m.dpi;
+        let dead = t.dead_zone * dpi;
+        let launch = (wheel.launch_radius(t.launch_at) * dpi).max(dead);
+        crate::geom::launch_progress((self.m.p - self.origin()).len(), dead, launch)
     }
 
     fn search_view(&self) -> Option<haven_api::SearchView> {

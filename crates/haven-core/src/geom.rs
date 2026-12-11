@@ -128,9 +128,31 @@ pub fn at_monitor_edge(monitor: &Rect, p: Point) -> bool {
         || p.y >= monitor.bottom() - 2.0
 }
 
+/// How far a pointer at `dist` from the origin has gone from the dead zone edge (`dead`) to the
+/// launch distance (`launch`): 0 inside the dead zone, 1 at or past the launch point.
+pub fn launch_progress(dist: f32, dead: f32, launch: f32) -> f32 {
+    let span = launch - dead;
+    if span <= f32::EPSILON {
+        return if dist >= launch { 1.0 } else { 0.0 };
+    }
+    ((dist - dead) / span).clamp(0.0, 1.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_progress_runs_from_dead_zone_to_launch_point() {
+        assert!(launch_progress(10.0, 25.0, 100.0).abs() < 1e-6);
+        assert!(launch_progress(25.0, 25.0, 100.0).abs() < 1e-6);
+        assert!((launch_progress(62.5, 25.0, 100.0) - 0.5).abs() < 1e-6);
+        assert!((launch_progress(100.0, 25.0, 100.0) - 1.0).abs() < 1e-6);
+        assert!((launch_progress(400.0, 25.0, 100.0) - 1.0).abs() < 1e-6);
+        // the dead zone reaches the launch point: a step, never a division by zero
+        assert!(launch_progress(30.0, 40.0, 40.0).abs() < 1e-6);
+        assert!((launch_progress(40.0, 40.0, 40.0) - 1.0).abs() < 1e-6);
+    }
 
     #[test]
     fn equal_weights_centre_first_slot_on_start() {

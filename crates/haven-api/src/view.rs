@@ -187,6 +187,10 @@ pub struct DynView {
     pub hot: Option<usize>,
     /// The slot flashing while `Closing`.
     pub flash: Option<usize>,
+    /// How far the pointer went from the dead zone to the launch distance, `0..=1` (0 with no
+    /// hot slot, 1 while a slot flashes). Drives the growing accent line of the hot slot.
+    #[serde(default)]
+    pub hot_progress: f32,
     /// The virtual pointer.
     pub dot: Point,
     pub search: Option<SearchView>,
