@@ -223,7 +223,7 @@ fn camel_split(s: &str) -> String {
     out
 }
 
-/// Names beyond the display name: package name for Store apps, English and Russian program
+/// Names beyond the display name: package name for packaged apps, English and Russian program
 /// description for programs with a file.
 pub fn aliases(raw: &RawItem) -> Vec<String> {
     let mut v = Vec::new();

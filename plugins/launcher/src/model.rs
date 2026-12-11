@@ -16,7 +16,7 @@ pub struct Entry {
     pub aliases: Vec<String>,
     /// What to hand to the shell: `shell:AppsFolder\<parsing name>` or a file path.
     pub launch: String,
-    /// The program file when known (not for Store apps).
+    /// The program file when known (not for packaged apps).
     #[serde(default)]
     pub target: Option<String>,
     #[serde(default)]

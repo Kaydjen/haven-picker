@@ -198,7 +198,7 @@ impl Engine {
                     key: e.key.clone(),
                     name: e.name.clone(),
                     subtitle: e.target.clone().unwrap_or_else(|| {
-                        if e.store { "Store app".to_owned() } else { e.launch.clone() }
+                        if e.store { "Packaged app".to_owned() } else { e.launch.clone() }
                     }),
                     icon: e.icon.as_ref().map(|n| icons.join(n)),
                     score: h.score,

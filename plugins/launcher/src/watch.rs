@@ -1,4 +1,4 @@
-//! Change signals: folder watches, the registry key where Store packages are listed, and the
+//! Change signals: folder watches, the registry key where packaged apps are listed, and the
 //! package catalog events. Each signal only sends `Trigger::Debounced`; the scanner waits for
 //! quiet before it scans.
 
@@ -156,7 +156,7 @@ unsafe fn arm_registry(key: HKEY, event: HANDLE) {
     }
 }
 
-/// Subscribes to Store package events. Returns the guard that keeps the subscription alive;
+/// Subscribes to packaged-app events. Returns the guard that keeps the subscription alive;
 /// `None` (logged) when the system refuses, the registry watch still covers installs then.
 pub struct PackageEvents {
     stop: Option<Sender<()>>,
