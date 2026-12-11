@@ -11,7 +11,7 @@ use haven_api::{
     Clock, Completion, Component, Failure, Inject, InjectRequest, Origin, PlatformEvent,
     RequestId, RunAction,
 };
-use haven_core::{Msg, SelectionDone};
+use haven_core::{ClipboardDone, Msg, SelectionDone};
 use haven_host::Host;
 use haven_protocol::rpc::{Id, RpcError};
 use haven_protocol::PluginId as HostPluginId;
@@ -62,6 +62,10 @@ pub enum Job {
     PluginClipboardSet(Reply, String),
     /// `host.paste`.
     PluginPaste(Reply, String),
+    /// The clipboard text for the core (the typing field pastes it).
+    ReadClipboard(RequestId),
+    /// Copy from the typing field.
+    WriteClipboard(String),
 }
 
 struct Ctx {
@@ -213,6 +217,18 @@ impl Ctx {
                     at: self.clock.now(),
                 }));
             }
+            Job::ReadClipboard(request) => {
+                let result = b.clipboard.get().map_err(|e| e.to_string());
+                self.inbox.msg(Msg::Clipboard(ClipboardDone {
+                    request,
+                    result,
+                    at: self.clock.now(),
+                }));
+            }
+            Job::WriteClipboard(text) => match b.clipboard.set(&text) {
+                Ok(()) => self.done(Component::Selection, "clipboard", ""),
+                Err(e) => self.fail(Component::Selection, "clipboard", e.to_string(), origin),
+            },
             Job::PluginSelection(reply) => {
                 let outcome = match b.selection.read() {
                     Ok(t) if t.is_empty() => Ok(json!({ "text": null })),

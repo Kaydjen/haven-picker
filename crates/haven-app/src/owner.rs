@@ -126,6 +126,8 @@ pub struct Owner {
     place: Option<(Option<haven_api::MonitorInfo>, haven_api::Point)>,
     /// The mouse cursor is hidden by us right now.
     cursor_hidden: bool,
+    /// The core showed the cursor for typing: the first wheel frame must not hide it again.
+    cursor_by_core: bool,
     next_id: u64,
     was_open: bool,
     prestart_delay: Duration,
@@ -218,6 +220,7 @@ impl Owner {
             pending_note: None,
             place: None,
             cursor_hidden: false,
+            cursor_by_core: false,
             next_id: OWN_IDS,
             was_open: false,
             prestart_delay,
@@ -461,10 +464,17 @@ impl Owner {
                 haven_api::PointerCmd::Stop => b.pointer.stop(),
             },
             // The platform side of the typing field is not built yet: these only leave a trace.
-            Effect::ReadClipboard(_)
-            | Effect::WriteClipboard(_)
-            | Effect::MouseHook(_)
-            | Effect::Cursor(_)
+            Effect::ReadClipboard(request) => self.workers.submit(Job::ReadClipboard(request)),
+            Effect::WriteClipboard(text) => self.workers.submit(Job::WriteClipboard(text)),
+            Effect::Cursor(haven_api::CursorCmd::Show) => {
+                self.cursor_by_core = true;
+                self.show_cursor();
+            }
+            Effect::Cursor(haven_api::CursorCmd::Hide) => {
+                self.cursor_by_core = false;
+                self.hide_cursor();
+            }
+            Effect::MouseHook(_)
             | Effect::Pinned(_)
             | Effect::SaveFields(_) => tracing::debug!("effect without a platform part yet"),
             Effect::SetHotkeys(set) => self.set_hotkeys(&b, set),
@@ -587,6 +597,13 @@ impl Owner {
     /// pointer comes from Raw Input: a fullscreen app like a code editor keeps its cursor
     /// visible, and in a game that hides its own cursor the hide changes nothing.
     fn first_frame(&mut self) {
+        if self.cursor_by_core {
+            return;
+        }
+        self.hide_cursor();
+    }
+
+    fn hide_cursor(&mut self) {
         if self.cursor_hidden
             || !self.state.config().tuning.hide_cursor
             || !matches!(
@@ -633,6 +650,7 @@ impl Owner {
         if open && !self.was_open {
             self.note_clear();
             self.place = None;
+            self.cursor_by_core = false;
         }
         self.was_open = open;
         self.last_view = view;
