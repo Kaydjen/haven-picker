@@ -411,12 +411,11 @@ impl State {
             };
             (x.clamp(lo_x, hi_x), py)
         };
+        // A shown panel moves and resizes in its next commit, together with its new content:
+        // moving it here would show the old picture at the new place for a frame.
         let s = &mut self.slots[SLOT_PANEL];
         s.x = px;
         s.y = py;
-        if s.visible {
-            place_window(s.hwnd(), px, py, pw, ph, false);
-        }
         self.publish_panel();
     }
 

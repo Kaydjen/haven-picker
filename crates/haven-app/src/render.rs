@@ -1076,9 +1076,12 @@ impl Render {
         let lay = panel.layout(dynv, &self.theme);
         let empty = lay.is_empty();
         let (w, h) = lay.size_px(dpi);
+        // A new size or place reaches the screen only with the next commit (one step, no jump).
+        let mut moved = false;
         if !empty && (w, h) != self.panel_size {
             log(b.overlay.resize(Surface::Panel, w, h), "resize panel");
             self.panel_size = (w, h);
+            moved = true;
         }
         if let (Some(o), false) = (origin, empty) {
             let anchor = Point::new(o.x + w as f32 / 2.0, o.y + h as f32 / 2.0);
@@ -1086,6 +1089,7 @@ impl Render {
             if self.field_anchor != Some(anchor) {
                 log(b.overlay.show_panel(work, anchor), "show panel");
                 self.field_anchor = Some(anchor);
+                moved = true;
             }
         }
         let mut out = None;
@@ -1113,7 +1117,7 @@ impl Render {
         if !self.panel_on {
             self.fade = self.fade_in(dynv);
         }
-        if frame.dirty.is_some() || self.fade.is_some() {
+        if frame.dirty.is_some() || self.fade.is_some() || moved {
             let alpha = self.fade_alpha();
             log(b.overlay.commit(Surface::Panel, None, alpha), "commit panel");
             self.panel_on = true;
