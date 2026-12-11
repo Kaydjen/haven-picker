@@ -109,6 +109,18 @@ fn is_color(s: &str) -> bool {
     })
 }
 
+/// Number ranges of the animation tokens: (key, lowest, highest).
+const MOTION_RANGES: &[(&str, f64, f64)] = &[
+    ("open_ms", 0.0, 2000.0),
+    ("close_ms", 0.0, 2000.0),
+    ("fade_ms", 0.0, 2000.0),
+    ("lift_ms", 0.0, 2000.0),
+    ("lift_px", 0.0, 40.0),
+    ("open_scale", 0.5, 1.0),
+    ("field_in_ms", 0.0, 2000.0),
+    ("list_in_ms", 0.0, 2000.0),
+];
+
 fn theme(t: &mut ThemeConfig, scope: &Scope, path: &str, issues: &mut Vec<Issue>) {
     let bad_colors: Vec<String> = t
         .color
@@ -124,6 +136,21 @@ fn theme(t: &mut ThemeConfig, scope: &Scope, path: &str, issues: &mut Vec<Issue>
             format!("{path}.color.{key}"),
             "colour must look like `#rrggbb` or `#rrggbbaa`; the token is ignored",
         ));
+    }
+    for (key, lo, hi) in MOTION_RANGES {
+        let ok = t
+            .motion
+            .get(*key)
+            .is_none_or(|v| v.as_f64().is_some_and(|f| (*lo..=*hi).contains(&f)));
+        if !ok {
+            t.motion.remove(*key);
+            issues.push(Issue::warning(
+                IssueKind::Range,
+                scope.clone(),
+                format!("{path}.motion.{key}"),
+                format!("value must be a number between {lo} and {hi}; the token is ignored"),
+            ));
+        }
     }
     for key in ["shadow_alpha", "fill_alpha"] {
         let ok = t

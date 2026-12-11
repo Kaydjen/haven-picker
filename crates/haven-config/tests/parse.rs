@@ -394,6 +394,20 @@ fn invalid_theme_values_are_dropped_with_a_warning() {
     assert_eq!(issues.len(), 2);
 }
 
+#[test]
+fn motion_values_out_of_range_are_dropped_with_a_warning() {
+    let (cfg, issues) = ok(
+        "[theme.motion]\nlift_ms = 150\nlift_px = 99\nfade_ms = \"slow\"\nopen_scale = 0.9\nfield_in_ms = 0\n",
+    );
+    assert!(cfg.theme.motion.contains_key("lift_ms"));
+    assert!(cfg.theme.motion.contains_key("open_scale"));
+    assert!(cfg.theme.motion.contains_key("field_in_ms"));
+    assert!(!cfg.theme.motion.contains_key("lift_px"));
+    assert!(!cfg.theme.motion.contains_key("fade_ms"));
+    assert_eq!(issues.len(), 2);
+    assert!(issues.iter().all(|i| i.kind == IssueKind::Range));
+}
+
 const OS_SLOT: &str = r#"
 [menus.main]
 hotkey = "Ctrl+Alt+Space"

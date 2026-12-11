@@ -164,7 +164,7 @@
 #   Fill of an item under the pointer. Has no effect yet: the item under the pointer
 #   is painted with bg_active.
 
-# bg_active = "#242424"
+# bg_active = "#222222"
 #   Fill of the item that is lit, the one the pointer points at.
 
 # hub = "#0e0e0e"
@@ -327,15 +327,40 @@
 # ---- animation: [theme.motion] ----
 [theme.motion]
 
-# open_ms = 160
-#   How long the wheel takes to appear, in ms. Range 0 to 2000. 0 = at once.
+# open_ms = 120
+#   How long the wheel takes to appear, in ms: it fades in while growing a little
+#   (see open_scale). Range 0 to 2000. 0 = at once.
 
 # close_ms = 110
 #   How long the wheel takes to disappear, in ms. Range 0 to 2000. 0 = at once.
 
+# open_scale = 0.94
+#   How big the wheel is at the start of its appearing, as a share of its full size.
+#   Range 0.5 to 1. 1 = the wheel does not grow, it only fades in (use this if the
+#   opening looks jerky on a slow computer).
+
+# fade_ms = 140
+#   How long the wheel takes to fade out when you start typing (the search field
+#   takes its place) and to fade back in when you return to the wheel, in ms.
+#   Range 0 to 2000. 0 = at once.
+
+# lift_ms = 120
+#   How long the item under the pointer takes to lift (and to settle back when the
+#   pointer leaves it), in ms. Range 0 to 2000. 0 = at once.
+
+# lift_px = 8
+#   How far the item under the pointer moves outward when it lifts, in pixels
+#   (it also grows by 4 percent). Range 0 to 40. 0 = it only changes colour.
+
+# field_in_ms = 120
+#   How long the search field takes to appear, in ms. Range 0 to 2000. 0 = at once.
+
+# list_in_ms = 120
+#   How long the list of results takes to appear under the field, in ms.
+#   Range 0 to 2000. 0 = at once.
+
 # hover_ms = 100
-#   How long an item takes to light up or go dark when the pointer moves over it,
-#   in ms. Range 0 to 2000. 0 = at once.
+#   No longer used (replaced by lift_ms).
 
 # easing = "out"
 #   The pace of the animations. One of:
