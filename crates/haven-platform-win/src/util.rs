@@ -50,3 +50,19 @@ impl SinkCell {
         }
     }
 }
+
+/// haven is a windowed program (no console of its own). Run from a terminal, its commands print
+/// to that terminal: attach to the parent's console when no output was handed over (a pipe or a
+/// file stays as it is).
+pub fn attach_parent_console() {
+    use windows_sys::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE,
+    };
+    // SAFETY: plain queries of this process's standard handles.
+    unsafe {
+        let out = GetStdHandle(STD_OUTPUT_HANDLE);
+        if out.is_null() || out == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}

@@ -1,3 +1,6 @@
+// A windowed program: started from Explorer or at sign-in it opens no console window.
+#![windows_subsystem = "windows"]
+
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -58,6 +61,8 @@ enum Command {
 }
 
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    haven_platform_win::attach_parent_console();
     let cli = Cli::parse();
     let id = InstanceId::new(cli.instance.as_deref());
     if let Some(pid) = cli.guard {

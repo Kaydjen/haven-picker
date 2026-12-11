@@ -68,6 +68,8 @@ mod vsync;
 #[cfg(windows)]
 pub use clock::{QpcClock, qpc_to_ms};
 #[cfg(windows)]
+pub use util::attach_parent_console;
+#[cfg(windows)]
 pub use cursor::{WinCursor, restore_system_cursors};
 #[cfg(windows)]
 pub use displays::WinDisplays;
