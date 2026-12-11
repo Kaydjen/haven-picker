@@ -13,6 +13,7 @@
 
 pub mod defaults;
 mod exes;
+mod fields;
 pub mod io;
 pub mod keys;
 mod lines;
@@ -22,4 +23,5 @@ mod validate;
 
 pub use defaults::{CONFIG_REFERENCE_TOML, STARTER_CONFIG_TOML, builtin_default};
 pub use exes::dim_missing_executables;
+pub use fields::{load_fields, save_fields};
 pub use parse::{Parsed, parse};

@@ -38,6 +38,8 @@ use crate::workers::{Job, Reply, Workers};
 /// How long a card nobody answers stays.
 /// How often the owner tells the guard process it is alive.
 const HEARTBEAT: Duration = Duration::from_secs(1);
+/// Fields are written this long after the last change.
+const FIELDS_SAVE_DELAY: Duration = Duration::from_millis(500);
 const CARD_MS: u64 = 30_000;
 /// How long a plugin's toast stays over an open menu.
 const TOAST_MS: u64 = 1400;
@@ -126,6 +128,9 @@ pub struct Owner {
     place: Option<(Option<haven_api::MonitorInfo>, haven_api::Point)>,
     /// The mouse cursor is hidden by us right now.
     cursor_hidden: bool,
+    /// The latest fields to write, and the number of the change that scheduled the write.
+    fields_pending: Option<haven_api::FieldsSnapshot>,
+    fields_gen: u64,
     /// The core showed the cursor for typing: the first wheel frame must not hide it again.
     cursor_by_core: bool,
     next_id: u64,
@@ -220,6 +225,8 @@ impl Owner {
             pending_note: None,
             place: None,
             cursor_hidden: false,
+            fields_pending: None,
+            fields_gen: 0,
             cursor_by_core: false,
             next_id: OWN_IDS,
             was_open: false,
@@ -267,6 +274,12 @@ impl Owner {
         self.issues = loaded.issues;
         self.queue
             .push_back(Msg::Config(Ok(Arc::new(loaded.config))));
+        if let Some(saved) = haven_config::load_fields(&self.dirs) {
+            let monitors = b.displays.monitors();
+            self.queue.push_back(Msg::RestoreFields(crate::fieldstore::fit_to_monitors(
+                saved, &monitors,
+            )));
+        }
         self.drain();
         self.rescan_plugins();
     }
@@ -314,8 +327,18 @@ impl Owner {
         self.shutdown();
     }
 
+    /// Writes the fields that wait for it.
+    fn flush_fields(&mut self) {
+        if let Some(snap) = self.fields_pending.take()
+            && let Err(e) = haven_config::save_fields(&self.dirs, &snap)
+        {
+            tracing::warn!("cannot save the fields: {e}");
+        }
+    }
+
     fn shutdown(&mut self) {
         tracing::info!("haven stopping");
+        self.flush_fields();
         let b = self.backend.get();
         self.show_cursor();
         // the process is about to end: wait until the cursor thread has put it back
@@ -482,8 +505,13 @@ impl Owner {
                 }
                 haven_api::MouseHookCmd::Disarm => b.mouse.disarm(),
             },
-            Effect::Pinned(_)
-            | Effect::SaveFields(_) => tracing::debug!("effect without a platform part yet"),
+            Effect::SaveFields(snap) => {
+                self.fields_pending = Some(snap);
+                self.fields_gen += 1;
+                self.scheduler
+                    .after(AppTimer::SaveFields(self.fields_gen), FIELDS_SAVE_DELAY);
+            }
+            Effect::Pinned(_) => tracing::debug!("effect without a platform part yet"),
             Effect::SetHotkeys(set) => self.set_hotkeys(&b, set),
             Effect::SetTimer(t) => self.scheduler.set(t.id, t.after_ms),
             Effect::CancelTimer(id) => self.scheduler.cancel(id),
@@ -1016,6 +1044,11 @@ impl Owner {
             AppTimer::CardTimeout(id) => {
                 if self.card.as_ref().is_some_and(|c| c.id == id) {
                     self.resolve_card(None);
+                }
+            }
+            AppTimer::SaveFields(generation) => {
+                if generation == self.fields_gen {
+                    self.flush_fields();
                 }
             }
             AppTimer::Heartbeat => {

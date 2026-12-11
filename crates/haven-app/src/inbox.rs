@@ -33,6 +33,8 @@ pub enum AppTimer {
     CursorRefresh(u64),
     /// Tell the guard process the owner thread is alive.
     Heartbeat,
+    /// The fields stayed unchanged long enough to be saved (the number of the change).
+    SaveFields(u64),
 }
 
 /// Everything the owner thread reacts to.

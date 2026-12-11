@@ -4,6 +4,7 @@
 pub mod app;
 pub mod backend;
 pub mod error;
+pub mod fieldstore;
 pub mod guard;
 #[cfg(windows)]
 pub mod guard_win;
