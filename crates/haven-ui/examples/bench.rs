@@ -168,6 +168,7 @@ fn main() {
             scope: None,
             rows: rows.clone(),
             selected: Some(sel),
+            ..SearchView::default()
         }),
         toast: Some(ToastView::plain(ToastKind::Info, "ok")),
         ..DynView::default()

@@ -266,6 +266,7 @@ fn panel_search_and_toast_stack_without_overlap() {
             scope: Some("apps".into()),
             rows,
             selected: Some(9),
+            ..SearchView::default()
         }),
         toast: Some(ToastView::plain(ToastKind::Error, "x")),
         ..DynView::default()

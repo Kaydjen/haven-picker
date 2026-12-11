@@ -399,10 +399,7 @@ impl Owner {
                 self.card_key(k);
                 true
             }
-            Msg::Platform(PlatformEvent::Ui { event, .. }) => {
-                self.ui_event(event);
-                true
-            }
+            Msg::Platform(PlatformEvent::Ui { event, .. }) => self.ui_event(event),
             Msg::Platform(PlatformEvent::ThreadDied { name, at }) => {
                 !self.thread_died(name, *at)
             }
@@ -463,6 +460,13 @@ impl Owner {
                 }
                 haven_api::PointerCmd::Stop => b.pointer.stop(),
             },
+            // The platform side of the typing field is not built yet: these only leave a trace.
+            Effect::ReadClipboard(_)
+            | Effect::WriteClipboard(_)
+            | Effect::MouseHook(_)
+            | Effect::Cursor(_)
+            | Effect::Pinned(_)
+            | Effect::SaveFields(_) => tracing::debug!("effect without a platform part yet"),
             Effect::SetHotkeys(set) => self.set_hotkeys(&b, set),
             Effect::SetTimer(t) => self.scheduler.set(t.id, t.after_ms),
             Effect::CancelTimer(id) => self.scheduler.cancel(id),
@@ -737,7 +741,7 @@ impl Owner {
             },
             Key::Code(c) if c.name == KeyName::Enter && !c.repeat => pick(0),
             Key::Code(c) if c.name == KeyName::Esc && !c.repeat => None,
-            Key::Code(_) => return,
+            Key::Code(_) | Key::CtrlTap => return,
         };
         self.resolve_card(chosen.as_deref());
     }
@@ -797,13 +801,17 @@ impl Owner {
         self.push_view();
     }
 
-    fn ui_event(&mut self, event: &UiEvent) {
+    /// Card and panel events are the app's; the others (pin button, selection) go on to the core.
+    fn ui_event(&mut self, event: &UiEvent) -> bool {
         let (card, button) = match event {
             UiEvent::CardButton { card, button } => (*card, Some(button.as_str())),
             UiEvent::CardDismissed { card } => (*card, None),
             UiEvent::PanelHover { inside } => {
                 self.note_hover(*inside);
-                return;
+                return true;
+            }
+            UiEvent::PinButton | UiEvent::FieldSelect { .. } | UiEvent::ListSide { .. } => {
+                return false;
             }
         };
         if self.note.as_ref().is_some_and(|n| n.id == card.0) {
@@ -812,11 +820,12 @@ impl Owner {
                 Some(CLOSE_BUTTON) | None => self.note_clear_and_show(),
                 Some(_) => {}
             }
-            return;
+            return true;
         }
         if self.card.as_ref().is_some_and(|c| c.id == card) {
             self.resolve_card(button.filter(|b| *b != CLOSE_BUTTON));
         }
+        true
     }
 
     // ---- error messages ----

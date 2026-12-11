@@ -64,7 +64,6 @@ pub fn slots(n: usize, weights: &[f32], heights: &[f32]) -> Vec<SlotView> {
                 },
                 icon: (i % 3 != 2).then(|| format!("builtin:{}", ICONS[i % 12])),
                 color: None,
-                quick_key: (i < 9).then(|| (i + 1).to_string()),
                 span: AngleSpan {
                     start: a,
                     end: a + span,
