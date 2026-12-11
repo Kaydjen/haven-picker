@@ -98,6 +98,9 @@ pub struct SearchRow {
     pub subtitle: Option<String>,
     pub plugin: String,
     pub icon: Option<String>,
+    /// Draw the "new" mark on the row.
+    #[serde(default)]
+    pub new: bool,
     /// The plugin of this row crashed; the row stays but is dimmed.
     pub dim: bool,
 }

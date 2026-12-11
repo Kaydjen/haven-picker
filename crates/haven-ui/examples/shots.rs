@@ -359,6 +359,7 @@ fn main() {
                 .take(n)
                 .enumerate()
                 .map(|(i, (a, b, c, d))| SearchRow {
+                    new: false,
                     title: (*a).to_owned(),
                     subtitle: b.map(str::to_owned),
                     plugin: (*c).to_owned(),

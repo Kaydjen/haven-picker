@@ -386,6 +386,7 @@ impl Sim {
         let items = titles
             .iter()
             .map(|t| SearchRow {
+                new: false,
                 title: (*t).to_owned(),
                 subtitle: None,
                 plugin: plugin.to_owned(),

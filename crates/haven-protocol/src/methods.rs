@@ -125,6 +125,9 @@ pub struct SearchItem {
     /// Shift+Enter on the row). Missing ones fall back to the host's own rule.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub actions: BTreeMap<String, Value>,
+    /// Draw a small "new" mark on the row (for example a program installed recently).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub new: bool,
 }
 
 /// `search.result` notification parameters (a streamed batch).
@@ -214,6 +217,7 @@ mod tests {
                 score: 0.5,
                 action: json!({"type": "open", "target": "x"}),
                 actions: BTreeMap::from([("folder".to_owned(), json!({"type": "open", "target": "y"}))]),
+                new: true,
             }],
         });
         round(&SearchDone { search_id: 3, done: true });

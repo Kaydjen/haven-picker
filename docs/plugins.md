@@ -431,6 +431,7 @@ shown, so the selected row never jumps):
 Item: `id` (string), `title` (string), optional `subtitle` and `icon`, `score` (number, higher is
 better, default 0), `action` (an action spec, run when the row is chosen; use
 `{"type":"plugin","plugin":"<id>","action":"<id>","params":{...}}` to come back to yourself).
+Optional `new` (boolean, default false) puts a small "new" mark on the row.
 Respect `limit` (20): the host shows at most 20 rows per plugin and drops the rest.
 
 Row keys: Enter runs `action` (variant `"default"`), Ctrl+Shift+Enter asks for `"admin"` and

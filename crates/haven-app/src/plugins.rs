@@ -447,6 +447,7 @@ impl Bridge {
                     subtitle: i.subtitle,
                     plugin: pid.to_owned(),
                     icon: i.icon,
+                    new: i.new,
                     dim: false,
                 };
                 (i.score, row, (i.action, i.actions))

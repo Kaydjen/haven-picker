@@ -154,6 +154,7 @@ fn main() {
     let theme = Theme::default();
     let rows: Vec<SearchRow> = (0..6)
         .map(|i| SearchRow {
+            new: false,
             title: format!("Terminal {i}"),
             subtitle: Some("C:\\Windows\\System32\\cmd.exe".to_owned()),
             plugin: "apps".to_owned(),

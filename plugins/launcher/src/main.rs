@@ -82,9 +82,10 @@ fn search(
         .map(|r| SearchItem {
             id: r.key.clone(),
             title: r.name,
-            subtitle: Some(if r.is_new { format!("New - {}", r.subtitle) } else { r.subtitle }),
+            subtitle: Some(r.subtitle),
             icon: r.icon.map(|p| p.to_string_lossy().into_owned()),
             score: r.score,
+            new: r.is_new,
             action: launch_spec(&r.key, &q, "default"),
             actions: ["admin", "folder"]
                 .into_iter()

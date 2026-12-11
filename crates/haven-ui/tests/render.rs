@@ -252,6 +252,7 @@ fn panel_search_and_toast_stack_without_overlap() {
     let th = Theme::default();
     let rows = (0..10)
         .map(|i| SearchRow {
+            new: false,
             title: format!("row {i}"),
             subtitle: None,
             plugin: "p".into(),
