@@ -143,6 +143,8 @@ pub struct Owner {
     cursor_gen: u64,
     stopping: bool,
     last_tray: Option<haven_api::TrayStatus>,
+    /// The pinned windows are hidden because the foreground app is in exclusive fullscreen.
+    pinned_hidden: bool,
     trace: Arc<Trace>,
 }
 
@@ -237,6 +239,7 @@ impl Owner {
             cursor_gen: 0,
             stopping: false,
             last_tray: None,
+            pinned_hidden: false,
             trace,
         })
     }
@@ -425,6 +428,17 @@ impl Owner {
                 self.card_key(k);
                 true
             }
+            Msg::Platform(PlatformEvent::Env {
+                event: haven_api::EnvEvent::ForegroundChanged(info),
+                ..
+            }) => {
+                let blind = info.fullscreen == haven_api::FullscreenKind::Exclusive;
+                if blind != self.pinned_hidden {
+                    self.pinned_hidden = blind;
+                    self.render.send(RenderCmd::PinnedHidden(blind));
+                }
+                false
+            }
             Msg::Platform(PlatformEvent::Ui { event, at }) => self.ui_event(event, *at),
             Msg::Platform(PlatformEvent::ThreadDied { name, at }) => {
                 !self.thread_died(name, *at)
@@ -511,7 +525,7 @@ impl Owner {
                 self.scheduler
                     .after(AppTimer::SaveFields(self.fields_gen), FIELDS_SAVE_DELAY);
             }
-            Effect::Pinned(_) => tracing::debug!("effect without a platform part yet"),
+            Effect::Pinned(cmd) => self.render.send(RenderCmd::Pinned(cmd)),
             Effect::SetHotkeys(set) => self.set_hotkeys(&b, set),
             Effect::SetTimer(t) => self.scheduler.set(t.id, t.after_ms),
             Effect::CancelTimer(id) => self.scheduler.cancel(id),
@@ -853,6 +867,10 @@ impl Owner {
             UiEvent::CardDismissed { card } => (*card, None),
             UiEvent::PanelHover { inside } => {
                 self.note_hover(*inside);
+                return true;
+            }
+            UiEvent::PinnedMouse { id, mouse } => {
+                self.render.send(RenderCmd::PinnedMouse { id: *id, mouse: *mouse });
                 return true;
             }
             UiEvent::PinButton
@@ -1516,6 +1534,7 @@ impl Owner {
                             new.tray.set_status(s);
                         }
                     }
+                    "haven-pinned" => self.render.send(RenderCmd::PinnedRebuild),
                     "haven-pointer" => {
                         let raw = self.state.config().tuning.raw_scale;
                         (new.set_raw_factor)(raw);

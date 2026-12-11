@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use haven_api::{
     Capabilities, Clipboard, Clock, CursorVisibility, Displays, EnvWatch, ExecutableFinder, Foreground, ForegroundInfo, HotkeyBinding,
     HotkeyHost, Injector, KeyCapture, KeyCaptureMode, KeyFilter, Launcher, MonitorInfo, MouseHook, Overlay,
-    PixelBuffer, Placement, PlatformError, PlatformInfo, PlatformResult, Point, PointerFeed,
+    FieldId, PinnedRegions, PinnedWindows, PixelBuffer, Placement, PlatformError, PlatformInfo, PlatformResult, Point, PointerFeed,
     PointerMode, Rect, RequestId, SelectionReader, Sink, Stamp, Surface, ToastKind, Tray,
     TrayStatus, BindingFailure, FilterMode, Inject, RunAction,
 };
@@ -27,6 +27,7 @@ pub struct Backend {
     pub mouse: Arc<dyn MouseHook>,
     pub pointer: Arc<dyn PointerFeed>,
     pub overlay: Arc<dyn Overlay>,
+    pub pinned: Arc<dyn PinnedWindows>,
     pub displays: Arc<dyn Displays>,
     pub foreground: Arc<dyn Foreground>,
     pub selection: Arc<dyn SelectionReader>,
@@ -53,6 +54,7 @@ impl Backend {
         self.mouse.attach(Arc::clone(sink));
         self.pointer.attach(Arc::clone(sink));
         self.overlay.attach(Arc::clone(sink));
+        self.pinned.attach(Arc::clone(sink));
         self.tray.attach(Arc::clone(sink));
         self.env.attach(Arc::clone(sink));
     }
@@ -71,6 +73,7 @@ impl Backend {
             mouse: p.mouse.clone(),
             pointer: p.pointer.clone(),
             overlay: p.overlay.clone(),
+            pinned: p.pinned.clone(),
             displays: p.displays.clone(),
             foreground: p.foreground.clone(),
             selection: p.selection.clone(),
@@ -108,6 +111,7 @@ impl Backend {
             mouse: n.clone(),
             pointer: n.clone(),
             overlay: n.clone(),
+            pinned: n.clone(),
             displays: n.clone(),
             foreground: n.clone(),
             selection: n.clone(),
@@ -135,7 +139,7 @@ fn windows_fonts_dir() -> PathBuf {
 
 #[cfg(windows)]
 fn windows_rebuild(shared: Arc<haven_platform_win::Shared>) -> Rebuild {
-    use haven_platform_win::{WinEnvWatch, WinHotkeys, WinKeyCapture, WinMouseHook, WinOverlay, WinPointer, WinTray};
+    use haven_platform_win::{WinEnvWatch, WinHotkeys, WinKeyCapture, WinMouseHook, WinOverlay, WinPinned, WinPointer, WinTray};
     Arc::new(move |name, old| {
         let mut b = old.clone();
         match name {
@@ -150,6 +154,7 @@ fn windows_rebuild(shared: Arc<haven_platform_win::Shared>) -> Rebuild {
                 b.pointer = p;
             }
             "haven-overlay" => b.overlay = Arc::new(WinOverlay::new(&shared)?),
+            "haven-pinned" => b.pinned = Arc::new(WinPinned::new(&shared)?),
             "haven-tray" => b.tray = Arc::new(WinTray::new(&shared)?),
             "haven-env" => b.env = Arc::new(WinEnvWatch::new(&shared)),
             other => {
@@ -309,6 +314,44 @@ impl Overlay for Null {
     fn hide_panel(&self) {}
 
     fn set_card_regions(&self, _: RequestId, _: &[(String, Rect)]) {}
+}
+
+impl PinnedWindows for Null {
+    fn attach(&self, _: Arc<dyn Sink>) {}
+
+    fn create(&self, _: FieldId, _: Point, _: u32, _: u32) -> PlatformResult<()> {
+        Ok(())
+    }
+
+    fn destroy(&self, _: FieldId) {}
+
+    fn move_to(&self, _: FieldId, _: Point) {}
+
+    fn resize(&self, _: FieldId, _: u32, _: u32) -> PlatformResult<()> {
+        Ok(())
+    }
+
+    fn with_buffer(&self, _: FieldId, _: &mut dyn FnMut(PixelBuffer<'_>)) -> PlatformResult<()> {
+        Err(PlatformError::new("no_window", "headless"))
+    }
+
+    fn commit(&self, _: FieldId, _: Option<Rect>) -> PlatformResult<()> {
+        Ok(())
+    }
+
+    fn focus(&self, _: FieldId) {}
+
+    fn return_focus(&self) {}
+
+    fn set_regions(&self, _: FieldId, _: PinnedRegions) {}
+
+    fn hide_all(&self) {}
+
+    fn show_all(&self) {}
+
+    fn rect_of(&self, _: FieldId) -> Option<Rect> {
+        None
+    }
 }
 
 /// The one monitor of the headless backend.

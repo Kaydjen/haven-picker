@@ -3,18 +3,19 @@
 //! panel with the `haven-ui` renderers, commits dirty rectangles, and ticks at the display rate
 //! only while something animates. At rest it sleeps on a condition variable (0 % CPU).
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use haven_api::{
-    Clock, Component, DynView, Failure, FieldPlace, MenuView, OverlayCmd, Placement,
-    PlatformEvent, Point, Rect, RequestId, Surface, UiEvent, View, ViewMode,
+    Clock, Component, DynView, Failure, FieldId, FieldPlace, FieldView, MenuView, OverlayCmd,
+    Placement, PlatformEvent, PinnedCmd, PinnedEvent, PinnedMouse, PinnedRegions, Point, Rect,
+    RequestId, Surface, TextView, UiEvent, View, ViewMode,
 };
 use haven_core::Msg;
-use haven_ui::panel::{ListSlot, PanelRenderer};
+use haven_ui::panel::{FieldGeom, FieldRenderer, ListSlot, PanelRenderer, field_size_px};
 use haven_ui::placement::{PlaceInput, place};
 use haven_ui::{DirFontSource, FsIcons, Fonts, Theme, WheelRenderer};
 
@@ -33,6 +34,31 @@ pub enum RenderCmd {
     Settings { reduce_motion: bool, flash_ms: u32 },
     /// Where plugin and config icons are looked up.
     IconBase(std::path::PathBuf),
+    /// The core's request for a pinned field's window.
+    Pinned(PinnedCmd),
+    /// The mouse did something in a pinned field's window.
+    PinnedMouse { id: FieldId, mouse: PinnedMouse },
+    /// Pinned windows are hidden (exclusive fullscreen in front) or shown again.
+    PinnedHidden(bool),
+    /// The adapter was built again: its windows are made again.
+    PinnedRebuild,
+}
+
+/// What the render thread knows about one pinned field's window.
+struct PinnedDraw {
+    pos: Point,
+    dpi: f32,
+    size: (u32, u32),
+    renderer: Option<FieldRenderer>,
+    /// What the buffer shows now (text, focus, pin hover).
+    drawn: Option<(TextView, bool, bool)>,
+    text: TextView,
+    geom: Option<FieldGeom>,
+    hover: bool,
+    /// Where a text press started (byte offset), while the button is held.
+    anchor: Option<usize>,
+    blink_at: Option<Instant>,
+    focused: bool,
 }
 
 #[derive(Default)]
@@ -147,6 +173,11 @@ struct Render {
     pin_rect: Option<Rect>,
     /// When the picture needs a frame again without any request (caret blink, pin hover).
     wake: Option<Instant>,
+    pinned: HashMap<u64, PinnedDraw>,
+    pinned_hidden: bool,
+    /// A pinned window is being dragged (its list stays away), or was and the text is still
+    /// what it was then.
+    pinned_drag: Option<(FieldId, Option<String>)>,
     derived: Vec<Derived>,
     prewarm: VecDeque<(Arc<MenuView>, f32)>,
     animating: bool,
@@ -203,6 +234,9 @@ impl Render {
             list_above: false,
             pin_rect: None,
             wake: None,
+            pinned: HashMap::new(),
+            pinned_hidden: false,
+            pinned_drag: None,
             derived: Vec::new(),
             prewarm: VecDeque::new(),
             animating: false,
@@ -358,11 +392,42 @@ impl Render {
                     w.set_flash_ms(flash_ms);
                 }
             }
+            RenderCmd::Pinned(cmd) => self.pinned_cmd(b, cmd),
+            RenderCmd::PinnedMouse { id, mouse } => self.pinned_mouse(id, mouse),
+            RenderCmd::PinnedHidden(hide) => {
+                if hide != self.pinned_hidden {
+                    self.pinned_hidden = hide;
+                    if hide {
+                        b.pinned.hide_all();
+                    } else {
+                        b.pinned.show_all();
+                        for d in self.pinned.values_mut() {
+                            d.drawn = None;
+                        }
+                    }
+                }
+            }
+            RenderCmd::PinnedRebuild => {
+                for (id, d) in &mut self.pinned {
+                    log(
+                        b.pinned.create(FieldId(*id), d.pos, d.size.0, d.size.1),
+                        "recreate pinned",
+                    );
+                    d.drawn = None;
+                }
+                if self.pinned_hidden {
+                    b.pinned.hide_all();
+                }
+            }
             RenderCmd::IconBase(dir) => {
                 if self.icon_base.as_ref() != Some(&dir) {
                     self.icon_base = Some(dir);
                     // The renderers took their icon source at creation: build them again.
                     self.init_renderers();
+                    for d in self.pinned.values_mut() {
+                        d.renderer = None;
+                        d.drawn = None;
+                    }
                     self.after_hide(b);
                 }
             }
@@ -504,13 +569,238 @@ impl Render {
             return false;
         };
         self.wake = None;
-        let committed = if view.dynamic.mode == ViewMode::Closed || view.menu.is_none() {
+        let closed = view.dynamic.mode == ViewMode::Closed || view.menu.is_none();
+        let list_view = if closed { self.pinned_list_view(b, &view.dynamic) } else { None };
+        let list_only = list_view.as_ref().is_some_and(|v| v.field.is_some());
+        if let Some(p) = &mut self.panel {
+            p.set_list_only(list_only);
+        }
+        let mut committed = if closed {
             self.animating = false;
-            self.frame_closed(b, &view.dynamic)
+            self.frame_closed(b, list_view.as_ref().unwrap_or(&view.dynamic))
         } else {
             self.frame_open(b, &view)
         };
+        committed |= self.frame_pinned(b, &view.dynamic);
         self.view = Some(view);
+        committed
+    }
+
+    // ---- pinned fields ----
+
+    /// The view with the result list of the focused pinned field turned into a list under that
+    /// window (the field itself is its own window, so only the list is drawn). `None` = the
+    /// view is used as it is.
+    fn pinned_list_view(&mut self, b: &Backend, dynv: &DynView) -> Option<DynView> {
+        let id = dynv.search.as_ref()?.pinned?;
+        let mut out = dynv.clone();
+        let shown = dynv.field.is_none() && dynv.card.is_none() && dynv.toast.is_none();
+        let pv = dynv.pinned.iter().find(|p| p.id == id);
+        let text_empty = pv.is_none_or(|p| p.text.text.is_empty());
+        let held = match &self.pinned_drag {
+            Some((d, None)) if *d == id => true,
+            Some((d, Some(t))) if *d == id => pv.is_some_and(|p| &p.text.text == t),
+            _ => false,
+        };
+        if !held && matches!(&self.pinned_drag, Some((d, Some(_))) if *d == id) {
+            // The text changed since the drag: the list may come back.
+            self.pinned_drag = None;
+        }
+        let (Some(pv), true) = (pv, shown && !text_empty && !held && !self.pinned_hidden) else {
+            out.search = None;
+            return Some(out);
+        };
+        if !pv.focused {
+            out.search = None;
+            return Some(out);
+        }
+        let dpi = self.pinned_dpi(b, pv.pos);
+        let (w, h) = field_size_px(&self.theme, dpi);
+        let centre = Point::new(pv.pos.x + w as f32 / 2.0, pv.pos.y + h as f32 / 2.0);
+        out.centre = centre;
+        out.monitor = b.displays.at_point(centre).or(out.monitor);
+        out.field = Some(FieldView {
+            text: pv.text.clone(),
+            active: true,
+            place: FieldPlace::OverWheel,
+            can_pin: false,
+        });
+        Some(out)
+    }
+
+    fn pinned_dpi(&self, b: &Backend, pos: Point) -> f32 {
+        b.displays.at_point(pos).map_or(1.0, |m| m.dpi_scale.0.max(0.1))
+    }
+
+    fn pinned_cmd(&mut self, b: &Backend, cmd: PinnedCmd) {
+        match cmd {
+            PinnedCmd::Create { id, pos, .. } => {
+                let dpi = self.pinned_dpi(b, pos);
+                let size = field_size_px(&self.theme, dpi);
+                log(b.pinned.create(id, pos, size.0, size.1), "create pinned");
+                if self.pinned_hidden {
+                    b.pinned.hide_all();
+                }
+                self.pinned.insert(
+                    id.0,
+                    PinnedDraw {
+                        pos,
+                        dpi,
+                        size,
+                        renderer: None,
+                        drawn: None,
+                        text: TextView::default(),
+                        geom: None,
+                        hover: false,
+                        anchor: None,
+                        blink_at: None,
+                        focused: false,
+                    },
+                );
+            }
+            PinnedCmd::Move { id, pos } => {
+                b.pinned.move_to(id, pos);
+                if let Some(d) = self.pinned.get_mut(&id.0) {
+                    d.pos = pos;
+                }
+            }
+            PinnedCmd::Destroy { id } => {
+                b.pinned.destroy(id);
+                self.pinned.remove(&id.0);
+                if self.pinned_drag.as_ref().is_some_and(|(d, _)| *d == id) {
+                    self.pinned_drag = None;
+                }
+            }
+            PinnedCmd::Focus { id } => b.pinned.focus(id),
+            PinnedCmd::ReturnFocus => b.pinned.return_focus(),
+        }
+    }
+
+    fn pinned_post(&self, id: FieldId, event: PinnedEvent) {
+        self.inbox.msg(Msg::Platform(PlatformEvent::Pinned {
+            id,
+            event,
+            at: self.clock.now(),
+        }));
+    }
+
+    /// Caret offset under window-local `x` of a pinned field.
+    fn pinned_hit(&self, id: FieldId, x: i32) -> Option<usize> {
+        let d = self.pinned.get(&id.0)?;
+        let (geom, r) = (d.geom?, d.renderer.as_ref()?);
+        let bx = (x as f32 - geom.view.x) + geom.scroll;
+        Some(r.hit_offset(&d.text.text, bx.max(0.0), &self.theme, d.dpi))
+    }
+
+    fn pinned_mouse(&mut self, id: FieldId, mouse: PinnedMouse) {
+        match mouse {
+            PinnedMouse::PinHover(h) => {
+                if let Some(d) = self.pinned.get_mut(&id.0) {
+                    d.hover = h;
+                }
+            }
+            PinnedMouse::TextDown { x, .. } => {
+                if let Some(off) = self.pinned_hit(id, x) {
+                    if let Some(d) = self.pinned.get_mut(&id.0) {
+                        d.anchor = Some(off);
+                    }
+                    self.pinned_post(id, PinnedEvent::Select { anchor: off, caret: off });
+                }
+            }
+            PinnedMouse::TextDrag { x, .. } => {
+                let anchor = self.pinned.get(&id.0).and_then(|d| d.anchor);
+                if let (Some(anchor), Some(caret)) = (anchor, self.pinned_hit(id, x)) {
+                    self.pinned_post(id, PinnedEvent::Select { anchor, caret });
+                }
+            }
+            PinnedMouse::EndClick => {
+                if let Some(len) = self.pinned.get(&id.0).map(|d| d.text.text.len()) {
+                    self.pinned_post(id, PinnedEvent::Select { anchor: len, caret: len });
+                }
+            }
+            PinnedMouse::Drag(on) => {
+                self.pinned_drag = if on {
+                    Some((id, None))
+                } else {
+                    let text = self.pinned.get(&id.0).map(|d| d.text.text.clone());
+                    text.map(|t| (id, Some(t)))
+                };
+            }
+        }
+    }
+
+    /// Draws the windows of pinned fields whose picture changed. Returns whether any was
+    /// committed; the caret blink is merged into the next wake-up.
+    fn frame_pinned(&mut self, b: &Backend, dynv: &DynView) -> bool {
+        if self.pinned.is_empty() || self.pinned_hidden {
+            return false;
+        }
+        let Some(fonts) = self.fonts.clone() else {
+            return false;
+        };
+        let theme = self.theme.clone();
+        let now = Instant::now();
+        let mut committed = false;
+        let mut next: Option<Instant> = None;
+        for pv in &dynv.pinned {
+            let dpi = self.pinned_dpi(b, pv.pos);
+            let base = self.icon_base.clone();
+            let Some(d) = self.pinned.get_mut(&pv.id.0) else {
+                continue;
+            };
+            d.text = pv.text.clone();
+            d.focused = pv.focused;
+            if (d.dpi - dpi).abs() > 1e-3 {
+                d.dpi = dpi;
+                d.size = field_size_px(&theme, dpi);
+                log(b.pinned.resize(pv.id, d.size.0, d.size.1), "resize pinned");
+                d.drawn = None;
+            }
+            let state = (pv.text.clone(), pv.focused, d.hover);
+            let due = d.blink_at.is_some_and(|t| t <= now);
+            if d.drawn.as_ref() == Some(&state) && !due {
+                next = min_instant(next, d.blink_at);
+                continue;
+            }
+            if d.renderer.is_none() {
+                let icons = Box::new(FsIcons { base });
+                match FieldRenderer::new(Arc::clone(&fonts), icons) {
+                    Ok(r) => d.renderer = Some(r),
+                    Err(e) => {
+                        fail(&self.inbox, &*self.clock, "field", e.to_string());
+                        continue;
+                    }
+                }
+            }
+            let Some(r) = d.renderer.as_mut() else { continue };
+            let mut out = None;
+            let (focused, hover, scale) = (pv.focused, d.hover, d.dpi);
+            log(
+                b.pinned.with_buffer(pv.id, &mut |mut buf| {
+                    out = Some(r.render_field(&pv.text, focused, hover, &theme, scale, &mut buf));
+                }),
+                "pinned buffer",
+            );
+            let Some(frame) = out else { continue };
+            d.geom = frame.text;
+            d.drawn = Some(state);
+            d.blink_at = frame.redraw_in.map(|t| now + t);
+            next = min_instant(next, d.blink_at);
+            b.pinned.set_regions(
+                pv.id,
+                PinnedRegions {
+                    pin: frame.pin,
+                    text: frame.text.map(|g| g.view),
+                },
+            );
+            if let Some(dirty) = frame.dirty {
+                log(b.pinned.commit(pv.id, Some(dirty)), "commit pinned");
+                committed = true;
+            }
+        }
+        if let Some(t) = next {
+            self.wake = min_instant(self.wake, Some(t));
+        }
         committed
     }
 
@@ -771,6 +1061,13 @@ impl Render {
             return true;
         }
         false
+    }
+}
+
+fn min_instant(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.min(y)),
+        (x, y) => x.or(y),
     }
 }
 

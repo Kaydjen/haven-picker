@@ -168,6 +168,9 @@ pub struct FieldLook {
     pub pin_hover: bool,
     /// Drawn as a pinned field: the focus (outline colour); the pin is filled.
     pub pinned: Option<bool>,
+    /// Only the result list is drawn: its field is a pinned window of its own, the field's
+    /// place stays empty and clickable areas of the field are not offered.
+    pub list_only: bool,
 }
 
 /// Where the text of the field is, for turning a mouse position into a caret offset.
@@ -439,6 +442,11 @@ impl PanelRenderer {
 
     pub fn set_pin_hover(&mut self, hover: bool) {
         self.look.pin_hover = hover;
+    }
+
+    /// Draws the result list without its field (see [`FieldLook::list_only`]).
+    pub fn set_list_only(&mut self, on: bool) {
+        self.look.list_only = on;
     }
 
     pub fn pin_hover(&self) -> bool {
@@ -744,11 +752,12 @@ impl PanelRenderer {
             }
             (None, None) => None,
         };
-        self.ui.set_show_field(lay.field_y.is_some());
+        self.ui.set_show_field(lay.field_y.is_some() && !self.look.list_only);
         self.ui.set_show_list(false);
         self.ui.set_show_tip(false);
         if let (Some(f), Some(_)) = (field, lay.field_y) {
-            frame.field = Some(self.set_field(f, theme, &sizes, &lay, scale));
+            let geom = self.set_field(f, theme, &sizes, &lay, scale);
+            frame.field = (!self.look.list_only).then_some(geom);
             if let Some(s) = &dynv.search {
                 self.set_list(s, theme, &sizes, &lay, scale);
             }
@@ -798,7 +807,7 @@ impl PanelRenderer {
         let px = |r: &Rect| Rect::new(r.x * scale, r.y * scale, r.w * scale, r.h * scale);
         let mut buttons: Vec<(String, Rect)> = Vec::new();
         if let (Some(fy), Some(f)) = (lay.field_y, field) {
-            if self.look.pinned.is_some() || f.can_pin {
+            if (self.look.pinned.is_some() || f.can_pin) && !self.look.list_only {
                 frame.pin = Some(px(&Rect::new(
                     lay.width - PIN_RIGHT - PIN_BTN,
                     fy + (theme.search_height - PIN_BTN) / 2.0,
@@ -923,6 +932,7 @@ impl FieldRenderer {
         self.inner.set_look(FieldLook {
             pin_hover,
             pinned: Some(focused),
+            list_only: false,
         });
         let dynv = DynView {
             field: Some(FieldView {
