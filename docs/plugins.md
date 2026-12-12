@@ -485,7 +485,13 @@ Apply it without restarting.
 `shutdown` (request, no params): finish what you must and answer `null`. Then `exit`
 (notification) follows and stdin is closed: end your process. If you are still alive after the
 grace (500 ms), you are killed. A plugin that ignores both still dies when haven ends (Windows job
-object, Linux process group), but do not count on being cleaned up gracefully.
+object, Linux process group), but do not count on being cleaned up gracefully. On Windows only
+your plugin process ends that way. A program your plugin starts by itself is still a child of
+your plugin and still inside the job haven itself may run in (for example when the Task
+Scheduler starts haven), so it can end together with haven. To start a program for the user,
+ask haven to do it: `host.open`, `host.perform` with a `run` action, or an `action` on a search
+row. haven hands every such program to Windows Explorer, so it keeps running whatever happens
+to haven or to your plugin.
 
 If your stdout closes while the process keeps running, haven waits 300 ms and kills it.
 

@@ -1,23 +1,15 @@
 //! `Launcher`: `CreateProcessW` with an argument list (quoted for the child), `ShellExecuteW`
 //! for documents, URLs and elevation.
 
-use std::ptr;
-
 use haven_api::{Launcher, PlatformError, PlatformResult, RunAction, ShellKind, WindowMode};
-use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
 use windows_sys::Win32::System::Threading::{
-    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
-    DETACHED_PROCESS, INFINITE, PROCESS_INFORMATION, STARTF_USESHOWWINDOW, STARTUPINFOW,
-    WaitForSingleObject,
+    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, DETACHED_PROCESS,
 };
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    ASFW_ANY, AllowSetForegroundWindow, SW_HIDE, SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE,
-    SW_SHOWNORMAL,
+    SW_HIDE, SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNORMAL,
 };
 
 use crate::cmdline::{build_command_line, build_env_block, quote_arg};
-use crate::util::wide;
 
 const ERROR_FILE_NOT_FOUND: u32 = 2;
 const ERROR_PATH_NOT_FOUND: u32 = 3;
@@ -48,77 +40,40 @@ pub fn effective_command(a: &RunAction) -> (String, Vec<String>) {
     }
 }
 
-fn shell_execute(verb: &str, file: &str, params: Option<&str>, cwd: Option<&str>, show: i32) -> PlatformResult<()> {
-    let (verb, file) = (wide(verb), wide(file));
-    let params = params.map(wide);
-    let cwd = cwd.map(wide);
-    // SAFETY: every string is NUL-terminated and outlives the call.
-    let r = unsafe {
-        ShellExecuteW(
-            ptr::null_mut(),
-            verb.as_ptr(),
-            file.as_ptr(),
-            params.as_ref().map_or(ptr::null(), Vec::as_ptr),
-            cwd.as_ref().map_or(ptr::null(), Vec::as_ptr),
-            show,
-        )
-    };
-    if r as usize > 32 {
-        Ok(())
-    } else {
-        Err(PlatformError::new(
-            "spawn",
-            format!("ShellExecuteW failed with code {}", r as usize),
-        ))
-    }
+fn shell_open(
+    verb: &str,
+    file: &str,
+    params: Option<&str>,
+    cwd: Option<&str>,
+    show: i32,
+) -> PlatformResult<()> {
+    haven_shell::open(verb, file, params, cwd, show)
+        .map_err(|e| PlatformError::new("spawn", format!("Could not open `{file}`: {e}")))
 }
 
+/// Programs are started through `haven-shell`, so they never depend on haven.
 #[derive(Debug, Default)]
 pub struct WinLauncher;
 
 impl WinLauncher {
     fn create_process(a: &RunAction, exe: &str, args: &[String]) -> Result<(), u32> {
-        let mut cmdline = wide(&build_command_line(exe, args));
-        let cwd = a.cwd.as_deref().map(wide);
         let env = (!a.env.is_empty()).then(|| build_env_block(std::env::vars(), &a.env));
         let mut flags = 0;
-        if env.is_some() {
-            flags |= CREATE_UNICODE_ENVIRONMENT;
-        }
         if a.window == Some(WindowMode::Hidden) {
             flags |= CREATE_NO_WINDOW;
         }
         if a.detach {
             flags |= DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
         }
-        // SAFETY: zeroed structs with their size fields set; buffers outlive the call; the
-        // command line is a mutable NUL-terminated copy as `CreateProcessW` requires.
-        unsafe {
-            let mut si: STARTUPINFOW = std::mem::zeroed();
-            si.cb = size_of::<STARTUPINFOW>() as u32;
-            si.dwFlags = STARTF_USESHOWWINDOW;
-            si.wShowWindow = show_cmd(a.window) as u16;
-            let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
-            let ok = CreateProcessW(
-                ptr::null(),
-                cmdline.as_mut_ptr(),
-                ptr::null(),
-                ptr::null(),
-                0,
-                flags,
-                env.as_ref().map_or(ptr::null(), |e| e.as_ptr().cast()),
-                cwd.as_ref().map_or(ptr::null(), Vec::as_ptr),
-                &raw const si,
-                &raw mut pi,
-            );
-            if ok == 0 {
-                return Err(GetLastError());
-            }
-            if a.wait && !a.detach {
-                WaitForSingleObject(pi.hProcess, INFINITE);
-            }
-            CloseHandle(pi.hProcess);
-            CloseHandle(pi.hThread);
+        let started = haven_shell::spawn(
+            &build_command_line(exe, args),
+            env.as_deref(),
+            a.cwd.as_deref(),
+            show_cmd(a.window) as u16,
+            flags,
+        )?;
+        if a.wait && !a.detach {
+            started.wait_forever();
         }
         Ok(())
     }
@@ -128,31 +83,29 @@ impl Launcher for WinLauncher {
     /// `if_running`, `stdout` and `wait` together with `elevate` are not honoured here: a new
     /// process is always started and its output is not captured.
     fn run(&self, a: &RunAction) -> PlatformResult<()> {
-        // SAFETY: lets the child take the foreground.
-        unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+        haven_shell::pass_foreground();
         let (exe, args) = effective_command(a);
         let params = (!args.is_empty())
             .then(|| args.iter().map(|a| quote_arg(a)).collect::<Vec<_>>().join(" "));
         if a.elevate {
-            return shell_execute("runas", &exe, params.as_deref(), a.cwd.as_deref(), show_cmd(a.window));
+            return shell_open("runas", &exe, params.as_deref(), a.cwd.as_deref(), show_cmd(a.window));
         }
         match Self::create_process(a, &exe, &args) {
             Ok(()) => Ok(()),
             Err(ERROR_BAD_EXE_FORMAT | ERROR_ELEVATION_REQUIRED | ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) => {
                 // a document, an app alias or a program that needs elevation: let the shell try
-                shell_execute("open", &exe, params.as_deref(), a.cwd.as_deref(), show_cmd(a.window))
+                shell_open("open", &exe, params.as_deref(), a.cwd.as_deref(), show_cmd(a.window))
             }
             Err(code) => Err(PlatformError::new(
                 "spawn",
-                format!("CreateProcessW failed for `{}`: Windows error {code}", a.exe),
+                format!("Could not start `{}`: Windows error {code}", a.exe),
             )),
         }
     }
 
     fn open(&self, target: &str) -> PlatformResult<()> {
-        // SAFETY: lets the opened program take the foreground.
-        unsafe { AllowSetForegroundWindow(ASFW_ANY) };
-        shell_execute("open", target, None, None, SW_SHOWNORMAL)
+        haven_shell::pass_foreground();
+        shell_open("open", target, None, None, SW_SHOWNORMAL)
     }
 }
 

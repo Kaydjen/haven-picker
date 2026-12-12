@@ -1464,6 +1464,7 @@ dependencies = [
  "haven-host",
  "haven-platform-win",
  "haven-protocol",
+ "haven-shell",
  "haven-testkit",
  "haven-ui",
  "interprocess",
@@ -1516,6 +1517,7 @@ name = "haven-platform-win"
 version = "0.1.0"
 dependencies = [
  "haven-api",
+ "haven-shell",
  "interprocess",
  "thiserror 2.0.21",
  "tracing",
@@ -1537,6 +1539,7 @@ name = "haven-plugin-launcher"
 version = "0.1.0"
 dependencies = [
  "haven-plugin-sdk",
+ "haven-shell",
  "png 0.17.16",
  "serde",
  "serde_json",
@@ -1559,6 +1562,13 @@ dependencies = [
  "serde",
  "serde_json",
  "toml",
+]
+
+[[package]]
+name = "haven-shell"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

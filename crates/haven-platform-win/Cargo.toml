@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+haven-shell.workspace = true
 haven-api.workspace = true
 thiserror = "2.0.21"
 tracing = "0.1.44"

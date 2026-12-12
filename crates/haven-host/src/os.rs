@@ -15,14 +15,20 @@ mod imp {
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectExtendedLimitInformation,
         SetInformationJobObject,
+    };
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_MOUSE, MOUSEEVENTF_MOVE, SendInput,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-    /// A job object that kills every assigned process when the last handle closes.
+    /// A job object that kills every assigned process when the last handle closes. Only the
+    /// plugins themselves are assigned: what they start (the programs the user launched) stays
+    /// outside and lives on.
     #[derive(Debug)]
     pub struct Job(HANDLE);
 
@@ -40,7 +46,8 @@ mod imp {
             }
             // SAFETY: the struct is plain data for which all-zero is a valid value.
             let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { mem::zeroed() };
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            info.BasicLimitInformation.LimitFlags =
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
             // SAFETY: `handle` is a live job handle; `info` outlives the call and the size
             // passed is the size of that struct.
             let ok = unsafe {
@@ -89,8 +96,17 @@ mod imp {
     }
 
     pub fn allow_set_foreground(pid: u32) {
-        // SAFETY: plain call with a process id; failure is harmless and ignored.
-        unsafe { AllowSetForegroundWindow(pid) };
+        // Windows accepts the call below only from the process that sent the last input.
+        // SAFETY: an all-zero INPUT is valid: a mouse move of zero.
+        let mut nudge: INPUT = unsafe { mem::zeroed() };
+        nudge.r#type = INPUT_MOUSE;
+        nudge.Anonymous.mi.dwFlags = MOUSEEVENTF_MOVE;
+        // SAFETY: one initialised event with its real size, then a plain call with a process
+        // id; failure of either is harmless and ignored.
+        unsafe {
+            SendInput(1, &raw const nudge, i32::try_from(mem::size_of::<INPUT>()).unwrap_or_default());
+            AllowSetForegroundWindow(pid);
+        }
     }
 }
 
@@ -168,3 +184,50 @@ pub fn allow_set_foreground(pid: u32) {
 /// Name of the per-OS table in `[rpc.<os>]`.
 pub const OS_NAME: &str = if cfg!(windows) { "windows" } else { "linux" };
 
+
+#[cfg(all(test, windows))]
+mod tests {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
+
+    use super::Job;
+
+    fn is_running(pid: u32) -> bool {
+        let out = Command::new("tasklist")
+            .args(["/fi", &format!("PID eq {pid}"), "/fo", "csv", "/nh"])
+            .output()
+            .expect("tasklist");
+        String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
+    }
+
+    /// A program started by a plugin belongs to the user: it must outlive the plugin's job.
+    #[test]
+    fn programs_started_by_a_plugin_outlive_the_job() {
+        let job = Job::new().expect("job");
+        // Stands for a plugin: waits to be put into the job, starts a program, keeps running.
+        let script = "Start-Sleep 1; (Start-Process ping -ArgumentList '-n','30','127.0.0.1' \
+                      -WindowStyle Hidden -PassThru).Id; Start-Sleep 30";
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-Command", script]).stdout(Stdio::piped());
+        job.prepare(&mut cmd);
+        let mut plugin = cmd.spawn().expect("spawn");
+        job.adopt(&plugin).expect("adopt");
+
+        let mut line = String::new();
+        BufReader::new(plugin.stdout.take().expect("stdout"))
+            .read_line(&mut line)
+            .expect("read");
+        let program: u32 = line.trim().parse().expect("pid of the started program");
+
+        drop(job);
+        std::thread::sleep(Duration::from_secs(1));
+
+        let plugin_ended = plugin.try_wait().expect("wait").is_some();
+        let program_alive = is_running(program);
+        let _ = Command::new("taskkill").args(["/f", "/pid", &program.to_string()]).output();
+
+        assert!(plugin_ended, "the plugin itself must end with the job");
+        assert!(program_alive, "the started program was killed with the job");
+    }
+}

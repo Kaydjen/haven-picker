@@ -150,6 +150,10 @@ fn invoke(ctx: &Ctx, req: ActionInvokeParams, _cancel: &CancelToken) -> Result<V
 }
 
 fn main() {
+    #[cfg(windows)]
+    if let Some(code) = haven_shell::helper_main() {
+        std::process::exit(code);
+    }
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("--extract-icons") && args.len() == 4 {
         #[cfg(windows)]

@@ -1,7 +1,6 @@
 //! Windows side of the index: shell:AppsFolder, shortcut files, program names and launching.
 //! Everything here must run on a thread that did `ComGuard::sta()`.
 
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::{HWND, MAX_PATH, PROPERTYKEY};
@@ -16,8 +15,8 @@ use windows::Win32::UI::Shell::{
     BHID_EnumItems, FOLDERID_AppsFolder, FOLDERID_Desktop, FOLDERID_PublicDesktop,
     IEnumShellItems, IShellItem, IShellItem2, IShellLinkW, KF_FLAG_DEFAULT, SHGetKnownFolderItem,
     SHGetKnownFolderPath, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING, SLR_NO_UI,
-    SLR_NOSEARCH, SLR_NOUPDATE, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW,
-    ShellExecuteExW, ShellLink,
+    SLR_NOSEARCH, SLR_NOUPDATE,
+    ShellLink,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{GUID, Interface, PCWSTR, PWSTR};
@@ -324,10 +323,12 @@ impl LaunchMode {
     }
 }
 
-/// Starts the program (or opens its folder). Never called by tests.
+/// Starts the program (or opens its folder). Never called by tests. Everything goes through
+/// `haven-shell`, so the program never depends on haven.
 pub fn launch(e: &Entry, mode: LaunchMode) -> Result<(), String> {
+    haven_shell::pass_foreground();
     match mode {
-        LaunchMode::Default => shell_execute(None, &e.launch, None),
+        LaunchMode::Default => shell_open("open", &e.launch, None),
         LaunchMode::Admin => {
             let file = e
                 .target
@@ -335,7 +336,7 @@ pub fn launch(e: &Entry, mode: LaunchMode) -> Result<(), String> {
                 .filter(|t| Path::new(t).is_file())
                 .or_else(|| (!e.store).then_some(e.launch.as_str()))
                 .ok_or("This app cannot run as administrator")?;
-            shell_execute(Some("runas"), file, Path::new(file).parent())
+            shell_open("runas", file, Path::new(file).parent())
         }
         LaunchMode::Folder => {
             let t = e
@@ -343,30 +344,15 @@ pub fn launch(e: &Entry, mode: LaunchMode) -> Result<(), String> {
                 .as_deref()
                 .filter(|t| Path::new(t).is_file())
                 .ok_or("This app has no folder")?;
-            std::process::Command::new("explorer.exe")
-                .raw_arg(format!("/select,\"{t}\""))
-                .spawn()
-                .map(|_| ())
-                .map_err(|err| format!("Could not open the folder: {err}"))
+            haven_shell::spawn(&format!("explorer.exe /select,\"{t}\""), None, None, 1, 0)
+                .map(drop)
+                .map_err(|code| format!("Could not open the folder: Windows error {code}"))
         }
     }
 }
 
-fn shell_execute(verb: Option<&str>, file: &str, dir: Option<&Path>) -> Result<(), String> {
-    let _com = ComGuard::sta();
-    let verb_w = verb.map(wide);
-    let file_w = wide(file);
-    let dir_w = dir.map(|d| wide(&d.to_string_lossy()));
-    let info = SHELLEXECUTEINFOW {
-        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
-        lpVerb: verb_w.as_ref().map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr())),
-        lpFile: PCWSTR(file_w.as_ptr()),
-        lpDirectory: dir_w.as_ref().map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr())),
-        nShow: SW_SHOWNORMAL.0,
-        ..Default::default()
-    };
-    let mut info = info;
-    // SAFETY: `info` and the wide strings it points to stay alive during the call.
-    unsafe { ShellExecuteExW(&mut info) }.map_err(|e| format!("Could not start the program: {e}"))
+fn shell_open(verb: &str, file: &str, dir: Option<&Path>) -> Result<(), String> {
+    let dir = dir.map(|d| d.to_string_lossy());
+    haven_shell::open(verb, file, None, dir.as_deref(), SW_SHOWNORMAL.0)
+        .map_err(|e| format!("Could not start the program: {e}"))
 }

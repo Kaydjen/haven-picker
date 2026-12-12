@@ -539,7 +539,8 @@
 #   env        Extra environment variables, e.g. env = { MODE = "dark" }. Default: none.
 #   window     How the program's window opens: "normal", "minimized", "maximized" or
 #              "hidden" (no window). Default: "normal".
-#   elevate    true = run as administrator (Windows asks for permission). Default: false.
+#   elevate    true = run as administrator (Windows asks for permission).
+#              Default: false = the same rights as programs opened from the desktop.
 #   if_running "focus", "new" or "ignore": what to do when the program already runs.
 #              Has no effect yet; a new copy is always started.
 #   wait       true = haven waits until the program ends before it starts anything

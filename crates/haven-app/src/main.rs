@@ -61,6 +61,11 @@ enum Command {
 }
 
 fn main() -> ExitCode {
+    // The short-lived copy that opens a program for haven, outside its process tree.
+    #[cfg(windows)]
+    if let Some(code) = haven_shell::helper_main() {
+        std::process::exit(code);
+    }
     #[cfg(windows)]
     haven_platform_win::attach_parent_console();
     let cli = Cli::parse();
