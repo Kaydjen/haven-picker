@@ -703,7 +703,8 @@
 #  [search]  -  the search field and its list of results
 #
 #  The field opens when you type in an open menu, or with the direct search hotkey (no
-#  wheel, just the field). Its text is kept when the menu closes.
+#  wheel, just the field). Its text is kept when the menu closes, but once you have
+#  started something from the list of results, the field is empty the next time.
 # --------------------------------------------------------------------------------------
 
 # [search]

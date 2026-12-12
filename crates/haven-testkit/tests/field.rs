@@ -602,6 +602,28 @@ fn row_keys_pass_the_action_variant() {
     }
 }
 
+#[test]
+fn a_launch_clears_the_menu_field_and_undo_brings_the_text_back() {
+    for menu in ["main", "haven:search"] {
+        let mut s = plugin_sim(&[("a", None)]);
+        s.tap(menu);
+        s.type_str("x");
+        let fx = s.advance(30);
+        let id = search_calls(&fx)[0].1;
+        s.search_items("a", id, &["row"]);
+        let fx = s.key(KeyName::Enter);
+        assert_eq!(activations(&fx).len(), 1, "{menu}");
+        assert_eq!(menu_text(&s), "", "{menu}");
+        assert_eq!(field(&s), None, "{menu}: no empty field while closing");
+        s.advance(1000);
+        assert_eq!(s.state.mode(), MenuMode::Closed, "{menu}");
+        s.tap(menu);
+        assert_eq!(field(&s).unwrap_or_default(), "", "{menu}");
+        s.key_with(KeyName::Letter('z'), haven_testkit::CTRL);
+        assert_eq!(field(&s).as_deref(), Some("x"), "{menu}: undo");
+    }
+}
+
 // ---- direct search ----
 
 #[test]
