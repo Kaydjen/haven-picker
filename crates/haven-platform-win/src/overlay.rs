@@ -15,7 +15,7 @@ use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateCompatibleDC,
     CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, HBITMAP,
-    HDC, HGDIOBJ, ReleaseDC, SelectObject,
+    HDC, HGDIOBJ, ReleaseDC, ScreenToClient, SelectObject,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -24,11 +24,11 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW,
-    GetCursorPos, GetWindowRect, HWND_TOPMOST, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongPtrW,
-    SetWindowPos, ULW_ALPHA, UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect, WM_LBUTTONDOWN,
-    WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    GetCursorPos, GetWindowRect, HTCLIENT, HWND_TOPMOST, IDC_ARROW, IDC_IBEAM, LoadCursorW,
+    SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SetCursor, SetWindowLongPtrW, SetWindowPos, ULW_ALPHA, UPDATELAYEREDWINDOWINFO,
+    UpdateLayeredWindowIndirect, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_SETCURSOR, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_POPUP,
 };
 
@@ -572,6 +572,23 @@ impl State {
         });
     }
 
+    fn set_panel_cursor(&self, hwnd: HWND) {
+        let mut pt = POINT { x: 0, y: 0 };
+        // SAFETY: plain cursor query and stock cursor load.
+        unsafe {
+            GetCursorPos(&raw mut pt);
+            ScreenToClient(hwnd, &raw mut pt);
+            let id = if hit_test(&self.regions, pt.x as f32, pt.y as f32)
+                .is_some_and(|r| r.button == "haven:field")
+            {
+                IDC_IBEAM
+            } else {
+                IDC_ARROW
+            };
+            SetCursor(LoadCursorW(ptr::null_mut(), id));
+        }
+    }
+
     /// A card closes when the left button goes down outside of it (the click is not swallowed).
     fn poll_outside_click(&mut self) {
         let s = &self.slots[SLOT_PANEL];
@@ -705,6 +722,13 @@ impl Handler for State {
                 self.hovering = false;
                 self.post_hover(false);
                 Some(0)
+            }
+            WM_SETCURSOR
+                if hwnd as usize == self.slots[SLOT_PANEL].hwnd
+                    && (lp & 0xFFFF) as u32 == HTCLIENT =>
+            {
+                self.set_panel_cursor(hwnd);
+                Some(1)
             }
             _ => None,
         }
