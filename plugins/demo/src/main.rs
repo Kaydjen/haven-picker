@@ -103,6 +103,8 @@ fn search(
                 action: json!({ "type": "plugin", "plugin": "demo", "action": "echo" }),
                 actions: std::collections::BTreeMap::default(),
                 new: false,
+                copy_text: None,
+                fill_text: None,
             });
         }
         if !sink.send(items) {

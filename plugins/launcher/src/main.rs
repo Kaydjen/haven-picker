@@ -91,6 +91,8 @@ fn search(
                 .into_iter()
                 .map(|v| (v.to_owned(), launch_spec(&r.key, &q, v)))
                 .collect(),
+            copy_text: None,
+            fill_text: None,
         })
         .collect();
     sink.send(items);

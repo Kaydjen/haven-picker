@@ -25,6 +25,15 @@ pub struct PluginMsgPlaceholder {
     pub fact: PluginFact,
 }
 
+/// One search row reported by a plugin, together with optional clipboard/fill payloads
+/// handled by the core without exposing them to the renderer view.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PluginSearchItem {
+    pub row: SearchRow,
+    pub copy_text: Option<String>,
+    pub fill_text: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum PluginFact {
     /// The plugin manifest was read (sent by the app at start and after a plugin rescan).
@@ -56,7 +65,7 @@ pub enum PluginFact {
     /// its last (possibly empty) one.
     SearchItems {
         search: SearchId,
-        items: Vec<SearchRow>,
+        items: Vec<PluginSearchItem>,
         done: bool,
     },
 }
@@ -86,7 +95,11 @@ pub enum PluginCall {
         selection: Option<String>,
     },
     /// `search.query`.
-    Search { search: SearchId, query: String },
+    Search {
+        search: SearchId,
+        query: String,
+        scope: Option<String>,
+    },
     /// Run the row `item` (index inside that plugin's answer) of an earlier search.
     /// `action` says how: Enter (`Default`), Ctrl+Shift+Enter (`Admin`), Shift+Enter (`Folder`).
     Activate {

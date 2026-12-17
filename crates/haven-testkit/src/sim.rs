@@ -385,16 +385,34 @@ impl Sim {
     ) -> Vec<Effect> {
         let items = titles
             .iter()
-            .map(|t| SearchRow {
-                new: false,
-                title: (*t).to_owned(),
-                subtitle: None,
-                plugin: plugin.to_owned(),
-                icon: None,
-                dim: false,
+            .map(|t| haven_core::PluginSearchItem {
+                row: SearchRow {
+                    new: false,
+                    title: (*t).to_owned(),
+                    subtitle: None,
+                    plugin: plugin.to_owned(),
+                    icon: None,
+                    dim: false,
+                },
+                copy_text: None,
+                fill_text: None,
             })
             .collect();
-        self.plugin_fact(plugin, PluginFact::SearchItems {
+        self.search_batch_items(plugin, search, items, done)
+    }
+
+    /// One batch of rich rows (with optional `copy_text` / `fill_text`); `done` marks the
+    /// plugin's last.
+    pub fn search_batch_items(
+        &mut self,
+        plugin: &str,
+        search: SearchId,
+        items: Vec<haven_core::PluginSearchItem>,
+        done: bool,
+    ) -> Vec<Effect> {
+        self.plugin_fact(
+            plugin,
+            PluginFact::SearchItems {
                 search,
                 items,
                 done,

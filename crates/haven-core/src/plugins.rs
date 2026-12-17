@@ -716,8 +716,14 @@ impl State {
         }
     }
 
-    /// Search request to a ready plugin; `None` when it cannot be asked now.
-    pub(crate) fn search_call(&mut self, id: &PluginId, search: SearchId, query: &str) -> bool {
+    /// Search request to a ready plugin; `false` when it cannot be asked now.
+    pub(crate) fn search_call(
+        &mut self,
+        id: &PluginId,
+        search: SearchId,
+        query: &str,
+        scope: Option<String>,
+    ) -> bool {
         if self.plugin_state(id) != Some(PluginState::Ready) {
             self.ensure_started(id);
             return false;
@@ -729,6 +735,7 @@ impl State {
             PluginCall::Search {
                 search,
                 query: query.to_owned(),
+                scope,
             },
         );
         true

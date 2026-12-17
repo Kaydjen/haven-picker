@@ -171,12 +171,14 @@ it (or give a path in `exe`). haven scans, in this priority order: the directory
 `[plugins] dir = "..."` in `config.toml` (use an absolute path), `plugins\` in the config directory
 (`%APPDATA%\haven` on Windows), and `plugins\` next to `haven.exe`.
 
-The launcher plugin (`plugins/launcher`) is bundled and starts with haven. In an installed layout
-put its folder (`plugin.toml` and `launcher-plugin.exe`) in `plugins\` next to `haven.exe`. In a
-source checkout `cargo build` is enough: it builds `haven.exe` and `launcher-plugin.exe` into
-`target\<profile>`, and `haven.exe` also scans the `plugins` folder of the checkout (found by
-walking up from the program's folder) and takes the plugin's program from its own folder. When
-`target` is somewhere else, copy `plugins\launcher` next to `haven.exe` together with the program.
+Two plugins are bundled and start with haven: the app launcher (`plugins/launcher`, executable
+`launcher-plugin.exe`) and the calculator (`plugins/calc`, executable `calc-plugin.exe`). In an
+installed layout put each plugin's folder (`plugin.toml` and its `.exe`) in `plugins\` next to
+`haven.exe`. In a source checkout `cargo build` is enough: it builds `haven.exe` and the bundled
+plugin executables into `target\<profile>`, and `haven.exe` also scans the `plugins` folder of the
+checkout (found by walking up from the program's folder) and takes each plugin's program from its
+own folder. When `target` is somewhere else, copy `plugins\launcher` and `plugins\calc` next to
+`haven.exe` together with their executables.
 
 The launcher has two settings, written in `config.toml` under `[plugins.launcher]` (see
 `config-reference.toml`): `folders` (your own folders with portable programs, separated by `;`)
@@ -425,11 +427,12 @@ Request:
 
 ```json
 {"jsonrpc":"2.0","id":9,"method":"search.query","params":
-  {"search_id":42,"query":"hel","limit":20,"scope":"h"}}
+  {"search_id":42,"query":"hel","limit":20,"scope":"hello"}}
 ```
 
-`scope` is reserved and not sent today: a search scoped to your plugin (keyword or Tab) simply
-queries only you. Plugins that are not running yet are started by the search and queried from the
+`scope` is populated with the plugin's `id` when the user scopes search to your plugin by its
+keyword or with Tab (and omitted or `null` in an unscoped search); a scoped search also queries
+only your plugin. Plugins that are not running yet are started by the search and queried from the
 next keystroke. Stream rows as notifications, as many batches as you like; every batch reaches
 the screen as it arrives (sorted by `score` inside the batch, appended below the rows already
 shown, so the selected row never jumps):
@@ -446,7 +449,12 @@ better, default 0), `action` (an action spec, run when the row is chosen; use
 `icon` is the full path of a PNG file on the computer (for example one your plugin saved in its
 own folder); a missing or unreadable file just means no picture. Optional `new` (boolean,
 default false) puts a small "new" mark on the row, for example for a program installed lately.
-Respect `limit` (20): the host shows at most 20 rows per plugin and drops the rest.
+Optional `copy_text` (`Option<String>`) is the text copied to the clipboard by `Ctrl+C` when
+nothing is selected in the search field (keeps the menu or pinned field open). Optional `fill_text`
+(`Option<String>`) is the text substituted into the search field on a plain mouse click or
+`Ctrl+Enter` (keeps the field open; `Ctrl+Z` restores the previous text; the clipboard is left
+untouched). When `fill_text` is omitted, a plain click runs the default `action`. Respect `limit`
+(20): the host shows at most 20 rows per plugin and drops the rest.
 
 Row keys: Enter runs `action` (variant `"default"`), Ctrl+Shift+Enter asks for `"admin"` and
 Shift+Enter for `"folder"`. A plugin may give its own action spec for a variant in the optional
@@ -458,8 +466,8 @@ The built-in launcher uses both: `new` marks programs installed in the last days
 carries its "run as administrator" and "show in folder" variants.
 
 Rows of one search are grouped by plugin; the order of the groups is the config list
-`search.plugin_order` (plugin ids, the built-in `launcher` first by default), inside a group your
-own order is kept.
+`search.plugin_order` (plugin ids; by default `calc`, then `launcher`, then other plugins by id),
+inside a group your own order is kept.
 
 When you have sent everything, answer the request with `{"search_id":42,"done":true}`. Any
 non-error result counts as done.

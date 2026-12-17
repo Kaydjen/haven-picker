@@ -128,6 +128,12 @@ pub struct SearchItem {
     /// Draw a small "new" mark on the row (for example a program installed recently).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub new: bool,
+    /// Optional text copied by Ctrl+C when the search field has no text selection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_text: Option<String>,
+    /// Optional text filled into the active search field on click or Ctrl+Enter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_text: Option<String>,
 }
 
 /// `search.result` notification parameters (a streamed batch).
@@ -218,6 +224,8 @@ mod tests {
                 action: json!({"type": "open", "target": "x"}),
                 actions: BTreeMap::from([("folder".to_owned(), json!({"type": "open", "target": "y"}))]),
                 new: true,
+                copy_text: Some("42".into()),
+                fill_text: Some("42".into()),
             }],
         });
         round(&SearchDone { search_id: 3, done: true });

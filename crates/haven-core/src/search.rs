@@ -3,10 +3,11 @@
 //! pinned one); the keyword of a plugin stays in the text and only scopes the search.
 
 use haven_api::{
-    FieldId, KeyCode, PluginId, RowAction, SearchId, SearchRow, SearchView, Stamp, ToastKind,
+    FieldId, KeyCode, PinnedCmd, PluginId, RowAction, SearchId, SearchRow, SearchView, Stamp,
+    ToastKind,
 };
 
-
+use crate::msg::{Effect, PluginSearchItem};
 use crate::state::{MenuMode, State, TimerKind};
 
 /// Pause after the last keystroke before the plugins are asked.
@@ -32,6 +33,8 @@ pub(crate) struct Row {
     pub item: usize,
     pub search: SearchId,
     pub item_view: SearchRow,
+    pub copy_text: Option<String>,
+    pub fill_text: Option<String>,
 }
 
 #[derive(Debug)]
@@ -162,7 +165,9 @@ impl State {
         if let Some(s) = self.search.as_mut() {
             s.scope = scope;
             s.query = query;
+            s.enter_pending = None;
         }
+        self.cancel_timer(&TimerKind::EnterWait);
         self.search_changed();
     }
 
@@ -201,6 +206,7 @@ impl State {
         let (Some(id), query, scope) = (s.current, s.query.clone(), s.scope.clone()) else {
             return;
         };
+        let scope_str = scope.as_ref().map(ToString::to_string);
         let targets: Vec<PluginId> = match scope {
             Some(p) => vec![p],
             None => self
@@ -211,7 +217,7 @@ impl State {
         };
         let mut asked = Vec::new();
         for p in targets {
-            if self.search_call(&p, id, &query) {
+            if self.search_call(&p, id, &query, scope_str.clone()) {
                 asked.push(p);
             }
         }
@@ -248,18 +254,18 @@ impl State {
         }
     }
 
-    /// Position of a plugin's group: the configured order first (`launcher` leads unless it is
-    /// listed), then the others by id.
+    /// Position of a plugin's group: `calc` and `launcher` lead unless explicitly listed in
+    /// `plugin_order`, then the configured order, then the others by id.
     fn group_key(&self, plugin: &PluginId) -> (usize, String) {
         let name = plugin.to_string();
         let order = &self.config.search.plugin_order;
-        let lead = usize::from(
-            !order
-                .iter()
-                .any(|p| p == haven_api::LAUNCHER_PLUGIN),
-        );
-        let rank = if name == haven_api::LAUNCHER_PLUGIN && lead == 1 {
+        let calc_lead = usize::from(!order.iter().any(|p| p == haven_api::CALC_PLUGIN));
+        let launcher_lead = usize::from(!order.iter().any(|p| p == haven_api::LAUNCHER_PLUGIN));
+        let lead = calc_lead + launcher_lead;
+        let rank = if name == haven_api::CALC_PLUGIN && calc_lead == 1 {
             0
+        } else if name == haven_api::LAUNCHER_PLUGIN && launcher_lead == 1 {
+            calc_lead
         } else {
             order
                 .iter()
@@ -269,13 +275,33 @@ impl State {
         (rank, name)
     }
 
+    /// Takes `enter_pending` once at least one row is present and no higher-priority plugin
+    /// (smaller `group_key` than the current top row's plugin) is still pending.
+    fn take_ready_enter(&mut self) -> Option<RowAction> {
+        let (action, top_plugin, pending) = {
+            let s = self.search.as_ref()?;
+            let action = s.enter_pending?;
+            let top = s.rows.first()?.plugin.clone();
+            (action, top, s.pending.clone())
+        };
+        let top_key = self.group_key(&top_plugin);
+        if pending.iter().any(|p| self.group_key(p) < top_key) {
+            return None;
+        }
+        if let Some(s) = self.search.as_mut() {
+            s.enter_pending = None;
+            s.selected = 0;
+        }
+        Some(action)
+    }
+
     /// One batch of rows from one plugin. Stale ids are dropped. Rows go into their plugin's
     /// group; the row that is selected stays selected.
     pub(crate) fn search_items(
         &mut self,
         plugin: &PluginId,
         search: SearchId,
-        items: Vec<SearchRow>,
+        items: Vec<PluginSearchItem>,
         done: bool,
     ) {
         let key = self.group_key(plugin);
@@ -302,8 +328,8 @@ impl State {
         }
         let have = s.rows.iter().filter(|r| &r.plugin == plugin).count();
         let room = PLUGIN_ROW_CAP.saturating_sub(have);
-        for (i, mut row) in items.into_iter().take(room).enumerate() {
-            row.plugin = plugin.to_string();
+        for (i, mut item) in items.into_iter().take(room).enumerate() {
+            item.row.plugin = plugin.to_string();
             let at = keys.partition_point(|k| *k <= key);
             if !s.rows.is_empty() && at <= s.selected {
                 s.selected += 1;
@@ -315,7 +341,9 @@ impl State {
                     plugin: plugin.clone(),
                     item: have + i,
                     search,
-                    item_view: row,
+                    item_view: item.row,
+                    copy_text: item.copy_text,
+                    fill_text: item.fill_text,
                 },
             );
         }
@@ -323,14 +351,13 @@ impl State {
         if done {
             s.pending.retain(|p| p != plugin);
         }
-        let launch = s.enter_pending.filter(|_| !s.rows.is_empty());
         if done {
             self.drop_search_request(plugin, search);
         }
         if first {
             self.cancel_timer(&TimerKind::SearchRows(search));
         }
-        if let Some(action) = launch {
+        if let Some(action) = self.take_ready_enter() {
             self.cancel_timer(&TimerKind::EnterWait);
             self.activate_selected_row(action);
         }
@@ -369,6 +396,10 @@ impl State {
             s.selected = 0;
             s.first = 0;
             self.cancel_timer(&TimerKind::SearchRows(search));
+        }
+        if let Some(action) = self.take_ready_enter() {
+            self.cancel_timer(&TimerKind::EnterWait);
+            self.activate_selected_row(action);
         }
     }
 
@@ -468,8 +499,17 @@ impl State {
         RowAction::from_mods(c.mods.shift, c.mods.ctrl)
     }
 
-    /// A mouse click on a result row: select it and run it like Enter (with Shift or Ctrl like
-    /// the Enter variants).
+    /// Replaces the active field's text with `text` as a single undoable entry and refreshes
+    /// the search without closing the field or touching the clipboard.
+    fn fill_field(&mut self, owner: Owner, text: &str) {
+        if let Some(m) = self.model_mut(owner) {
+            m.push_entry(text);
+        }
+        self.search_text_changed();
+    }
+
+    /// A mouse click on a result row: select it, fill the field if the row carries `fill_text`
+    /// (for Default/Fill clicks), or run it like Enter.
     pub(crate) fn search_click(&mut self, index: usize, action: RowAction) {
         let max_rows = self.max_rows();
         let Some(s) = self.search.as_mut() else {
@@ -480,6 +520,18 @@ impl State {
         }
         s.selected = index;
         s.reveal(max_rows);
+        if matches!(action, RowAction::Default | RowAction::Fill)
+            && let Some(text) = s.rows[index].fill_text.clone()
+        {
+            let owner = s.owner;
+            self.fill_field(owner, &text);
+            return;
+        }
+        let action = if action == RowAction::Fill {
+            RowAction::Default
+        } else {
+            action
+        };
         self.activate_selected_row(action);
     }
 
@@ -490,6 +542,15 @@ impl State {
         let owner = s.owner;
         let Some(row) = s.rows.get(s.selected).cloned() else {
             return;
+        };
+        let action = if action == RowAction::Fill {
+            if let Some(text) = row.fill_text {
+                self.fill_field(owner, &text);
+                return;
+            }
+            RowAction::Default
+        } else {
+            action
         };
         if row.item_view.dim {
             self.toast(
@@ -509,7 +570,7 @@ impl State {
             // back). The field goes now, so it is not seen empty while the menu closes.
             self.fields.menu.push_entry("");
             self.m.field_shown = false;
-            let flash =if self.config.tuning.reduce_motion {
+            let flash = if self.config.tuning.reduce_motion {
                 0
             } else {
                 self.config.tuning.flash_ms
@@ -522,6 +583,14 @@ impl State {
         } else {
             // A pinned field stays; its list closes until the text changes again.
             self.search_reset();
+            if action == RowAction::Folder {
+                if let Owner::Pinned(id) = owner
+                    && self.fields.focus == Some(id)
+                {
+                    self.fields.focus = None;
+                }
+                self.emit(Effect::Pinned(PinnedCmd::ReturnFocus));
+            }
         }
         self.activate_row(&row.plugin, row.search, row.item, action);
     }

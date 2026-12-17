@@ -80,6 +80,9 @@ pub fn builtin(name: &str) -> Option<String> {
         "keyboard" => {
             "<rect x='3' y='6.5' width='18' height='11' rx='2'/><path d='M7 10.5h.01M11 10.5h.01M15 10.5h.01M8 14h8'/>"
         }
+        "calc" => {
+            "<rect x='5' y='3' width='14' height='18' rx='2'/><path d='M8.5 7.5h7M8.5 12h.01M12 12h.01M15.5 12h.01M8.5 16h.01M12 16h.01M15.5 16h.01'/>"
+        }
         _ => return None,
     };
     Some(svg(body))
@@ -220,6 +223,7 @@ mod tests {
             "globe",
             "clipboard",
             "keyboard",
+            "calc",
         ] {
             let s = builtin(n).expect(n);
             let pm = rasterize(s.as_bytes(), 32).expect(n);

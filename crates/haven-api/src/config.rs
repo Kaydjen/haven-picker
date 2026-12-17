@@ -244,7 +244,9 @@ pub const DEFAULT_DIRECT_HOTKEY: &str = "Win+`";
 pub const DIRECT_SEARCH_MENU: &str = "haven:search";
 /// Rows the result list shows at once.
 pub const DEFAULT_MAX_ROWS: u32 = 8;
-/// Plugin id that sorts first in the result list by default.
+/// Plugin id that sorts ahead of the launcher by default (calculator results).
+pub const CALC_PLUGIN: &str = "calc";
+/// Plugin id that sorts first among launchable results by default.
 pub const LAUNCHER_PLUGIN: &str = "launcher";
 
 /// Where the field of the direct search opens on the pointer's monitor.
@@ -264,7 +266,7 @@ pub enum DirectPosition {
 #[serde(default)]
 pub struct SearchConfig {
     /// Order of the plugin groups in the result list (plugin ids). Plugins not listed follow
-    /// in config order after the listed ones; `launcher` is first unless listed.
+    /// in config order after the listed ones; `calc` and `launcher` lead unless listed.
     pub plugin_order: Vec<String>,
     /// Rows visible at once (the list scrolls).
     pub max_rows: u32,

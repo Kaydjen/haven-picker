@@ -325,9 +325,19 @@ impl State {
             KeyName::Tab => self.search_tab(),
             KeyName::Enter => self.search_enter(Self::row_action_of(c)),
             KeyName::Letter('c') if ctrl => {
-                if let Some(m) = self.model(owner).filter(|m| m.has_selection()) {
-                    let text = m.selected_text().to_owned();
-                    self.emit(Effect::WriteClipboard(text));
+                if let Some(m) = self.model(owner) {
+                    if m.has_selection() {
+                        let text = m.selected_text().to_owned();
+                        self.emit(Effect::WriteClipboard(text));
+                    } else if let Some(text) = self
+                        .search
+                        .as_ref()
+                        .filter(|s| s.owner == owner && s.fresh)
+                        .and_then(|s| s.rows.get(s.selected))
+                        .and_then(|r| r.copy_text.clone())
+                    {
+                        self.emit(Effect::WriteClipboard(text));
+                    }
                 }
             }
             KeyName::Letter('x') if ctrl => {

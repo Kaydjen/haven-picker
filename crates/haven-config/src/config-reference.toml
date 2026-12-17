@@ -709,10 +709,10 @@
 
 # [search]
 
-# plugin_order = ["launcher", "files"]
-#   The order of the groups in the list of results, as plugin ids. The group of the
-#   plugin named "launcher" comes first unless you list it somewhere else. Plugins you
-#   do not list follow, sorted by id. Default: empty.
+# plugin_order = ["calc", "launcher", "files"]
+#   The order of the groups in the list of results, written as plugin ids. By default,
+#   built-in results appear in order "calc", then "launcher", then other plugins sorted
+#   by id, unless you list them here in another order. Default: empty.
 
 # max_rows = 8
 #   How many rows of the list are visible at once; the list scrolls. Range 1 to 50.

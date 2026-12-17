@@ -25,7 +25,7 @@ fn search_calls(fx: &[Effect]) -> Vec<(String, SearchId, String)> {
         .filter_map(|p| match p {
             Fx::Call {
                 plugin,
-                call: PluginCall::Search { search, query },
+                call: PluginCall::Search { search, query, .. },
                 ..
             } => Some((plugin.to_string(), search, query)),
             _ => None,

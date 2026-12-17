@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use haven_api::{ActionSpec, PluginId, RequestId, RowAction, SearchId, SearchRow};
 use haven_config::io::ConfigDirs;
-use haven_core::{PluginCall, PluginFact};
+use haven_core::{PluginCall, PluginFact, PluginSearchItem};
 use haven_host::{
     Deadlines, Host, HostError, HostEvent, SpawnSpec, discover as discover_plugins,
 };
@@ -25,7 +25,8 @@ use serde_json::{Value, json};
 const SEARCH_LIMIT: u32 = 20;
 
 /// The host's own reading of a row variant when the plugin gave no action for it: "admin" runs a
-/// program elevated, "folder" opens the folder of the program or file.
+/// program elevated, "folder" opens the folder of the program or file; `Default` and `Fill` keep
+/// `spec`.
 fn variant_of(spec: ActionSpec, action: RowAction) -> ActionSpec {
     let parent = |p: &str| {
         Path::new(p)
@@ -64,7 +65,7 @@ struct Found {
 }
 
 /// A search row with its score and its action (as the plugin sent it).
-type Scored = (f64, SearchRow, RowSpec);
+type Scored = (f64, PluginSearchItem, RowSpec);
 /// A row's action and its variants.
 type RowSpec = (Value, BTreeMap<String, Value>);
 
@@ -306,7 +307,11 @@ impl Bridge {
                     Err(e) => CallOut::Failed(e.to_string()),
                 }
             }
-            PluginCall::Search { search, query } => {
+            PluginCall::Search {
+                search,
+                query,
+                scope,
+            } => {
                 if declarative {
                     return CallOut::Failed("a declarative plugin has no search".to_owned());
                 }
@@ -314,7 +319,7 @@ impl Bridge {
                     search_id: search.0,
                     query,
                     limit: SEARCH_LIMIT,
-                    scope: None,
+                    scope,
                 };
                 match self.host.search(&hid, &p) {
                     Ok(h) => {
@@ -451,15 +456,19 @@ impl Bridge {
         let mut batch: Vec<Scored> = items
             .into_iter()
             .map(|i| {
-                let row = SearchRow {
-                    title: i.title,
-                    subtitle: i.subtitle,
-                    plugin: pid.to_owned(),
-                    icon: i.icon,
-                    new: i.new,
-                    dim: false,
+                let item = PluginSearchItem {
+                    row: SearchRow {
+                        title: i.title,
+                        subtitle: i.subtitle,
+                        plugin: pid.to_owned(),
+                        icon: i.icon,
+                        new: i.new,
+                        dim: false,
+                    },
+                    copy_text: i.copy_text,
+                    fill_text: i.fill_text,
                 };
-                (i.score, row, (i.action, i.actions))
+                (i.score, item, (i.action, i.actions))
             })
             .collect();
         batch.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -496,10 +505,15 @@ fn source_plugins_dir(exe_dir: &Path) -> Option<PathBuf> {
 }
 
 const LAUNCHER_DIR: &str = "launcher";
+const BUNDLED_PLUGINS: &[&str] = &[LAUNCHER_DIR, haven_api::CALC_PLUGIN];
 
-/// The plugins of the source tree other than the launcher (the demo ones) are for tests only.
+/// The plugins of the source tree other than the bundled ones (the demo ones) are for tests only.
 fn is_test_plugin(source: &Path, dir: &Path) -> bool {
-    dir.parent() == Some(source) && dir.file_name() != Some(std::ffi::OsStr::new(LAUNCHER_DIR))
+    dir.parent() == Some(source)
+        && !dir
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .is_some_and(|name| BUNDLED_PLUGINS.contains(&name))
 }
 
 #[cfg(test)]
@@ -507,9 +521,10 @@ mod source_tree_tests {
     use super::*;
 
     #[test]
-    fn only_the_launcher_of_the_source_tree_is_used() {
+    fn only_bundled_plugins_of_the_source_tree_are_used() {
         let src = Path::new("C:/src/haven/plugins");
         assert!(!is_test_plugin(src, &src.join("launcher")));
+        assert!(!is_test_plugin(src, &src.join("calc")));
         assert!(is_test_plugin(src, &src.join("demo")));
         assert!(!is_test_plugin(src, Path::new("C:/Users/x/haven/plugins/demo")));
     }

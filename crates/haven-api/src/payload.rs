@@ -142,7 +142,7 @@ pub struct BindingFailure {
     pub reason: String,
 }
 
-/// How a search row is activated: Enter, Ctrl+Shift+Enter or Shift+Enter.
+/// How a search row is activated: Enter, Ctrl+Shift+Enter, Shift+Enter or Ctrl+Enter.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RowAction {
@@ -152,24 +152,28 @@ pub enum RowAction {
     Admin,
     /// Open the folder that holds the item.
     Folder,
+    /// Fill the active search field with the row's `fill_text` (Ctrl+Enter).
+    Fill,
 }
 
 impl RowAction {
-    /// Ctrl+Shift = admin, Shift = folder, anything else = default (as for Enter).
+    /// Ctrl+Shift = admin, Shift = folder, Ctrl = fill, neither = default.
     pub fn from_mods(shift: bool, ctrl: bool) -> Self {
         match (shift, ctrl) {
             (true, true) => Self::Admin,
             (true, false) => Self::Folder,
-            _ => Self::Default,
+            (false, true) => Self::Fill,
+            (false, false) => Self::Default,
         }
     }
 
-    /// The wire name used in the protocol (`default`, `admin`, `folder`).
+    /// The wire name used in the protocol (`default`, `admin`, `folder`, `fill`).
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Default => "default",
             Self::Admin => "admin",
             Self::Folder => "folder",
+            Self::Fill => "fill",
         }
     }
 }
