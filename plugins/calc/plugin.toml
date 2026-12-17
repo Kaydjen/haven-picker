@@ -1,0 +1,15 @@
+id = "calc"
+name = "Calculator"
+version = "0.1.0"
+protocol_version = 0
+min_host_version = "0.1.0"
+kind = "rpc"
+keyword = "="
+prestart = true
+capabilities = ["clipboard", "log"]
+
+[rpc]
+exe = "calc-plugin"
+args = []
+
+[search]

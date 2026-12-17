@@ -1,0 +1,21 @@
+[package]
+name = "haven-plugin-calc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "calc"
+path = "src/lib.rs"
+
+[[bin]]
+name = "calc-plugin"
+path = "src/main.rs"
+
+[dependencies]
+haven-plugin-sdk.workspace = true
+serde_json = "1.0.154"

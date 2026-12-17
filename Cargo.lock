@@ -1526,6 +1526,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "haven-plugin-calc"
+version = "0.1.0"
+dependencies = [
+ "haven-plugin-sdk",
+ "serde_json",
+]
+
+[[package]]
 name = "haven-plugin-demo"
 version = "0.1.0"
 dependencies = [
