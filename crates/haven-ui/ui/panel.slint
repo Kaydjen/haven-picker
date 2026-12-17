@@ -119,12 +119,13 @@ export component Panel inherits Window {
             width: parent.width - root.field-pad - (root.show-pin ? root.pin-size + 14px : 14px);
             height: parent.height;
             clip: true;
+            property <length> pre-w: root.t-pre == "" ? 0px : pre.preferred-width;
             property <length> sel-w: root.t-sel == "" ? 0px : sel.preferred-width;
-            property <length> caret-x: root.caret-after-sel ? pre.preferred-width + sel-w : pre.preferred-width;
+            property <length> caret-x: root.caret-after-sel ? pre-w + sel-w : pre-w;
             property <length> scroll: max(0px, self.caret-x + 2px - self.width);
 
             if root.t-sel != "": Rectangle {
-                x: pre.preferred-width - view.scroll;
+                x: pre-w - view.scroll;
                 y: (parent.height - self.height) / 2;
                 width: sel.preferred-width;
                 height: root.text-px * 1.45;
@@ -141,7 +142,7 @@ export component Panel inherits Window {
                 wrap: no-wrap;
             }
             sel := Text {
-                x: pre.preferred-width - view.scroll;
+                x: pre-w - view.scroll;
                 height: parent.height;
                 text: root.t-sel;
                 color: root.c-fg;
@@ -151,7 +152,7 @@ export component Panel inherits Window {
                 wrap: no-wrap;
             }
             post := Text {
-                x: pre.preferred-width + sel-w - view.scroll;
+                x: pre-w + sel-w - view.scroll;
                 height: parent.height;
                 text: root.t-post;
                 color: root.c-fg;
