@@ -177,9 +177,12 @@ pub fn dismisses_on_outside_click(regions: &[HitRegion]) -> bool {
     cards.peek().is_some() && cards.all(|r| r.button != OPEN_BUTTON)
 }
 
-/// The areas of the search field (field text, pin button, result rows) are not part of a card.
+/// The areas of the search field (field text, pin button, close button, result rows) are not part of a card.
 fn is_field_region(r: &HitRegion) -> bool {
-    r.button == "haven:pin" || r.button == "haven:field" || r.button.starts_with("haven:row:")
+    r.button == "haven:pin"
+        || r.button == "haven:field"
+        || r.button == "haven:field_close"
+        || r.button.starts_with("haven:row:")
 }
 
 /// Whether the panel currently shows a search field or result list (rim-draggable).
@@ -669,6 +672,13 @@ impl State {
         });
     }
 
+    fn post_panel_focus(&self) {
+        self.sink.post(PlatformEvent::Ui {
+            event: UiEvent::PanelFocus,
+            at: haven_api::Clock::now(&*self.shared.clock),
+        });
+    }
+
     fn move_panel_to(&mut self, nx: i32, ny: i32) {
         let s = &mut self.slots[SLOT_PANEL];
         if (s.x, s.y) == (nx, ny) {
@@ -772,6 +782,7 @@ impl State {
             } => {
                 if !down {
                     self.press = Press::None;
+                    self.post_panel_focus();
                     return;
                 }
                 let Some(pt) = pt else { return };
@@ -904,8 +915,13 @@ impl Handler for State {
             }
             WM_LBUTTONUP if hwnd as usize == self.slots[SLOT_PANEL].hwnd => {
                 match self.press {
-                    Press::Text { .. } | Press::PendingDrag { .. } => {
+                    Press::Text { .. } => {
                         self.press = Press::None;
+                        return Some(0);
+                    }
+                    Press::PendingDrag { .. } => {
+                        self.press = Press::None;
+                        self.post_panel_focus();
                         return Some(0);
                     }
                     Press::Dragging { .. } => {

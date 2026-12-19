@@ -317,8 +317,22 @@ impl State {
             }
             EnvEvent::ForegroundChanged(info) => {
                 let changed = info.window != self.m.fg.window || info.exe != self.m.fg.exe;
-                self.context.foreground = Some(info);
-                if open && changed && self.caps.key_capture == haven_api::KeyCaptureMode::Passive {
+                let fs_changed = info.fullscreen != self.m.fg.fullscreen;
+                let is_fs = info.fullscreen != haven_api::FullscreenKind::None;
+                self.context.foreground = Some(info.clone());
+                if open && self.m.mode == MenuMode::Search {
+                    if (changed || fs_changed) && is_fs {
+                        self.cancel_menu();
+                    } else if changed
+                        && self.m.field_focused
+                        && self.caps.key_capture == haven_api::KeyCaptureMode::Passive
+                    {
+                        self.m.fg = info;
+                        self.blur_or_close(self.now);
+                    } else if changed && !self.m.field_focused {
+                        self.m.fg = info;
+                    }
+                } else if open && changed && self.caps.key_capture == haven_api::KeyCaptureMode::Passive {
                     self.cancel_menu();
                 }
             }
@@ -348,11 +362,15 @@ impl State {
             PlatformEvent::Hotkey(e) => self.on_hotkey(&e),
             PlatformEvent::Pointer(d) => self.on_pointer(&d),
             PlatformEvent::Key(k) => self.on_key(&k),
-            PlatformEvent::FocusLost(_) => {
+            PlatformEvent::FocusLost(at) => {
                 if self.caps.key_capture == haven_api::KeyCaptureMode::TakesFocus
                     && self.m.mode != MenuMode::Closed
                 {
-                    self.cancel_menu();
+                    if self.m.mode == MenuMode::Search && self.m.field_focused {
+                        self.blur_or_close(at);
+                    } else {
+                        self.cancel_menu();
+                    }
                 }
             }
             PlatformEvent::Env { event, .. } => self.on_env(event),
@@ -367,9 +385,10 @@ impl State {
                 TrayCommand::RestartPlugin(p) => self.restart_plugin(&p),
             },
             PlatformEvent::MouseClick(_) => self.on_mouse_click(),
+            PlatformEvent::OutsideClick(at) => self.on_outside_click(at),
             PlatformEvent::ListScroll { lines, .. } => self.search_scroll(lines),
             PlatformEvent::Pinned { id, event, at } => self.on_pinned(id, event, at),
-            PlatformEvent::Ui { event, .. } => self.on_ui(event),
+            PlatformEvent::Ui { event, at } => self.on_ui(event, at),
             PlatformEvent::Done(c) => {
                 self.log(
                     LogLevel::Debug,
@@ -403,20 +422,32 @@ impl State {
         }
     }
 
-    fn on_ui(&mut self, event: haven_api::UiEvent) {
+    fn on_ui(&mut self, event: haven_api::UiEvent, at: Stamp) {
         use haven_api::UiEvent;
         match event {
             UiEvent::PinButton => self.pin_menu_field(),
+            UiEvent::PanelFocus => self.focus_field(at),
+            UiEvent::PanelClose => {
+                if self.m.mode != MenuMode::Closed {
+                    self.cancel_menu();
+                }
+            }
             UiEvent::FieldSelect { anchor, caret } => {
                 // A click in the field while the wheel is up (the mouse hook lets it through)
                 // is the switch to the field, as a click anywhere else is.
                 self.on_mouse_click();
                 if self.m.mode == MenuMode::Search {
+                    self.focus_field(at);
                     self.fields.menu.set_selection(anchor, caret);
                 }
             }
             UiEvent::ListSide { above } => self.fields.list_above = above,
-            UiEvent::RowClick { index, action } => self.search_click(index, action),
+            UiEvent::RowClick { index, action } => {
+                if self.m.mode == MenuMode::Search && !self.m.field_focused {
+                    self.focus_field(at);
+                }
+                self.search_click(index, action);
+            }
             UiEvent::FieldPos { pos } => self.m.field_pos = Some(pos),
             UiEvent::PanelMoved { .. }
             | UiEvent::CardButton { .. }

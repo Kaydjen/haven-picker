@@ -48,6 +48,8 @@ pub enum PluginFact {
         selection_actions: Vec<String>,
         /// The manifest's `[deadlines]` (empty means the defaults).
         deadlines: DeadlineOverrides,
+        /// Keep the search panel open unfocused on blur instead of closing it.
+        keep_open_on_blur: bool,
     },
     /// The prestart delay elapsed: spawn when not running.
     Prestart,

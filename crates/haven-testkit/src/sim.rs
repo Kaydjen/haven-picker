@@ -263,6 +263,12 @@ impl Sim {
         self.send(Msg::Platform(PlatformEvent::MouseClick(at)))
     }
 
+    /// A left or right click outside the panel while observing outside clicks.
+    pub fn outside_click(&mut self) -> Vec<Effect> {
+        let at = self.stamp();
+        self.send(Msg::Platform(PlatformEvent::OutsideClick(at)))
+    }
+
     /// The mouse wheel over the list.
     pub fn scroll(&mut self, lines: i32) -> Vec<Effect> {
         let at = self.stamp();
@@ -341,6 +347,17 @@ impl Sim {
         searchable: bool,
         keyword: Option<&str>,
     ) {
+        self.discover_keep_open(plugin, prestart, searchable, keyword, false);
+    }
+
+    pub fn discover_keep_open(
+        &mut self,
+        plugin: &str,
+        prestart: bool,
+        searchable: bool,
+        keyword: Option<&str>,
+        keep_open_on_blur: bool,
+    ) {
         self.plugin_fact(
             plugin,
             PluginFact::Discovered {
@@ -349,6 +366,7 @@ impl Sim {
                 keyword: keyword.map(str::to_owned),
                 selection_actions: Vec::new(),
                 deadlines: haven_protocol::DeadlineOverrides::default(),
+                keep_open_on_blur,
             },
         );
     }

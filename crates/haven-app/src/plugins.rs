@@ -165,6 +165,7 @@ impl Bridge {
                     keyword: m.keyword.clone(),
                     selection_actions: Vec::new(),
                     deadlines: m.deadlines.unwrap_or_default(),
+                    keep_open_on_blur: m.keep_open_on_blur,
                 },
             ));
             self.found.insert(

@@ -38,6 +38,8 @@ pub struct FieldView {
     pub text: TextView,
     /// The field has the keyboard (field phase); false = shown, wheel has the focus.
     pub active: bool,
+    #[serde(default)]
+    pub blurred: bool,
     pub place: FieldPlace,
     /// The pin button is offered.
     pub can_pin: bool,
@@ -108,5 +110,6 @@ pub enum CursorCmd {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MouseHookCmd {
     Arm,
+    ObserveOutside,
     Disarm,
 }

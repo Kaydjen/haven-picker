@@ -30,6 +30,8 @@ pub struct Manifest {
     /// Spawn at startup; default: true if the plugin serves search.
     #[serde(default)]
     pub prestart: Option<bool>,
+    #[serde(default)]
+    pub keep_open_on_blur: bool,
     /// Host API groups the plugin asks for; the user may restrict them.
     #[serde(default)]
     pub capabilities: Vec<Capability>,

@@ -11,8 +11,8 @@ use haven_api::{Clock, MouseHook, PlatformError, PlatformEvent, PlatformResult, 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DestroyWindow, HHOOK, MSLLHOOKSTRUCT, SetWindowsHookExW, UnhookWindowsHookEx, WH_MOUSE_LL,
-    WM_LBUTTONDOWN, WM_LBUTTONUP,
+    CallNextHookEx, DestroyWindow, HHOOK, MSLLHOOKSTRUCT, SetWindowsHookExW, UnhookWindowsHookEx,
+    WH_MOUSE_LL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN,
 };
 
 use crate::host::{Handler, LoopThread, create_message_window, register_class};
@@ -24,31 +24,53 @@ struct HookCtx {
     shared: Arc<Shared>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HookMode {
+    Swallow,
+    ObserveOutside,
+}
+
 thread_local! {
     static CTX: RefCell<Option<HookCtx>> = const { RefCell::new(None) };
+    static MODE: Cell<HookMode> = const { Cell::new(HookMode::Swallow) };
     /// The press was swallowed, so its release is too.
     static DOWN_SWALLOWED: Cell<bool> = const { Cell::new(false) };
+}
+
+fn post_outside(lp: LPARAM, make_event: impl FnOnce(haven_api::Stamp) -> PlatformEvent) -> bool {
+    CTX.with(|c| {
+        let Ok(guard) = c.try_borrow() else {
+            return false;
+        };
+        let Some(ctx) = guard.as_ref() else {
+            return false;
+        };
+        // SAFETY: for WH_MOUSE_LL `lp` points to an `MSLLHOOKSTRUCT`.
+        let pt = unsafe { (*(lp as *const MSLLHOOKSTRUCT)).pt };
+        if ctx.shared.panel_has(pt.x, pt.y) {
+            return false;
+        }
+        ctx.sink.post(make_event(ctx.shared.clock.now()));
+        true
+    })
 }
 
 unsafe extern "system" fn ll_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code >= 0 {
         let msg = wp as u32;
+        let mode = MODE.with(Cell::get);
         let swallow = match msg {
-            WM_LBUTTONDOWN => CTX.with(|c| {
-                let Ok(guard) = c.try_borrow() else {
-                    return false;
-                };
-                let Some(ctx) = guard.as_ref() else {
-                    return false;
-                };
-                // SAFETY: for WH_MOUSE_LL `lp` points to an `MSLLHOOKSTRUCT`.
-                let pt = unsafe { (*(lp as *const MSLLHOOKSTRUCT)).pt };
-                if ctx.shared.panel_has(pt.x, pt.y) {
-                    return false;
+            WM_LBUTTONDOWN => match mode {
+                HookMode::Swallow => post_outside(lp, PlatformEvent::MouseClick),
+                HookMode::ObserveOutside => {
+                    post_outside(lp, PlatformEvent::OutsideClick);
+                    false
                 }
-                ctx.sink.post(PlatformEvent::MouseClick(ctx.shared.clock.now()));
-                true
-            }),
+            },
+            WM_RBUTTONDOWN if mode == HookMode::ObserveOutside => {
+                post_outside(lp, PlatformEvent::OutsideClick);
+                false
+            }
             WM_LBUTTONUP => DOWN_SWALLOWED.with(|d| d.replace(false)),
             _ => false,
         };
@@ -71,7 +93,7 @@ struct State {
 }
 
 impl State {
-    fn arm(&mut self) -> PlatformResult<()> {
+    fn install(&mut self) -> PlatformResult<()> {
         if !self.hook.is_null() {
             return Ok(());
         }
@@ -91,6 +113,16 @@ impl State {
             });
         });
         Ok(())
+    }
+
+    fn arm(&mut self) -> PlatformResult<()> {
+        MODE.with(|m| m.set(HookMode::Swallow));
+        self.install()
+    }
+
+    fn observe_outside(&mut self) -> PlatformResult<()> {
+        MODE.with(|m| m.set(HookMode::ObserveOutside));
+        self.install()
     }
 
     fn disarm(&mut self) {
@@ -149,6 +181,12 @@ impl MouseHook for WinMouseHook {
     fn arm(&self) -> PlatformResult<()> {
         self.thread
             .call(State::arm)
+            .map_err(|e| PlatformError::new(e.kind, format!("mouse hook: {}", e.detail)))?
+    }
+
+    fn observe_outside(&self) -> PlatformResult<()> {
+        self.thread
+            .call(State::observe_outside)
             .map_err(|e| PlatformError::new(e.kind, format!("mouse hook: {}", e.detail)))?
     }
 

@@ -6,9 +6,9 @@ use std::sync::Arc;
 use haven_api::config::{MAX_SUBMENU_DEPTH, PointerMode, Position};
 use haven_api::{
     Builtin, ExclusiveMode, FilterMode, ForegroundInfo, FullscreenKind, HookCmd, HotkeyEdge,
-    HotkeyEvent, Inject, InjectRequest, Key, KeyEvent, KeyName, LogLevel, MenuId, MonitorInfo, OverlayCmd,
-    Placement, Point, PointerCmd, PointerDelta, SameHotkey, Stamp, ToastKind, ToastView,
-    TypingMode, Vector,
+    HotkeyEvent, Inject, InjectRequest, Key, KeyEvent, KeyName, LogLevel, MenuId, MonitorInfo,
+    MouseHookCmd, OverlayCmd, Placement, Point, PointerCmd, PointerDelta, SameHotkey, Stamp,
+    ToastKind, ToastView, TypingMode, Vector,
 };
 
 use crate::geom::{choose_pointer_mode, pick_monitor};
@@ -83,8 +83,10 @@ pub(crate) struct Machine {
     pub field_pos: Option<Point>,
     /// A `search` slot scoped to a plugin without a keyword.
     pub forced_scope: Option<haven_api::PluginId>,
-    /// The mouse hook is armed.
-    pub mouse: bool,
+    /// The search field currently holds focus (false when blurred in keep-open mode).
+    pub field_focused: bool,
+    /// Current state of the low-level mouse hook.
+    pub mouse: MouseHookCmd,
     /// The real cursor was asked to be shown.
     pub cursor_shown: bool,
     /// `PointerCmd::Start` was sent.
@@ -121,7 +123,8 @@ impl Default for Machine {
             field_at: Point::default(),
             field_pos: None,
             forced_scope: None,
-            mouse: false,
+            field_focused: true,
+            mouse: MouseHookCmd::Disarm,
             cursor_shown: false,
             pointer_on: false,
             pointer_mode: PointerMode::Cursor,
@@ -153,6 +156,9 @@ impl State {
             MenuMode::Closed => self.open_menu(menu, at, true),
             // A hotkey during the flash is ignored (design 3.5).
             MenuMode::Closing => {}
+            MenuMode::Search if !self.m.field_focused => {
+                self.cancel_menu();
+            }
             mode => {
                 self.m.last_input = at;
                 if self.m.menu.as_ref() == Some(menu) {
@@ -732,6 +738,9 @@ impl State {
         if self.m.mode == MenuMode::Closed {
             return;
         }
+        if self.m.mode == MenuMode::Search && !self.m.field_focused {
+            return;
+        }
         self.m.last_input = ev.at;
         if !self.m.typing_ok {
             // Typing is off here, yet Esc still closes the wheel.
@@ -755,9 +764,9 @@ impl State {
         if self.m.hook.take().is_some() {
             self.emit(Effect::Hook(HookCmd::Disarm));
         }
-        if self.m.mouse {
-            self.m.mouse = false;
-            self.emit(Effect::MouseHook(haven_api::MouseHookCmd::Disarm));
+        if self.m.mouse != MouseHookCmd::Disarm {
+            self.m.mouse = MouseHookCmd::Disarm;
+            self.emit(Effect::MouseHook(MouseHookCmd::Disarm));
         }
     }
 
@@ -801,6 +810,9 @@ impl State {
     }
 
     pub(crate) fn on_max_open(&mut self, at: Stamp) {
+        if self.m.mode == MenuMode::Search && !self.m.field_focused {
+            return;
+        }
         let max = u64::from(self.config.tuning.max_open_ms);
         let idle = at.since(self.m.last_input);
         if idle >= max {
@@ -822,7 +834,7 @@ impl State {
                 MenuMode::Sticky => Some(FilterMode::Sticky {
                     can_pop: self.m.levels.len() > 1,
                 }),
-                MenuMode::Search => Some(FilterMode::Search),
+                MenuMode::Search if self.m.field_focused => Some(FilterMode::Search),
                 _ => None,
             }
         } else if self.m.mode == MenuMode::Sticky && !self.m.blind && !self.m.elevated {

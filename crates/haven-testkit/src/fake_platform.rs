@@ -25,6 +25,7 @@ pub enum Call {
     SetMode(FilterMode),
     Disarm,
     MouseHookArm,
+    MouseHookObserveOutside,
     MouseHookDisarm,
     PointerStart(PointerMode),
     PointerStop,
@@ -341,6 +342,11 @@ impl MouseHook for FakePlatform {
 
     fn arm(&self) -> PlatformResult<()> {
         self.record(Call::MouseHookArm);
+        Ok(())
+    }
+
+    fn observe_outside(&self) -> PlatformResult<()> {
+        self.record(Call::MouseHookObserveOutside);
         Ok(())
     }
 

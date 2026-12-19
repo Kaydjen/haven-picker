@@ -60,6 +60,9 @@ pub const ICON_CACHE: usize = 64;
 
 pub const PIN_ID: &str = "haven:pin";
 pub const FIELD_ID: &str = "haven:field";
+pub const FIELD_CLOSE_ID: &str = "haven:field_close";
+const FIELD_CLOSE_BTN: f32 = 24.0;
+const FIELD_CLOSE_GAP: f32 = 4.0;
 /// Prefix of a result row region; the rest is the row index in the whole result list.
 pub const ROW_PREFIX: &str = "haven:row:";
 
@@ -409,6 +412,8 @@ struct FieldPaint {
     /// Paint clip rectangle: horizontally `geom.view`, vertically the full field height so
     /// glyphs, descenders, selection highlight, and caret are never clipped by the drag rim.
     clip: Rect,
+    /// Logical-pixel hit rectangle of the blurred-state close button, if shown.
+    close: Option<Rect>,
 }
 
 pub struct PanelRenderer {
@@ -583,11 +588,18 @@ impl PanelRenderer {
                 theme.pinned_outline_width,
                 theme.pinned_radius,
             ),
+            None if f.blurred => (theme.border.with_alpha_f(0.45), 1.0, theme.search_radius),
             None => (theme.border, 1.0, theme.search_radius),
         };
         let (lo, hi, caret) = split_text(&f.text);
         let t = &f.text.text;
         let shows_pin = f.can_pin || self.look.pinned.is_some();
+        let shows_close = f.blurred && self.look.pinned.is_none() && !self.look.list_only;
+        let close_x = if shows_pin {
+            lay.width - PIN_RIGHT - PIN_BTN - FIELD_CLOSE_GAP - FIELD_CLOSE_BTN
+        } else {
+            lay.width - PIN_RIGHT - FIELD_CLOSE_BTN
+        };
         let pin_img = shows_pin.then(|| {
             let state = match (self.look.pinned, self.look.pin_hover) {
                 (Some(_), true) => PinState::PinnedHover,
@@ -613,12 +625,21 @@ impl PanelRenderer {
         ui.set_field_outline_w(outline_w);
         ui.set_show_pin(shows_pin);
         ui.set_pin_size(PIN_ICON);
+        ui.set_field_blurred(f.blurred && self.look.pinned.is_none());
+        ui.set_show_field_close(shows_close);
+        ui.set_field_close_x(close_x);
+        ui.set_field_close_size(FIELD_CLOSE_BTN);
         if let Some(img) = pin_img {
             ui.set_pin_icon(img);
         }
         // Single-engine physical pixel measurement & scroll maintenance.
-        let pin_w = if shows_pin { PIN_ICON + 14.0 } else { 14.0 };
-        let view_w = (lay.width - theme.search_padding - pin_w).max(0.0);
+        let right_w = match (shows_pin, shows_close) {
+            (true, true) => PIN_RIGHT + PIN_BTN + FIELD_CLOSE_GAP + FIELD_CLOSE_BTN + 6.0,
+            (true, false) => PIN_ICON + 14.0,
+            (false, true) => PIN_RIGHT + FIELD_CLOSE_BTN + 6.0,
+            (false, false) => 14.0,
+        };
+        let view_w = (lay.width - theme.search_padding - right_w).max(0.0);
         // Clamp the hit-tested text band vertically so the outer perimeter always keeps a
         // drag rim (>= 8 logical px top/bottom when height allows).
         let band_h = (sizes.field * 1.45)
@@ -663,6 +684,14 @@ impl PanelRenderer {
                 scroll: self.scroll,
             },
             clip,
+            close: shows_close.then(|| {
+                Rect::new(
+                    close_x,
+                    y + (theme.search_height - FIELD_CLOSE_BTN) / 2.0,
+                    FIELD_CLOSE_BTN,
+                    FIELD_CLOSE_BTN,
+                )
+            }),
         }
     }
 
@@ -875,6 +904,7 @@ impl PanelRenderer {
                         anchor: s.query.len(),
                     },
                     active: true,
+                    blurred: false,
                     place: FieldPlace::TopThird,
                     can_pin: false,
                 };
@@ -909,6 +939,8 @@ impl PanelRenderer {
                 self.ui.set_sub_px(sizes.sub);
             }
         } else {
+            self.ui.set_field_blurred(false);
+            self.ui.set_show_field_close(false);
             self.scroll = 0.0;
         }
         self.ui.set_show_toast(lay.toast_y.is_some());
@@ -959,6 +991,9 @@ impl PanelRenderer {
             }
             if let Some(r) = frame.pin {
                 buttons.push((PIN_ID.to_owned(), r));
+            }
+            if let Some(c) = field_paint.as_ref().and_then(|p| p.close) {
+                buttons.push((FIELD_CLOSE_ID.to_owned(), px(&c)));
             }
         }
         if let Some((ly, _)) = lay.list {
@@ -1077,6 +1112,7 @@ impl FieldRenderer {
             field: Some(FieldView {
                 text: text.clone(),
                 active: focused,
+                blurred: false,
                 place: FieldPlace::OverWheel,
                 can_pin: false,
             }),

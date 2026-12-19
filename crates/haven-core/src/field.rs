@@ -11,7 +11,7 @@ use haven_api::{
 use crate::menu::Kind;
 use crate::msg::{ClipboardDone, Effect};
 use crate::search::Owner;
-use crate::state::{MenuMode, State};
+use crate::state::{MenuMode, State, TimerKind};
 use crate::text::{Edit, TextModel, clean_paste};
 
 /// Vertical step between the windows of fields pinned one after another.
@@ -69,6 +69,9 @@ fn text_view(m: &TextModel) -> TextView {
 
 /// The edit a key stands for, when it is a plain text edit.
 fn edit_for(c: &KeyCode) -> Option<Edit> {
+    if c.mods.alt || c.mods.win {
+        return None;
+    }
     let (ctrl, shift) = (c.mods.ctrl, c.mods.shift);
     Some(match c.name {
         KeyName::Backspace if ctrl => Edit::BackspaceWord,
@@ -94,6 +97,9 @@ fn edit_for(c: &KeyCode) -> Option<Edit> {
 
 /// A key the field handles (used to decide that the wheel phase gives way to the field).
 fn is_field_key(c: &KeyCode) -> bool {
+    if c.mods.alt || c.mods.win {
+        return false;
+    }
     if edit_for(c).is_some() {
         return true;
     }
@@ -190,6 +196,7 @@ impl State {
             return;
         }
         self.m.mode = MenuMode::Search;
+        self.m.field_focused = true;
         self.m.field_shown = true;
         self.m.hot = None;
         self.m.latch = false;
@@ -245,6 +252,37 @@ impl State {
         }
     }
 
+    /// An outside click observed while the search field has focus.
+    pub(crate) fn on_outside_click(&mut self, at: Stamp) {
+        if self.m.mode == MenuMode::Search && self.m.field_focused {
+            self.blur_or_close(at);
+        }
+    }
+
+    /// Blurs the search field when the active plugin keeps open on blur, or closes the menu.
+    pub(crate) fn blur_or_close(&mut self, at: Stamp) {
+        if self.should_keep_open_on_blur() {
+            self.m.field_focused = false;
+            self.m.last_input = at;
+            self.cancel_timer(&TimerKind::MaxOpen);
+            self.disarm_input();
+        } else {
+            self.cancel_menu();
+        }
+    }
+
+    /// Restores focus to a blurred search field.
+    pub(crate) fn focus_field(&mut self, at: Stamp) {
+        if self.m.mode == MenuMode::Search && !self.m.field_focused {
+            self.m.field_focused = true;
+            self.m.last_input = at;
+            if let Some(fg) = self.context.foreground.clone() {
+                self.m.fg = fg;
+            }
+            self.set_timer(TimerKind::MaxOpen, self.config.tuning.max_open_ms);
+        }
+    }
+
     // ---- keys ----
 
     /// Keys in the wheel phase.
@@ -255,12 +293,13 @@ impl State {
                 self.enter_field_phase();
                 self.field_input(Owner::Menu, key, at);
             }
+            Key::Code(c) if c.mods.alt || c.mods.win => {}
             Key::Code(c) => match c.name {
-                KeyName::Esc => {
+                KeyName::Esc if !c.mods.is_combo() => {
                     self.cancel_menu();
                     self.refocus_pinned();
                 }
-                KeyName::Backspace if self.depth() > 0 && !c.mods.ctrl => self.pop_level(at),
+                KeyName::Backspace if self.depth() > 0 && !c.mods.is_combo() => self.pop_level(at),
                 _ => {
                     let switch = if self.m.field_shown {
                         is_field_key(c)
@@ -305,9 +344,13 @@ impl State {
     }
 
     fn field_code(&mut self, owner: Owner, c: &KeyCode) {
+        if c.mods.alt || c.mods.win {
+            return;
+        }
         let ctrl = c.mods.ctrl;
+        let plain = !ctrl && !c.mods.shift;
         match c.name {
-            KeyName::Esc => match owner {
+            KeyName::Esc if plain => match owner {
                 Owner::Menu => {
                     self.cancel_menu();
                     self.refocus_pinned();
@@ -320,9 +363,9 @@ impl State {
                     self.emit(Effect::Pinned(PinnedCmd::ReturnFocus));
                 }
             },
-            KeyName::Up => self.search_move(true),
-            KeyName::Down => self.search_move(false),
-            KeyName::Tab => self.search_tab(),
+            KeyName::Up if plain => self.search_move(true),
+            KeyName::Down if plain => self.search_move(false),
+            KeyName::Tab if plain => self.search_tab(),
             KeyName::Enter => self.search_enter(Self::row_action_of(c)),
             KeyName::Letter('c') if ctrl => {
                 if let Some(m) = self.model(owner) {
@@ -616,7 +659,8 @@ impl State {
         };
         Some(FieldView {
             text: text_view(&self.fields.menu),
-            active: self.m.mode == MenuMode::Search,
+            active: self.m.mode == MenuMode::Search && self.m.field_focused,
+            blurred: self.m.mode == MenuMode::Search && !self.m.field_focused,
             place,
             can_pin: !self.fields.menu.is_empty(),
         })
@@ -637,15 +681,18 @@ impl State {
 
     /// Mouse hook and cursor follow the phase.
     pub(crate) fn sync_mouse(&mut self) {
-        let want =
-            self.m.typing_ok && self.m.mode == MenuMode::Sticky && self.m.kind == Kind::Wheel;
+        let want = if self.m.typing_ok {
+            match self.m.mode {
+                MenuMode::Sticky if self.m.kind == Kind::Wheel => MouseHookCmd::Arm,
+                MenuMode::Search if self.m.field_focused => MouseHookCmd::ObserveOutside,
+                _ => MouseHookCmd::Disarm,
+            }
+        } else {
+            MouseHookCmd::Disarm
+        };
         if want != self.m.mouse {
             self.m.mouse = want;
-            self.emit(Effect::MouseHook(if want {
-                MouseHookCmd::Arm
-            } else {
-                MouseHookCmd::Disarm
-            }));
+            self.emit(Effect::MouseHook(want));
         }
     }
 }

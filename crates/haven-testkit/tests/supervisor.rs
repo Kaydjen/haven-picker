@@ -492,6 +492,7 @@ fn discover_with(s: &mut Sim, prestart: bool, deadlines: DeadlineOverrides) {
             keyword: None,
             selection_actions: Vec::new(),
             deadlines,
+            keep_open_on_blur: false,
         },
     );
 }

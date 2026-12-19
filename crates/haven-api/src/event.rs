@@ -80,6 +80,10 @@ pub enum UiEvent {
     PanelHover { inside: bool },
     /// The pin button of the menu field was clicked.
     PinButton,
+    /// The unfocused search panel was clicked on its chrome/rim to regain focus.
+    PanelFocus,
+    /// The close button of an unfocused search panel was clicked.
+    PanelClose,
     /// The menu field's selection was changed with the mouse (byte offsets).
     FieldSelect { anchor: usize, caret: usize },
     /// The result list is drawn above or below the field (decides what Up and Down mean).
@@ -176,6 +180,8 @@ pub enum PlatformEvent {
     Key(KeyEvent),
     /// Left mouse click anywhere while the mouse hook is armed (the click and its button-up are swallowed).
     MouseClick(Stamp),
+    /// Left or right mouse button pressed outside the panel while observing outside clicks (never swallowed).
+    OutsideClick(Stamp),
     /// Mouse wheel over the result list, in lines (positive = down).
     ListScroll { lines: i32, at: Stamp },
     /// A pinned field's window.
@@ -216,6 +222,7 @@ impl PlatformEvent {
             Self::Key(e) => e.at,
             Self::FocusLost(at)
             | Self::MouseClick(at)
+            | Self::OutsideClick(at)
             | Self::ListScroll { at, .. }
             | Self::Pinned { at, .. }
             | Self::Env { at, .. }

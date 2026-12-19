@@ -6,6 +6,7 @@ min_host_version = "0.1.0"
 kind = "rpc"
 keyword = "="
 prestart = true
+keep_open_on_blur = true
 capabilities = ["clipboard", "log"]
 
 [rpc]

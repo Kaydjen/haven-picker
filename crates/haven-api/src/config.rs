@@ -300,6 +300,8 @@ pub struct PluginsConfig {
 pub struct PluginEntry {
     #[serde(default = "yes")]
     pub enabled: bool,
+    #[serde(default)]
+    pub keep_open_on_blur: Option<bool>,
     /// Values for the settings schema of the plugin manifest.
     #[serde(flatten)]
     pub settings: BTreeMap<String, Value>,
@@ -313,6 +315,7 @@ impl Default for PluginEntry {
     fn default() -> Self {
         Self {
             enabled: true,
+            keep_open_on_blur: None,
             settings: BTreeMap::new(),
         }
     }

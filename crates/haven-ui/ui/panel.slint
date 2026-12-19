@@ -52,6 +52,10 @@ export component Panel inherits Window {
     in property <bool> show-pin;
     in property <image> pin-icon;
     in property <length> pin-size;
+    in property <bool> field-blurred;
+    in property <bool> show-field-close;
+    in property <length> field-close-x;
+    in property <length> field-close-size;
 
     // The result list.
     in property <bool> show-list;
@@ -109,6 +113,17 @@ export component Panel inherits Window {
             height: root.pin-size;
             source: root.pin-icon;
         }
+        if root.show-field-close: Text {
+            x: root.field-close-x;
+            y: (parent.height - self.height) / 2;
+            width: root.field-close-size;
+            height: root.field-close-size;
+            text: "×";
+            color: root.c-dim;
+            font-size: root.font-px * 1.1;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
     }
 
     if root.show-list: Rectangle {
@@ -119,7 +134,7 @@ export component Panel inherits Window {
         background: root.c-field;
         border-radius: root.field-r;
         border-width: 1px;
-        border-color: root.c-border;
+        border-color: root.field-blurred ? root.c-border.with-alpha(0.45) : root.c-border;
 
         for r[i] in root.rows: Rectangle {
             x: root.list-pad;
@@ -203,7 +218,7 @@ export component Panel inherits Window {
         background: root.c-field;
         border-radius: 8px;
         border-width: 1px;
-        border-color: root.c-border;
+        border-color: root.field-blurred ? root.c-border.with-alpha(0.45) : root.c-border;
         Text {
             text: root.tip-text;
             color: root.c-fg;
@@ -262,7 +277,7 @@ export component Panel inherits Window {
         background: root.c-raised;
         border-radius: root.radius;
         border-width: 1px;
-        border-color: root.c-border;
+        border-color: root.field-blurred ? root.c-border.with-alpha(0.45) : root.c-border;
 
         Text {
             x: 16px;

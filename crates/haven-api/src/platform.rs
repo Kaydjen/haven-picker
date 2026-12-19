@@ -213,6 +213,7 @@ pub trait Clipboard: Send + Sync {
 pub trait MouseHook: Send + Sync {
     fn attach(&self, sink: Arc<dyn Sink>);
     fn arm(&self) -> PlatformResult<()>;
+    fn observe_outside(&self) -> PlatformResult<()>;
     fn disarm(&self);
 }
 

@@ -236,6 +236,7 @@ Unknown keys are ignored. The settings the user gives live in `config.toml` unde
 | `kind` | `"rpc"` or `"declarative"`, required | | See section 1. |
 | `keyword` | string | none | Search scope word: `"d "` + text searches only this plugin (Tab in search scopes it too). |
 | `prestart` | bool | `true` if `[search]` exists, else `false` | Start shortly after haven starts. Lazy plugins start on first use (an action waits for the start, up to 10 s). Only `rpc` plugins are started. |
+| `keep_open_on_blur` | bool | `false` | Keep the unpinned search panel open (unfocused, without keyboard capture) when clicking outside or switching windows. Overridable per plugin under `[plugins.<id>]` in `config.toml`. |
 | `capabilities` | list of strings | `[]` | Host API groups you ask for (section 5). All of them are granted; the user cannot restrict them yet. `initialize.capabilities_granted` lists them. Valid: `toast open clipboard selection paste perform menu card log`. An unknown name makes the manifest invalid. |
 
 `[rpc]` (rpc plugins only):
@@ -278,7 +279,7 @@ OS table) or it is rejected.
 | `label` | string | none | Human label for a future settings window. |
 
 The values arrive as a JSON object in `initialize.settings` and later in `settings.changed`.
-`[plugins.<id>]` also accepts `enabled = false` to turn the plugin off.
+`[plugins.<id>]` also accepts `enabled = false` to turn the plugin off and `keep_open_on_blur = true` / `false` to override the manifest blur behaviour.
 
 Where the user writes them: in `config.toml`, in the table named with your plugin id:
 

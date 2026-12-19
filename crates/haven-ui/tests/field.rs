@@ -10,7 +10,8 @@ use haven_api::{
 };
 use haven_ui::demo;
 use haven_ui::panel::{
-    field_size_px, FieldRenderer, ListSlot, PanelRenderer, FIELD_ID, PIN_ID, ROW_PREFIX,
+    field_size_px, FieldRenderer, ListSlot, PanelRenderer, FIELD_CLOSE_ID, FIELD_ID, PIN_ID,
+    ROW_PREFIX,
 };
 use haven_ui::{FsIcons, Theme};
 
@@ -118,6 +119,7 @@ fn menu_view(t: TextView, search: Option<SearchView>) -> DynView {
         field: Some(FieldView {
             text: t,
             active: true,
+            blurred: false,
             place: FieldPlace::OverWheel,
             can_pin: true,
         }),
@@ -470,6 +472,63 @@ fn clamped_text_band_preserves_drag_rim_at_100_and_225_dpi() {
             assert!(pb.count(|r, g, bl, a| a > 0 && (r > 180 || g > 180 || bl > 180)) > 10);
         }
     }
+}
+
+#[test]
+fn blurred_field_emits_close_button_without_caret_or_overlap() {
+    let Some(mut p) = panel() else { return };
+    let th = Theme::default();
+    let active_view = menu_view(text("= 2+2", 5, 5), None);
+    let (active_buf, active_frame) = draw(&mut p, &active_view, &th, "field-active-for-blur-cmp");
+    assert!(
+        !active_frame
+            .buttons
+            .iter()
+            .any(|(id, _)| id == FIELD_CLOSE_ID),
+        "active field must not emit haven:field_close"
+    );
+
+    let mut blurred_view = active_view;
+    let f = blurred_view.field.as_mut().expect("field");
+    f.active = false;
+    f.blurred = true;
+    let (blurred_buf, blurred_frame) = draw(&mut p, &blurred_view, &th, "field-blurred");
+
+    let field_rect = blurred_frame
+        .buttons
+        .iter()
+        .find(|(id, _)| id == FIELD_ID)
+        .expect("haven:field")
+        .1;
+    let close_rect = blurred_frame
+        .buttons
+        .iter()
+        .find(|(id, _)| id == FIELD_CLOSE_ID)
+        .expect("haven:field_close")
+        .1;
+    let pin_rect = blurred_frame
+        .buttons
+        .iter()
+        .find(|(id, _)| id == PIN_ID)
+        .expect("haven:pin")
+        .1;
+
+    assert!(
+        field_rect.right() <= close_rect.x,
+        "haven:field ({}) must not overlap haven:field_close ({})",
+        field_rect.right(),
+        close_rect.x
+    );
+    assert!(
+        close_rect.right() <= pin_rect.x,
+        "haven:field_close ({}) must lie strictly to the left of haven:pin ({})",
+        close_rect.right(),
+        pin_rect.x
+    );
+    assert!(
+        active_buf.count(is_red) > blurred_buf.count(is_red),
+        "caret is not drawn when blurred"
+    );
 }
 
 #[test]

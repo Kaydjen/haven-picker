@@ -732,6 +732,7 @@ impl Render {
         out.field = Some(FieldView {
             text: pv.text.clone(),
             active: true,
+            blurred: false,
             place: FieldPlace::OverWheel,
             can_pin: false,
         });
@@ -1530,6 +1531,7 @@ mod tests {
                     anchor: 0,
                 },
                 active: true,
+                blurred: false,
                 place: FieldPlace::TopThird,
                 can_pin: true,
             }),
@@ -1619,6 +1621,7 @@ mod tests {
                     anchor: 3,
                 },
                 active: true,
+                blurred: false,
                 place: FieldPlace::TopThird,
                 can_pin: true,
             }),

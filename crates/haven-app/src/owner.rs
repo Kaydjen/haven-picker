@@ -518,6 +518,11 @@ impl Owner {
                         self.effect_failed(Component::Pointer, "mouse_hook", err);
                     }
                 }
+                haven_api::MouseHookCmd::ObserveOutside => {
+                    if let Err(err) = b.mouse.observe_outside() {
+                        self.effect_failed(Component::Pointer, "mouse_hook", err);
+                    }
+                }
                 haven_api::MouseHookCmd::Disarm => b.mouse.disarm(),
             },
             Effect::SaveFields(snap) => {
@@ -883,15 +888,19 @@ impl Owner {
                 return true;
             }
             UiEvent::PinButton
+            | UiEvent::PanelFocus
+            | UiEvent::PanelClose
             | UiEvent::FieldSelect { .. }
             | UiEvent::ListSide { .. }
             | UiEvent::RowClick { .. }
             | UiEvent::FieldPos { .. } => return false,
         };
-        // The field's own areas are the core's: a click on them is the pin button, a row.
+        // The field's own areas are the core's: a click on them is the pin button, close, a row.
         if let Some(b) = button.filter(|b| b.starts_with("haven:")) {
             let forwarded = if b == "haven:pin" {
                 Some(UiEvent::PinButton)
+            } else if b == "haven:field_close" {
+                Some(UiEvent::PanelClose)
             } else {
                 b.strip_prefix("haven:row:")
                     .and_then(|i| i.parse().ok())

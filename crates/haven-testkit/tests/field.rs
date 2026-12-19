@@ -4,10 +4,14 @@
 //! (stage 3 step 3). Scenarios 1 and 2 follow the user's own words key by key.
 
 use haven_api::{
-    Capabilities, CursorCmd, FieldId, FieldPlace, KeyName, Mods, MouseHookCmd, PinnedCmd,
-    PinnedEvent, Point, RowAction, SearchId, UiEvent,
+    Builtin, Capabilities, CursorCmd, EnvEvent, FieldId, FieldPlace, ForegroundInfo, FullscreenKind,
+    HookCmd, KeyName, Mods, MouseHookCmd, PinnedCmd, PinnedEvent, PluginEntry, Point, RowAction,
+    SameHotkey, SearchId, SearchRow, UiEvent,
 };
-use haven_core::{Effect, MenuMode, PluginCall, PluginEffectPlaceholder as Fx, PluginFact};
+use haven_core::{
+    Effect, MenuMode, PluginCall, PluginEffectPlaceholder as Fx, PluginFact, PluginSearchItem,
+};
+use haven_testkit::fixtures::{builtin, slot};
 use haven_testkit::{Sim, std_config};
 
 fn sim() -> Sim {
@@ -342,9 +346,9 @@ fn click_switches_to_the_field_phase_and_the_mouse_hook_follows_the_menu() {
     assert!(
         effects_have(&fx, |e| matches!(
             e,
-            Effect::MouseHook(MouseHookCmd::Disarm)
+            Effect::MouseHook(MouseHookCmd::ObserveOutside)
         )),
-        "the field phase does not need the mouse hook"
+        "the field phase observes outside clicks"
     );
     // back to the wheel phase: the hook is armed again, and a close disarms it
     let fx = s.ctrl_tap();
@@ -793,4 +797,394 @@ fn pin_menu_field_inherits_exact_field_pos_with_and_without_drag() {
         .collect();
     assert_eq!(created.len(), 1);
     assert_ne!(created[0], Point::new(210.0, 430.0));
+}
+
+// ---- Step 3: two-mode blur & outside-click observer ----
+
+fn setup_calc_and_launcher(cfg: haven_api::Config) -> Sim {
+    let mut s = Sim::with_config(Capabilities::default(), cfg, 1.0);
+    s.discover_keep_open("calc", true, true, Some("="), true);
+    s.plugin_fact("calc", PluginFact::Prestart);
+    s.plugin_ready("calc");
+    s.discover_keep_open("launcher", true, true, None, false);
+    s.plugin_fact("launcher", PluginFact::Prestart);
+    s.plugin_ready("launcher");
+    s
+}
+
+fn open_calc_with_rows(s: &mut Sim, query: &str, titles: &[&str]) {
+    s.tap("main");
+    s.type_str(query);
+    let fx = s.advance(30);
+    let id = search_calls(&fx)
+        .into_iter()
+        .find(|(p, _, _)| p == "calc")
+        .expect("calc search")
+        .1;
+    if !titles.is_empty() {
+        s.search_items("calc", id, titles);
+    }
+    s.take();
+}
+
+#[test]
+fn outside_click_closes_launcher_or_empty_field_and_disarms_hooks() {
+    let mut s = setup_calc_and_launcher(std_config());
+    // 1. Empty field in direct search
+    s.tap("haven:search");
+    assert_eq!(s.state.mode(), MenuMode::Search);
+    s.take();
+    let fx = s.outside_click();
+    assert_eq!(s.state.mode(), MenuMode::Closed);
+    assert!(effects_have(&fx, |e| matches!(e, Effect::Hook(HookCmd::Disarm))));
+    assert!(effects_have(&fx, |e| matches!(
+        e,
+        Effect::MouseHook(MouseHookCmd::Disarm)
+    )));
+
+    // 2. Launcher rows selected
+    let mut s = setup_calc_and_launcher(std_config());
+    s.tap("main");
+    s.type_str("term");
+    let fx = s.advance(30);
+    let id = search_calls(&fx)
+        .into_iter()
+        .find(|(p, _, _)| p == "launcher")
+        .expect("launcher search")
+        .1;
+    s.search_items("launcher", id, &["Windows Terminal"]);
+    s.take();
+    let fx = s.outside_click();
+    assert_eq!(s.state.mode(), MenuMode::Closed);
+    assert!(effects_have(&fx, |e| matches!(e, Effect::Hook(HookCmd::Disarm))));
+    assert!(effects_have(&fx, |e| matches!(
+        e,
+        Effect::MouseHook(MouseHookCmd::Disarm)
+    )));
+}
+
+#[test]
+fn outside_click_blurs_calc_without_closing_and_disarms_hooks() {
+    let mut s = setup_calc_and_launcher(std_config());
+    open_calc_with_rows(&mut s, "2+2", &["4"]);
+
+    let fx = s.outside_click();
+    assert_eq!(s.state.mode(), MenuMode::Search);
+    let f = s.view().dynamic.field.expect("field");
+    assert!(!f.active);
+    assert!(f.blurred);
+    assert!(effects_have(&fx, |e| matches!(e, Effect::Hook(HookCmd::Disarm))));
+    assert!(effects_have(&fx, |e| matches!(
+        e,
+        Effect::MouseHook(MouseHookCmd::Disarm)
+    )));
+}
+
+#[test]
+fn outside_click_keeps_scoped_calc_open_with_zero_rows() {
+    // 1. Keyword scope (`= 2+`) with 0 rows
+    let mut s = setup_calc_and_launcher(std_config());
+    open_calc_with_rows(&mut s, "= 2+", &[]);
+    s.outside_click();
+    assert_eq!(s.state.mode(), MenuMode::Search);
+    let f = s.view().dynamic.field.expect("field");
+    assert!(f.blurred);
+    assert!(!f.active);
+
+    // 2. Forced scope (search slot scoped to `calc` without keyword) with 0 rows
+    let mut cfg = std_config();
+    cfg.menus
+        .get_mut("main")
+        .expect("main")
+        .slots[0] = slot("calc_search", builtin(Builtin::Search, Some("calc")));
+    let mut s = Sim::with_config(Capabilities::default(), cfg, 1.0);
+    s.discover_keep_open("calc", true, true, None, true);
+    s.plugin_fact("calc", PluginFact::Prestart);
+    s.plugin_ready("calc");
+    s.tap("main");
+    s.aim(0.0, 70.0); // slot 0 = calc_search
+    assert_eq!(s.state.mode(), MenuMode::Search);
+    s.outside_click();
+    assert_eq!(s.state.mode(), MenuMode::Search);
+    let f = s.view().dynamic.field.expect("field");
+    assert!(f.blurred);
+    assert!(!f.active);
+}
+
+#[test]
+fn max_open_timeout_does_not_close_unfocused_calc() {
+    let mut s = setup_calc_and_launcher(std_config());
+    open_calc_with_rows(&mut s, "2+2", &["4"]);
+    s.outside_click();
+    assert!(s.view().dynamic.field.expect("field").blurred);
+    let max = u64::from(s.state.config().tuning.max_open_ms);
+    s.advance(max + 5_000);
+    assert_eq!(s.state.mode(), MenuMode::Search);
+    assert!(s.view().dynamic.field.expect("field").blurred);
+}
+
+#[test]
+fn alt_tab_keeps_calc_unfocused_and_closes_launcher() {
+    let other_fg = ForegroundInfo {
+        exe: "code.exe".into(),
+        title: "Code".into(),
+        window: 99,
+        fullscreen: FullscreenKind::None,
+        elevated: false,
+    };
+
+    // Calc stays open unfocused
+    let mut s = setup_calc_and_launcher(std_config());
+    open_calc_with_rows(&mut s, "2+2", &["4"]);
+    s.env(EnvEvent::ForegroundChanged(other_fg.clone()));
+    assert_eq!(s.state.mode(), MenuMode::Search);
+    let f = s.view().dynamic.field.expect("field");
+    assert!(f.blurred);
+    assert!(!f.active);
+
+    // Launcher closes
+    let mut s = setup_calc_and_launcher(std_config());
+    s.tap("main");
+    s.type_str("term");
+    let fx = s.advance(30);
+    let id = search_calls(&fx)
+        .into_iter()
+        .find(|(p, _, _)| p == "launcher")
+        .expect("launcher")
+        .1;
+    s.search_items("launcher", id, &["Windows Terminal"]);
+    s.env(EnvEvent::ForegroundChanged(other_fg));
+    assert_eq!(s.state.mode(), MenuMode::Closed);
+}
+
+#[test]
+fn any_haven_hotkey_closes_unfocused_calc_without_opening_fresh_menu() {
+    let cases = [
+        (SameHotkey::Close, "main"),
+        (SameHotkey::Ignore, "main"),
+        (SameHotkey::Close, "other"),
+        (SameHotkey::Close, "haven:search"),
+    ];
+    for (same_hotkey, hotkey_to_press) in cases {
+        let mut cfg = std_config();
+        cfg.tuning.same_hotkey = same_hotkey;
+        let mut s = setup_calc_and_launcher(cfg);
+        open_calc_with_rows(&mut s, "2+2", &["4"]);
+        s.outside_click();
+        assert!(s.view().dynamic.field.expect("field").blurred);
+
+        s.tap(hotkey_to_press);
+        assert_eq!(
+            s.state.mode(),
+            MenuMode::Closed,
+            "hotkey {hotkey_to_press} with {same_hotkey:?} must close unfocused calc"
+        );
+    }
+}
+
+#[test]
+fn clicking_field_row_with_fill_or_rim_regains_focus_and_rearms_hooks() {
+    // 1. FieldSelect
+    let mut s = setup_calc_and_launcher(std_config());
+    open_calc_with_rows(&mut s, "2+2", &["4"]);
+    s.outside_click();
+    s.take();
+    let fx = s.ui(UiEvent::FieldSelect { anchor: 1, caret: 2 });
+    assert_eq!(s.state.mode(), MenuMode::Search);
+    let f = s.view().dynamic.field.expect("field");
+    assert!(f.active);
+    assert!(!f.blurred);
+    assert_eq!((f.text.anchor, f.text.caret), (1, 2));
+    assert!(effects_have(&fx, |e| matches!(
+        e,
+        Effect::Hook(HookCmd::Arm(_))
+    )));
+    assert!(effects_have(&fx, |e| matches!(
+        e,
+        Effect::MouseHook(MouseHookCmd::ObserveOutside)
+    )));
+
+    // 2. RowClick with fill_text
+    let mut s = setup_calc_and_launcher(std_config());
+    s.tap("main");
+    s.type_str("2+2");
+    let fx = s.advance(30);
+    let id = search_calls(&fx)
+        .into_iter()
+        .find(|(p, _, _)| p == "calc")
+        .expect("calc")
+        .1;
+    s.search_batch_items(
+        "calc",
+        id,
+        vec![PluginSearchItem {
+            row: SearchRow {
+                title: "4".into(),
+                subtitle: None,
+                plugin: "calc".into(),
+                icon: None,
+                new: false,
+                dim: false,
+            },
+            copy_text: Some("4".into()),
+            fill_text: Some("4".into()),
+        }],
+        true,
+    );
+    s.outside_click();
+    s.take();
+    let fx = s.ui(UiEvent::RowClick {
+        index: 0,
+        action: RowAction::Default,
+    });
+    assert_eq!(s.state.mode(), MenuMode::Search);
+    assert_eq!(menu_text(&s), "4");
+    let f = s.view().dynamic.field.expect("field");
+    assert!(f.active);
+    assert!(!f.blurred);
+    assert!(effects_have(&fx, |e| matches!(
+        e,
+        Effect::Hook(HookCmd::Arm(_))
+    )));
+    assert!(effects_have(&fx, |e| matches!(
+        e,
+        Effect::MouseHook(MouseHookCmd::ObserveOutside)
+    )));
+
+    // 3. Rim click (PanelFocus)
+    let mut s = setup_calc_and_launcher(std_config());
+    open_calc_with_rows(&mut s, "2+2", &["4"]);
+    s.outside_click();
+    s.take();
+    let fx = s.ui(UiEvent::PanelFocus);
+    assert_eq!(s.state.mode(), MenuMode::Search);
+    let f = s.view().dynamic.field.expect("field");
+    assert!(f.active);
+    assert!(!f.blurred);
+    assert!(effects_have(&fx, |e| matches!(
+        e,
+        Effect::Hook(HookCmd::Arm(_))
+    )));
+    assert!(effects_have(&fx, |e| matches!(
+        e,
+        Effect::MouseHook(MouseHookCmd::ObserveOutside)
+    )));
+}
+
+#[test]
+fn panel_close_button_closes_unfocused_calc() {
+    let mut s = setup_calc_and_launcher(std_config());
+    open_calc_with_rows(&mut s, "2+2", &["4"]);
+    s.outside_click();
+    assert!(s.view().dynamic.field.expect("field").blurred);
+    s.ui(UiEvent::PanelClose);
+    assert_eq!(s.state.mode(), MenuMode::Closed);
+}
+
+#[test]
+fn fullscreen_app_closes_unfocused_calc_but_borderless_title_update_does_not() {
+    for kind in [FullscreenKind::Borderless, FullscreenKind::Exclusive] {
+        let mut s = setup_calc_and_launcher(std_config());
+        open_calc_with_rows(&mut s, "2+2", &["4"]);
+        s.outside_click();
+        assert!(s.view().dynamic.field.expect("field").blurred);
+        s.env(EnvEvent::ForegroundChanged(ForegroundInfo {
+            exe: "game.exe".into(),
+            title: "Game".into(),
+            window: 77,
+            fullscreen: kind,
+            elevated: false,
+        }));
+        assert_eq!(s.state.mode(), MenuMode::Closed, "{kind:?} must close unfocused calc");
+    }
+
+    // Same-window title update over Borderless fullscreen does not close
+    let mut s = setup_calc_and_launcher(std_config());
+    s.set_foreground(ForegroundInfo {
+        exe: "code.exe".into(),
+        title: "a.rs - Code".into(),
+        window: 42,
+        fullscreen: FullscreenKind::Borderless,
+        elevated: false,
+    });
+    open_calc_with_rows(&mut s, "2+2", &["4"]);
+    s.outside_click();
+    assert!(s.view().dynamic.field.expect("field").blurred);
+    s.env(EnvEvent::ForegroundChanged(ForegroundInfo {
+        exe: "code.exe".into(),
+        title: "b.rs - Code".into(),
+        window: 42,
+        fullscreen: FullscreenKind::Borderless,
+        elevated: false,
+    }));
+    assert_eq!(s.state.mode(), MenuMode::Search);
+    assert!(s.view().dynamic.field.expect("field").blurred);
+}
+
+#[test]
+fn config_keep_open_on_blur_overrides_manifest_setting() {
+    let mut cfg = std_config();
+    cfg.plugins.entries.insert(
+        "calc".into(),
+        PluginEntry {
+            keep_open_on_blur: Some(false),
+            ..PluginEntry::default()
+        },
+    );
+    cfg.plugins.entries.insert(
+        "launcher".into(),
+        PluginEntry {
+            keep_open_on_blur: Some(true),
+            ..PluginEntry::default()
+        },
+    );
+
+    // calc overridden to false -> closes on blur
+    let mut s = setup_calc_and_launcher(cfg.clone());
+    open_calc_with_rows(&mut s, "2+2", &["4"]);
+    s.outside_click();
+    assert_eq!(s.state.mode(), MenuMode::Closed);
+
+    // launcher overridden to true -> stays open unfocused on blur
+    let mut s = setup_calc_and_launcher(cfg);
+    s.tap("main");
+    s.type_str("term");
+    let fx = s.advance(30);
+    let id = search_calls(&fx)
+        .into_iter()
+        .find(|(p, _, _)| p == "launcher")
+        .expect("launcher")
+        .1;
+    s.search_items("launcher", id, &["Windows Terminal"]);
+    s.outside_click();
+    assert_eq!(s.state.mode(), MenuMode::Search);
+    let f = s.view().dynamic.field.expect("field");
+    assert!(f.blurred);
+    assert!(!f.active);
+}
+
+#[test]
+fn alt_tab_and_modifier_combos_do_not_prepend_calc_keyword_or_edit_field() {
+    let mut s = setup_calc_and_launcher(std_config());
+    open_calc_with_rows(&mut s, "1 + 1", &["2"]);
+    assert_eq!(menu_text(&s), "1 + 1");
+
+    let mod_combos = [
+        Mods { alt: true, ..Mods::default() },
+        Mods { win: true, ..Mods::default() },
+        Mods { ctrl: true, ..Mods::default() },
+        Mods { shift: true, ..Mods::default() },
+    ];
+    for mods in mod_combos {
+        s.key_with(KeyName::Tab, mods);
+    }
+    s.key_with(KeyName::Left, Mods { alt: true, ..Mods::default() });
+    s.key_with(KeyName::Esc, Mods { alt: true, ..Mods::default() });
+
+    assert_eq!(s.state.mode(), MenuMode::Search);
+    assert_eq!(menu_text(&s), "1 + 1");
+
+    // Plain Tab without modifiers still scopes to calc
+    s.key(KeyName::Tab);
+    assert_eq!(menu_text(&s), "= 1 + 1");
 }

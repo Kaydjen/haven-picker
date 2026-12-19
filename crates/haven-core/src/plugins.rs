@@ -96,6 +96,7 @@ pub(crate) struct PluginSup {
     pub searchable: bool,
     pub keyword: Option<String>,
     pub selection_actions: Vec<String>,
+    pub keep_open_on_blur: bool,
     pub state: PluginState,
     pub ever_ready: bool,
     pub crashes: Vec<Stamp>,
@@ -120,6 +121,7 @@ impl PluginSup {
             searchable: false,
             keyword: None,
             selection_actions: Vec::new(),
+            keep_open_on_blur: false,
             state: PluginState::NotSpawned,
             ever_ready: false,
             crashes: Vec::new(),
@@ -179,6 +181,48 @@ impl State {
             .map
             .get(id)
             .is_some_and(|s| s.selection_actions.iter().any(|a| a == action))
+    }
+
+    pub(crate) fn plugin_keeps_open_on_blur(&self, id: &PluginId) -> bool {
+        if let Some(v) = self
+            .config
+            .plugins
+            .entries
+            .get(id.as_str())
+            .and_then(|e| e.keep_open_on_blur)
+        {
+            return v;
+        }
+        self.plugins
+            .map
+            .get(id)
+            .is_some_and(|s| s.keep_open_on_blur)
+    }
+
+    pub(crate) fn should_keep_open_on_blur(&self) -> bool {
+        if self.m.mode != crate::state::MenuMode::Search {
+            return false;
+        }
+        if let Some(p) = self
+            .search
+            .as_ref()
+            .and_then(|s| s.scope.as_ref())
+            .or(self.m.forced_scope.as_ref())
+        {
+            return self.plugin_keeps_open_on_blur(p);
+        }
+        if self.fields.menu.text().trim().is_empty() {
+            return false;
+        }
+        if let Some(p) = self
+            .search
+            .as_ref()
+            .and_then(|s| s.rows.get(s.selected))
+            .map(|r| &r.plugin)
+        {
+            return self.plugin_keeps_open_on_blur(p);
+        }
+        false
     }
 
     /// Non-ok plugins for the tray: id, text, level, restartable.
@@ -247,6 +291,7 @@ impl State {
                 keyword,
                 selection_actions,
                 deadlines,
+                keep_open_on_blur,
             } => {
                 let disabled = self.config_disabled(&id);
                 let sup = self.sup(&id);
@@ -256,6 +301,7 @@ impl State {
                 sup.keyword = keyword;
                 sup.selection_actions = selection_actions;
                 sup.deadlines = PluginDeadlines::with_overrides(&deadlines);
+                sup.keep_open_on_blur = keep_open_on_blur;
                 self.plugins.rev += 1;
                 if disabled {
                     self.set_plugin_state(&id, PluginState::Disabled);

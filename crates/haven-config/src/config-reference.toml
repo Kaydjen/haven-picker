@@ -670,11 +670,17 @@
 #   One more folder to look for plugins in (looked in first). Default: none.
 
 # [plugins.demo]
-#   One table per plugin, named with the plugin's id. Besides "enabled", the settings
-#   in it are the ones the plugin itself describes; see the plugin's own notes.
+#   One table per plugin, named with the plugin's id. Besides "enabled" and
+#   "keep_open_on_blur", the settings in it are the ones the plugin itself describes;
+#   see the plugin's own notes.
 
 # enabled = true
 #   false = the plugin is not started. Default: true.
+
+# keep_open_on_blur = false
+#   Keep the search panel open (without taking keyboard input) when you click outside
+#   or switch to another window. Default comes from the plugin (true for "calc", false
+#   for others). Clicking the panel returns typing to it; a hotkey or "x" closes it.
 
 # greeting = "hi"
 #   An example of a plugin's own setting. The names and meanings come from the plugin.

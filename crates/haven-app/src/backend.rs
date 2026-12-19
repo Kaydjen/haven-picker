@@ -273,6 +273,10 @@ impl MouseHook for Null {
         Ok(())
     }
 
+    fn observe_outside(&self) -> PlatformResult<()> {
+        Ok(())
+    }
+
     fn disarm(&self) {}
 }
 
