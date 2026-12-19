@@ -406,6 +406,9 @@ struct FieldPaint {
     px: f32,
     bold: bool,
     geom: FieldGeom,
+    /// Paint clip rectangle: horizontally `geom.view`, vertically the full field height so
+    /// glyphs, descenders, selection highlight, and caret are never clipped by the drag rim.
+    clip: Rect,
 }
 
 pub struct PanelRenderer {
@@ -616,7 +619,20 @@ impl PanelRenderer {
         // Single-engine physical pixel measurement & scroll maintenance.
         let pin_w = if shows_pin { PIN_ICON + 14.0 } else { 14.0 };
         let view_w = (lay.width - theme.search_padding - pin_w).max(0.0);
+        // Clamp the hit-tested text band vertically so the outer perimeter always keeps a
+        // drag rim (>= 8 logical px top/bottom when height allows).
+        let band_h = (sizes.field * 1.45)
+            .min((theme.search_height - 16.0).max(8.0))
+            .min(theme.search_height)
+            .max(0.0);
+        let band_y = y + (theme.search_height - band_h) / 2.0;
         let view = Rect::new(
+            theme.search_padding * scale,
+            band_y * scale,
+            view_w * scale,
+            band_h * scale,
+        );
+        let clip = Rect::new(
             theme.search_padding * scale,
             y * scale,
             view_w * scale,
@@ -646,33 +662,34 @@ impl PanelRenderer {
                 view,
                 scroll: self.scroll,
             },
+            clip,
         }
     }
 
     fn paint_field(&self, buf: &mut PixelBuffer<'_>, text: &str, p: &FieldPaint, theme: &Theme, scale: f32) {
-        let view = p.geom.view;
+        let clip = p.clip;
         let scroll = p.geom.scroll;
         // 1. Selection rectangle (if lo != hi)
         if p.lo != p.hi {
-            let x0 = view.x + self.fonts.measure(&text[..p.lo], p.px, p.bold) - scroll;
-            let x1 = view.x + self.fonts.measure(&text[..p.hi], p.px, p.bold) - scroll;
+            let x0 = clip.x + self.fonts.measure(&text[..p.lo], p.px, p.bold) - scroll;
+            let x1 = clip.x + self.fonts.measure(&text[..p.hi], p.px, p.bold) - scroll;
             let sh = p.px * 1.45;
-            let sy = view.y + (view.h - sh) / 2.0;
+            let sy = clip.y + (clip.h - sh) / 2.0;
             fill_rect_clipped_bgra(
                 buf,
-                view,
+                clip,
                 Rect::new(x0, sy, x1 - x0, sh),
                 theme.accent.with_alpha_f(0.35),
             );
         }
-        let base = view.y + view.h / 2.0 + self.fonts.centre_shift(p.px, p.bold);
+        let base = clip.y + clip.h / 2.0 + self.fonts.centre_shift(p.px, p.bold);
         // 2. Placeholder (if empty) or 3. Continuous text run (if non-empty)
         if text.is_empty() {
             self.fonts.draw_clipped_bgra(
                 buf,
-                view,
+                clip,
                 &theme.placeholder_text,
-                view.x + 4.0 * scale,
+                clip.x + 4.0 * scale,
                 base,
                 p.px,
                 p.bold,
@@ -681,9 +698,9 @@ impl PanelRenderer {
         } else {
             self.fonts.draw_clipped_bgra(
                 buf,
-                view,
+                clip,
                 text,
-                view.x - scroll,
+                clip.x - scroll,
                 base,
                 p.px,
                 p.bold,
@@ -694,9 +711,9 @@ impl PanelRenderer {
         if p.caret_on {
             let cw = (2.0 * scale).round().max(1.0);
             let ch = p.px * 1.35;
-            let cx = view.x + self.fonts.measure(&text[..p.caret], p.px, p.bold) - scroll;
-            let cy = view.y + (view.h - ch) / 2.0;
-            fill_rect_clipped_bgra(buf, view, Rect::new(cx, cy, cw, ch), theme.caret);
+            let cx = clip.x + self.fonts.measure(&text[..p.caret], p.px, p.bold) - scroll;
+            let cy = clip.y + (clip.h - ch) / 2.0;
+            fill_rect_clipped_bgra(buf, clip, Rect::new(cx, cy, cw, ch), theme.caret);
         }
     }
 

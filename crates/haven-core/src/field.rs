@@ -450,9 +450,11 @@ impl State {
         let text = self.fields.menu.text().to_owned();
         let id = FieldId(self.fields.next_id);
         self.fields.next_id += 1;
-        let at = self.field_anchor();
-        let n = self.fields.pinned.len() as f32;
-        let pos = Point::new(at.x, at.y + PIN_STEP * n);
+        let pos = self.m.field_pos.unwrap_or_else(|| {
+            let at = self.field_anchor();
+            let n = self.fields.pinned.len() as f32;
+            Point::new(at.x, at.y + PIN_STEP * n)
+        });
         let monitor = self
             .m
             .monitor

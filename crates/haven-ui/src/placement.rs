@@ -48,6 +48,22 @@ fn fit(room: f32, i: &PlaceInput) -> usize {
     (((room - 2.0 * i.list_pad) / i.row_h).floor() as usize).min(i.rows_wanted)
 }
 
+/// Decides the side and row count of the list for a field already placed at `field_pos`
+/// (for instance after the user dragged the unpinned panel).
+pub fn place_at(i: &PlaceInput, field_pos: Point) -> Placed {
+    let (w, h) = i.field;
+    let field = Rect::new(field_pos.x, field_pos.y, w, h);
+    if i.rows_wanted == 0 {
+        return Placed { field, above: false, rows: 0 };
+    }
+    let below_room = i.work.bottom() - field.bottom() - i.gap_below;
+    let above_room = field.y - i.gap_above - i.work.y;
+    let need = 2.0 * i.list_pad + i.row_h * i.rows_wanted.min(MIN_ROWS) as f32;
+    let above = below_room < need && above_room > below_room;
+    let rows = if above { fit(above_room, i) } else { fit(below_room, i) };
+    Placed { field, above, rows }
+}
+
 /// Places the field by `place` and decides the side of the list: below, unless the field and
 /// [`MIN_ROWS`] rows do not fit under it (then above, when that gives more room).
 pub fn place(i: &PlaceInput) -> Placed {
@@ -66,16 +82,9 @@ pub fn place(i: &PlaceInput) -> Placed {
         x
     };
     let y = clamp(y, i.work.y, i.work.bottom() - h);
-    let field = Rect::new(x, y, w, h);
-    if i.rows_wanted == 0 {
-        return Placed { field, above: false, rows: 0 };
-    }
-    let below_room = i.work.bottom() - field.bottom() - i.gap_below;
-    let above_room = field.y - i.gap_above - i.work.y;
-    let need = 2.0 * i.list_pad + i.row_h * i.rows_wanted.min(MIN_ROWS) as f32;
-    let above = below_room < need && above_room > below_room;
-    let rows = if above { fit(above_room, i) } else { fit(below_room, i) };
-    Placed { field, above, rows }
+    let mut clamped = i.clone();
+    clamped.field = (w, h);
+    place_at(&clamped, Point::new(x, y))
 }
 
 #[cfg(test)]

@@ -417,7 +417,9 @@ impl State {
             }
             UiEvent::ListSide { above } => self.fields.list_above = above,
             UiEvent::RowClick { index, action } => self.search_click(index, action),
-            UiEvent::CardButton { .. }
+            UiEvent::FieldPos { pos } => self.m.field_pos = Some(pos),
+            UiEvent::PanelMoved { .. }
+            | UiEvent::CardButton { .. }
             | UiEvent::CardDismissed { .. }
             | UiEvent::PanelHover { .. }
             | UiEvent::FieldMouse { .. }

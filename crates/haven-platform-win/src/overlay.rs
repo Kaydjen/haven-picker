@@ -21,6 +21,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetDoubleClickTime, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_LBUTTON,
+    VK_MENU,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GWL_EXSTYLE, GetCursorPos, GetForegroundWindow,
@@ -60,6 +61,8 @@ const MK_CONTROL: usize = 0x8;
 const DWMWA_CLOAK: u32 = 13;
 /// Edge auto-scroll repeat interval while dragging past the field bounds.
 pub(crate) const EDGE_SCROLL_MS: u64 = 30;
+/// A rim or Alt+drag press that moves further than this many pixels drags the panel.
+const DRAG_PX: i32 = 4;
 
 /// Multi-click counter (cycles 1 -> 2 -> 3 -> 1 within double-click time and distance).
 pub(crate) struct ClickTracker {
@@ -121,6 +124,14 @@ enum Press {
         last_pt: (i32, i32),
         last_edge: Instant,
     },
+    PendingDrag {
+        start_cursor: (i32, i32),
+        start_origin: (i32, i32),
+    },
+    Dragging {
+        start_cursor: (i32, i32),
+        start_origin: (i32, i32),
+    },
 }
 
 fn slot_of(s: Surface) -> PlatformResult<usize> {
@@ -169,6 +180,11 @@ pub fn dismisses_on_outside_click(regions: &[HitRegion]) -> bool {
 /// The areas of the search field (field text, pin button, result rows) are not part of a card.
 fn is_field_region(r: &HitRegion) -> bool {
     r.button == "haven:pin" || r.button == "haven:field" || r.button.starts_with("haven:row:")
+}
+
+/// Whether the panel currently shows a search field or result list (rim-draggable).
+fn has_field_regions(regions: &[HitRegion]) -> bool {
+    regions.iter().any(is_field_region)
 }
 
 /// Wheel lines for one `WM_MOUSEWHEEL` delta (a notch is 120; positive delta = up).
@@ -291,6 +307,8 @@ struct State {
     work: Rect,
     /// Set while the panel is shown alone: its centre point.
     panel_anchor: Option<(f32, f32)>,
+    /// The user dragged the panel: `resize` keeps its position instead of snapping back.
+    panel_dragged: bool,
     /// The last tick found a topmost window over the whole monitor.
     fighting: bool,
     monitor: Option<RECT>,
@@ -424,6 +442,7 @@ impl State {
             self.wheel0 = (x, y, side);
             self.work = p.monitor.work_area;
             self.panel_anchor = None;
+            self.panel_dragged = false;
             self.prepare_panel(side)?;
         }
         let s = &mut self.slots[level];
@@ -462,10 +481,13 @@ impl State {
         let (lo_x, hi_x) = (work.x as i32, (work.right() as i32 - pw).max(work.x as i32));
         let (lo_y, hi_y) = (work.y as i32, (work.bottom() as i32 - ph).max(work.y as i32));
         let (px, py) = if let Some((ax, ay)) = self.panel_anchor {
-            (
-                (ax as i32 - pw / 2).clamp(lo_x, hi_x),
-                (ay as i32 - ph / 2).clamp(lo_y, hi_y),
-            )
+            let raw_x = (ax - pw as f32 / 2.0).round() as i32;
+            let raw_y = (ay - ph as f32 / 2.0).round() as i32;
+            if work.w > 0.0 && work.h > 0.0 {
+                (raw_x.clamp(lo_x, hi_x), raw_y.clamp(lo_y, hi_y))
+            } else {
+                (raw_x, raw_y)
+            }
         } else {
             let (x, y, side) = self.wheel0;
             let below = y + side;
@@ -502,7 +524,11 @@ impl State {
         if slot == SLOT_PANEL {
             // The old frame no longer fits: the next commit is a full one.
             self.slots[slot].committed = false;
-            self.layout_panel();
+            if self.panel_dragged {
+                self.publish_panel();
+            } else {
+                self.layout_panel();
+            }
         }
         Ok(())
     }
@@ -524,6 +550,7 @@ impl State {
         s.cloaked = false;
         s.committed = false;
         self.press = Press::None;
+        self.panel_dragged = false;
         self.publish_panel();
     }
 
@@ -538,6 +565,7 @@ impl State {
         }
         self.fighting = false;
         self.press = Press::None;
+        self.panel_dragged = false;
         self.regions.clear();
         self.panel_anchor = None;
         self.set_panel_transparent(true);
@@ -632,6 +660,40 @@ impl State {
         });
     }
 
+    fn post_panel_moved(&self, x: i32, y: i32) {
+        self.sink.post(PlatformEvent::Ui {
+            event: UiEvent::PanelMoved {
+                pos: Point::new(x as f32, y as f32),
+            },
+            at: haven_api::Clock::now(&*self.shared.clock),
+        });
+    }
+
+    fn move_panel_to(&mut self, nx: i32, ny: i32) {
+        let s = &mut self.slots[SLOT_PANEL];
+        if (s.x, s.y) == (nx, ny) {
+            return;
+        }
+        s.x = nx;
+        s.y = ny;
+        let hwnd = s.hwnd();
+        self.panel_dragged = true;
+        // SAFETY: moves our own window without resizing, reordering, or activating it.
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                ptr::null_mut(),
+                nx,
+                ny,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+        self.publish_panel();
+        self.post_panel_moved(nx, ny);
+    }
+
     fn post_hover(&self, inside: bool) {
         self.sink.post(PlatformEvent::Ui {
             event: UiEvent::PanelHover { inside },
@@ -645,8 +707,9 @@ impl State {
         unsafe {
             GetCursorPos(&raw mut pt);
             ScreenToClient(hwnd, &raw mut pt);
-            let id = if hit_test(&self.regions, pt.x as f32, pt.y as f32)
-                .is_some_and(|r| r.button == "haven:field")
+            let id = if !matches!(self.press, Press::Dragging { .. })
+                && hit_test(&self.regions, pt.x as f32, pt.y as f32)
+                    .is_some_and(|r| r.button == "haven:field")
             {
                 IDC_IBEAM
             } else {
@@ -656,11 +719,11 @@ impl State {
         }
     }
 
-    /// Polls cursor position and button state while dragging text in the NOACTIVATE panel.
-    fn poll_text_press(&mut self) {
-        let Press::Text { last_pt, last_edge } = self.press else {
+    /// Polls cursor position and button state while dragging text or moving the NOACTIVATE panel.
+    fn poll_press(&mut self) {
+        if self.press == Press::None {
             return;
-        };
+        }
         let s = &self.slots[SLOT_PANEL];
         if !s.visible {
             self.press = Press::None;
@@ -672,32 +735,71 @@ impl State {
             let ok = GetCursorPos(&raw mut pt) != 0;
             (GetAsyncKeyState(i32::from(VK_LBUTTON)) < 0, ok.then_some(pt))
         };
-        if !down {
-            self.press = Press::None;
-            return;
-        }
-        let Some(pt) = pt else { return };
-        let (x, y) = (pt.x - s.x, pt.y - s.y);
-        let now = Instant::now();
-        let outside = self
-            .regions
-            .iter()
-            .find(|r| r.button == "haven:field")
-            .is_some_and(|r| (x as f32) < r.rect.x || (x as f32) >= r.rect.right());
-        if (x, y) != last_pt {
-            self.press = Press::Text {
-                last_pt: (x, y),
-                last_edge: if outside { now } else { last_edge },
-            };
-            self.post_field_mouse(PinnedMouse::TextDrag { x, y });
-        } else if outside
-            && now.saturating_duration_since(last_edge) >= Duration::from_millis(EDGE_SCROLL_MS)
-        {
-            self.press = Press::Text {
-                last_pt,
-                last_edge: now,
-            };
-            self.post_field_mouse(PinnedMouse::TextDrag { x, y });
+        match self.press {
+            Press::None => {}
+            Press::Text { last_pt, last_edge } => {
+                if !down {
+                    self.press = Press::None;
+                    return;
+                }
+                let Some(pt) = pt else { return };
+                let (x, y) = (pt.x - s.x, pt.y - s.y);
+                let now = Instant::now();
+                let outside = self
+                    .regions
+                    .iter()
+                    .find(|r| r.button == "haven:field")
+                    .is_some_and(|r| (x as f32) < r.rect.x || (x as f32) >= r.rect.right());
+                if (x, y) != last_pt {
+                    self.press = Press::Text {
+                        last_pt: (x, y),
+                        last_edge: if outside { now } else { last_edge },
+                    };
+                    self.post_field_mouse(PinnedMouse::TextDrag { x, y });
+                } else if outside
+                    && now.saturating_duration_since(last_edge) >= Duration::from_millis(EDGE_SCROLL_MS)
+                {
+                    self.press = Press::Text {
+                        last_pt,
+                        last_edge: now,
+                    };
+                    self.post_field_mouse(PinnedMouse::TextDrag { x, y });
+                }
+            }
+            Press::PendingDrag {
+                start_cursor,
+                start_origin,
+            } => {
+                if !down {
+                    self.press = Press::None;
+                    return;
+                }
+                let Some(pt) = pt else { return };
+                let dx = pt.x - start_cursor.0;
+                let dy = pt.y - start_cursor.1;
+                if dx.abs() > DRAG_PX || dy.abs() > DRAG_PX {
+                    self.press = Press::Dragging {
+                        start_cursor,
+                        start_origin,
+                    };
+                    self.move_panel_to(start_origin.0 + dx, start_origin.1 + dy);
+                }
+            }
+            Press::Dragging {
+                start_cursor,
+                start_origin,
+            } => {
+                if !down {
+                    self.press = Press::None;
+                    let (x, y) = (self.slots[SLOT_PANEL].x, self.slots[SLOT_PANEL].y);
+                    self.post_panel_moved(x, y);
+                    return;
+                }
+                let Some(pt) = pt else { return };
+                let dx = pt.x - start_cursor.0;
+                let dy = pt.y - start_cursor.1;
+                self.move_panel_to(start_origin.0 + dx, start_origin.1 + dy);
+            }
         }
     }
 
@@ -764,7 +866,20 @@ impl Handler for State {
             WM_MOUSEACTIVATE => Some(MA_NOACTIVATE),
             WM_LBUTTONDOWN if hwnd as usize == self.slots[SLOT_PANEL].hwnd => {
                 let (x, y) = client_point(lp);
-                if hit_test(&self.regions, x as f32, y as f32).is_some_and(|r| r.button == "haven:field") {
+                // SAFETY: plain key state query.
+                let alt = unsafe { GetAsyncKeyState(i32::from(VK_MENU)) } < 0;
+                let hit = hit_test(&self.regions, x as f32, y as f32);
+                if alt && has_field_regions(&self.regions) {
+                    let mut cur: POINT = unsafe { std::mem::zeroed() };
+                    // SAFETY: `cur` is a valid out buffer.
+                    if unsafe { GetCursorPos(&raw mut cur) } != 0 {
+                        let s = &self.slots[SLOT_PANEL];
+                        self.press = Press::PendingDrag {
+                            start_cursor: (cur.x, cur.y),
+                            start_origin: (s.x, s.y),
+                        };
+                    }
+                } else if hit.is_some_and(|r| r.button == "haven:field") {
                     let now = Instant::now();
                     let (ms, dx, dy) = dblclick_metrics();
                     let clicks = self.clicks.click((x, y), now, ms, dx, dy);
@@ -774,13 +889,32 @@ impl Handler for State {
                         last_edge: now,
                     };
                     self.post_field_mouse(PinnedMouse::TextDown { x, y, clicks, shift });
+                } else if hit.is_none() && has_field_regions(&self.regions) {
+                    let mut cur: POINT = unsafe { std::mem::zeroed() };
+                    // SAFETY: `cur` is a valid out buffer.
+                    if unsafe { GetCursorPos(&raw mut cur) } != 0 {
+                        let s = &self.slots[SLOT_PANEL];
+                        self.press = Press::PendingDrag {
+                            start_cursor: (cur.x, cur.y),
+                            start_origin: (s.x, s.y),
+                        };
+                    }
                 }
                 Some(0)
             }
             WM_LBUTTONUP if hwnd as usize == self.slots[SLOT_PANEL].hwnd => {
-                if matches!(self.press, Press::Text { .. }) {
-                    self.press = Press::None;
-                    return Some(0);
+                match self.press {
+                    Press::Text { .. } | Press::PendingDrag { .. } => {
+                        self.press = Press::None;
+                        return Some(0);
+                    }
+                    Press::Dragging { .. } => {
+                        self.press = Press::None;
+                        let (x, y) = (self.slots[SLOT_PANEL].x, self.slots[SLOT_PANEL].y);
+                        self.post_panel_moved(x, y);
+                        return Some(0);
+                    }
+                    Press::None => {}
                 }
                 let (x, y) = client_point(lp);
                 if let Some(r) = hit_test(&self.regions, x as f32, y as f32) {
@@ -849,7 +983,7 @@ impl Handler for State {
     }
 
     fn tick(&mut self) {
-        self.poll_text_press();
+        self.poll_press();
         self.poll_outside_click();
         let Some(m) = self.monitor else { return };
         // SAFETY: plain queries on the foreground window, rectangle written to a local.
@@ -906,6 +1040,7 @@ impl WinOverlay {
                 wheel0: (0, 0, 0),
                 work: Rect::default(),
                 panel_anchor: None,
+                panel_dragged: false,
                 fighting: false,
                 monitor: None,
                 bufs: b,
@@ -1099,5 +1234,63 @@ mod tests {
         assert_eq!(ct.click((30, 10), t0 + Duration::from_millis(350), 500, 4, 4), 1);
         // Too slow resets to 1
         assert_eq!(ct.click((30, 10), t0 + Duration::from_millis(900), 500, 4, 4), 1);
+    }
+
+    #[test]
+    fn dragged_panel_keeps_unclamped_position_and_syncs_shared_panel_rect() {
+        let shared = Shared::new();
+        let sink = Arc::new(SinkCell::default());
+        let bufs: Bufs = Arc::new(Mutex::new(std::array::from_fn(|_| None)));
+        bufs.lock().unwrap()[SLOT_PANEL] = Dib::new(560, 120);
+        let mut st = State {
+            slots: [Slot::default(); SLOTS],
+            sizes: [None; SLOTS],
+            wheel0: (700, 300, 300),
+            work: Rect::new(0.0, 0.0, 1920.0, 1040.0),
+            panel_anchor: None,
+            panel_dragged: false,
+            fighting: false,
+            monitor: None,
+            bufs,
+            regions: vec![HitRegion {
+                rect: Rect::new(16.0, 14.0, 490.0, 24.0),
+                card: RequestId(0),
+                button: "haven:field".into(),
+            }],
+            hovering: false,
+            button_was_down: false,
+            press: Press::None,
+            clicks: ClickTracker::new(),
+            sink,
+            shared: Arc::clone(&shared),
+            class: Vec::new(),
+        };
+        st.slots[SLOT_PANEL].visible = true;
+        assert!(has_field_regions(&st.regions));
+
+        // Simulate a drag onto a second monitor (negative x) and verify shared.panel_rect updates.
+        st.slots[SLOT_PANEL].x = -800;
+        st.slots[SLOT_PANEL].y = 200;
+        st.panel_dragged = true;
+        st.publish_panel();
+        assert!(shared.panel_has(-800, 200));
+        assert!(shared.panel_has(-241, 319));
+        assert!(!shared.panel_has(-240, 200));
+
+        // Subsequent buffer resize while dragged keeps (-800, 200) and updates shared.panel_rect.
+        st.bufs()[SLOT_PANEL] = Dib::new(560, 300);
+        assert!(st.panel_dragged);
+        st.publish_panel();
+        assert_eq!((st.slots[SLOT_PANEL].x, st.slots[SLOT_PANEL].y), (-800, 200));
+        assert!(shared.panel_has(-800, 499));
+        assert!(!shared.panel_has(-800, 500));
+
+        // Unclamped show_panel (empty work rect) places at exact coordinates on the second monitor.
+        st.work = Rect::default();
+        st.panel_anchor = Some((-800.0 + 280.0, 150.0 + 150.0));
+        st.layout_panel();
+        assert_eq!((st.slots[SLOT_PANEL].x, st.slots[SLOT_PANEL].y), (-800, 150));
+        assert!(shared.panel_has(-800, 150));
+        assert!(shared.panel_has(-241, 449));
     }
 }

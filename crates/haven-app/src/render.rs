@@ -16,7 +16,7 @@ use haven_api::{
 };
 use haven_core::Msg;
 use haven_ui::panel::{FieldGeom, FieldRenderer, ListSlot, PanelRenderer, field_size_px};
-use haven_ui::placement::{PlaceInput, place};
+use haven_ui::placement::{PlaceInput, place, place_at};
 use haven_ui::{DirFontSource, FsIcons, Fonts, Theme, WheelRenderer};
 
 use crate::backend::{Backend, SharedBackend};
@@ -40,6 +40,8 @@ pub enum RenderCmd {
     PinnedMouse { id: FieldId, mouse: PinnedMouse },
     /// The mouse did something in the text of the menu field (panel-window pixels).
     FieldMouse(PinnedMouse),
+    /// The unpinned panel window was dragged to this top-left position (physical screen pixels).
+    PanelMoved(Point),
     /// Pinned windows are hidden (exclusive fullscreen in front) or shown again.
     PinnedHidden(bool),
     /// The adapter was built again: its windows are made again.
@@ -239,6 +241,12 @@ struct Render {
     field_anchor: Option<Point>,
     /// Top-left corner of the panel in the virtual desktop, physical px.
     panel_origin: Point,
+    /// Dragged top-left of the unpinned menu field (physical screen px); persists across list resizes.
+    panel_dragged_field: Option<Point>,
+    /// Vertical offset of the field inside the panel window on the last layout (physical px).
+    last_field_y_px: f32,
+    /// Last field top-left reported to core via `UiEvent::FieldPos` (deduped).
+    reported_field_pos: Option<Point>,
     /// The list side the core was told about last.
     list_above: bool,
     /// The pin button of the last frame, panel pixels.
@@ -313,6 +321,9 @@ impl Render {
             panel_on: false,
             field_anchor: None,
             panel_origin: Point::new(0.0, 0.0),
+            panel_dragged_field: None,
+            last_field_y_px: 0.0,
+            reported_field_pos: None,
             list_above: false,
             pin_rect: None,
             menu_field: None,
@@ -484,6 +495,7 @@ impl Render {
             RenderCmd::Pinned(cmd) => self.pinned_cmd(b, cmd),
             RenderCmd::PinnedMouse { id, mouse } => self.pinned_mouse(id, mouse),
             RenderCmd::FieldMouse(mouse) => self.field_mouse(mouse),
+            RenderCmd::PanelMoved(pos) => self.panel_moved(pos),
             RenderCmd::PinnedHidden(hide) => {
                 if hide != self.pinned_hidden {
                     self.pinned_hidden = hide;
@@ -547,6 +559,9 @@ impl Render {
         self.panel_only = false;
         self.panel_on = false;
         self.field_anchor = None;
+        self.panel_dragged_field = None;
+        self.last_field_y_px = 0.0;
+        self.reported_field_pos = None;
         self.pin_rect = None;
         self.menu_field = None;
         self.menu_anchor = None;
@@ -809,6 +824,35 @@ impl Render {
         }));
     }
 
+    fn set_field_pos(&mut self, pos: Point) {
+        if self.reported_field_pos != Some(pos) {
+            self.reported_field_pos = Some(pos);
+            self.inbox.msg(Msg::Platform(PlatformEvent::Ui {
+                event: UiEvent::FieldPos { pos },
+                at: self.clock.now(),
+            }));
+        }
+    }
+
+    fn panel_moved(&mut self, pos: Point) {
+        if self.panel.as_ref().is_some_and(PanelRenderer::list_only) {
+            return;
+        }
+        let field_pos = Point::new(pos.x, pos.y + self.last_field_y_px);
+        self.panel_origin = pos;
+        self.panel_dragged_field = Some(field_pos);
+        let anchor = Point::new(
+            pos.x + self.panel_size.0 as f32 / 2.0,
+            pos.y + self.panel_size.1 as f32 / 2.0,
+        );
+        if self.panel_only {
+            self.panel_anchor = Some(anchor);
+        } else {
+            self.field_anchor = Some(anchor);
+        }
+        self.set_field_pos(field_pos);
+    }
+
     fn field_mouse(&mut self, mouse: PinnedMouse) {
         match mouse {
             PinnedMouse::TextDown { x, clicks, shift, .. } => {
@@ -962,7 +1006,7 @@ impl Render {
             .as_ref()
             .map_or(Rect::new(0.0, 0.0, 1920.0, 1040.0), |m| m.work_area);
         let theme = self.theme.clone();
-        let origin = self.place_field(dynv, dpi, 0.0, work);
+        let origin = self.place_field(b, dynv, dpi, 0.0, work);
         self.track_pointer(b);
         let Some(panel) = &mut self.panel else {
             return false;
@@ -981,8 +1025,13 @@ impl Render {
                 .unwrap_or_else(|| Point::new(work.x + work.w / 2.0, work.y + work.h * 0.62)),
         };
         self.panel_origin = Point::new(anchor.x - w as f32 / 2.0, anchor.y - h as f32 / 2.0);
+        let show_work = if self.panel_dragged_field.is_some() {
+            Rect::default()
+        } else {
+            work
+        };
         if !self.panel_only || self.panel_anchor != Some(anchor) {
-            log(b.overlay.show_panel(work, anchor), "show panel");
+            log(b.overlay.show_panel(show_work, anchor), "show panel");
             self.panel_only = true;
             self.panel_anchor = Some(anchor);
             moved = true;
@@ -1028,11 +1077,13 @@ impl Render {
 
     /// Decides where the field goes and which side its list takes; returns the top-left corner
     /// of the panel (physical px), or `None` when no field is shown.
-    fn place_field(&mut self, dynv: &DynView, dpi: f32, extent: f32, work: Rect) -> Option<Point> {
+    fn place_field(&mut self, b: &Backend, dynv: &DynView, dpi: f32, extent: f32, work: Rect) -> Option<Point> {
         let theme = &self.theme;
-        let panel = self.panel.as_mut()?;
+        let list_only = self.panel.as_ref()?.list_only();
         if dynv.field.is_none() && dynv.search.is_none() {
-            panel.set_slot(None);
+            if let Some(panel) = self.panel.as_mut() {
+                panel.set_slot(None);
+            }
             self.set_list_side(false);
             return None;
         }
@@ -1041,11 +1092,15 @@ impl Render {
             let cap = if s.max_rows == 0 { theme.max_rows } else { s.max_rows };
             s.rows.len().min(cap)
         });
-        let placed = place(&PlaceInput {
+        let dragged = (!list_only).then_some(self.panel_dragged_field).flatten();
+        let place_work = dragged
+            .and_then(|p| b.displays.at_point(p).map(|m| m.work_area))
+            .unwrap_or(work);
+        let input = PlaceInput {
             place: at,
             centre: dynv.centre,
             wheel_extent: extent,
-            work,
+            work: place_work,
             field: (theme.search_width * dpi, theme.search_height * dpi),
             rows_wanted: wanted,
             row_h: theme.row_height * dpi,
@@ -1053,9 +1108,20 @@ impl Render {
             gap_below: haven_ui::panel::LIST_GAP_BELOW * dpi,
             gap_above: haven_ui::panel::LIST_GAP_ABOVE * dpi,
             wheel_gap: 12.0 * dpi,
-        });
-        panel.set_slot(Some(ListSlot { above: placed.above, rows: placed.rows }));
-        let field_y = panel.layout(dynv, theme).field_y.unwrap_or(0.0) * dpi;
+        };
+        let placed = match dragged {
+            Some(pos) => place_at(&input, pos),
+            None => place(&input),
+        };
+        let field_y = {
+            let panel = self.panel.as_mut()?;
+            panel.set_slot(Some(ListSlot { above: placed.above, rows: placed.rows }));
+            panel.layout(dynv, theme).field_y.unwrap_or(0.0) * dpi
+        };
+        if !list_only {
+            self.last_field_y_px = field_y;
+            self.set_field_pos(Point::new(placed.field.x, placed.field.y));
+        }
         self.set_list_side(placed.above && wanted > 0);
         Some(Point::new(placed.field.x, placed.field.y - field_y))
     }
@@ -1195,7 +1261,7 @@ impl Render {
             .as_ref()
             .map_or(Rect::new(0.0, 0.0, 1920.0, 1040.0), |m| m.work_area);
         let extent = sv.menu.as_ref().map_or(0.0, |m| WheelRenderer::drawn_radius(m));
-        let origin = self.place_field(dynv, dpi, extent, work);
+        let origin = self.place_field(b, dynv, dpi, extent, work);
         self.track_pointer(b);
         let Some(panel) = &mut self.panel else {
             return false;
@@ -1210,6 +1276,9 @@ impl Render {
             }
             self.panel_drawn = None;
             self.panel_blink_at = None;
+            self.panel_dragged_field = None;
+            self.last_field_y_px = 0.0;
+            self.reported_field_pos = None;
             self.pin_rect = None;
             self.menu_field = None;
             self.fade = None;
@@ -1227,8 +1296,13 @@ impl Render {
         if let Some(o) = origin {
             let anchor = Point::new(o.x + w as f32 / 2.0, o.y + h as f32 / 2.0);
             self.panel_origin = o;
+            let show_work = if self.panel_dragged_field.is_some() {
+                Rect::default()
+            } else {
+                work
+            };
             if self.field_anchor != Some(anchor) {
-                log(b.overlay.show_panel(work, anchor), "show panel");
+                log(b.overlay.show_panel(show_work, anchor), "show panel");
                 self.field_anchor = Some(anchor);
                 moved = true;
             }
@@ -1495,5 +1569,103 @@ mod tests {
         assert!(r.frame_closed(&b, &dynv_search));
         let (tv2, _, _) = r.menu_field.as_ref().expect("menu_field populated from search.query");
         assert_eq!(tv2.text, "calc");
+    }
+
+    fn search_with_rows(n: usize) -> SearchView {
+        SearchView {
+            query: "app".into(),
+            rows: (0..n)
+                .map(|i| haven_api::SearchRow {
+                    title: format!("Item {i}"),
+                    subtitle: None,
+                    icon: None,
+                    dim: false,
+                    new: false,
+                    plugin: "launcher".into(),
+                })
+                .collect(),
+            selected: (n > 0).then_some(0),
+            max_rows: 8,
+            ..SearchView::default()
+        }
+    }
+
+    fn drain_field_pos(rx: &crossbeam_channel::Receiver<Inbound>) -> Vec<Point> {
+        let mut out = Vec::new();
+        while let Ok(msg) = rx.try_recv() {
+            if let Inbound::Msg(Msg::Platform(PlatformEvent::Ui {
+                event: UiEvent::FieldPos { pos },
+                ..
+            })) = msg
+            {
+                out.push(pos);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn unpinned_drag_persists_across_list_resize_without_auto_pinning() {
+        let f = FakePlatform::new(haven_api::Capabilities::default());
+        let Some((mut r, b, rx)) = make_render(&f) else {
+            return;
+        };
+        let make_view = |rows: usize| DynView {
+            mode: ViewMode::Search,
+            field: Some(FieldView {
+                text: TextView {
+                    text: "app".into(),
+                    caret: 3,
+                    anchor: 3,
+                },
+                active: true,
+                place: FieldPlace::TopThird,
+                can_pin: true,
+            }),
+            search: Some(search_with_rows(rows)),
+            ..DynView::default()
+        };
+
+        assert!(r.frame_closed(&b, &make_view(1)));
+        let initial_pos = drain_field_pos(&rx);
+        assert_eq!(initial_pos.len(), 1, "initial FieldPos reported once");
+
+        // Drag unpinned panel to (350, 220)
+        r.panel_moved(Point::new(350.0, 220.0));
+        assert_eq!(drain_field_pos(&rx), vec![Point::new(350.0, 220.0)]);
+        assert!(
+            !f.calls().iter().any(|c| matches!(c, Call::PinnedCreate(..))),
+            "dragging unpinned panel must not auto-pin"
+        );
+
+        // List grows from 1 row to 5 rows: field stays at (350, 220), no snap back
+        assert!(r.frame_closed(&b, &make_view(5)));
+        assert_eq!(r.panel_origin, Point::new(350.0, 220.0));
+        assert_eq!(r.panel_dragged_field, Some(Point::new(350.0, 220.0)));
+        assert!(drain_field_pos(&rx).is_empty(), "unchanged FieldPos is deduped");
+        assert!(
+            !f.calls().iter().any(|c| matches!(c, Call::PinnedCreate(..))),
+            "resizing after drag must not auto-pin"
+        );
+
+        // Drag near bottom of monitor so list flips above the field
+        r.panel_moved(Point::new(350.0, 960.0));
+        assert!(r.frame_closed(&b, &make_view(2)));
+        let y_two_rows = r.panel_origin.y;
+        assert!(y_two_rows < 960.0, "list is above the field");
+        assert!(r.frame_closed(&b, &make_view(4)));
+        assert!(
+            r.panel_origin.y < y_two_rows,
+            "panel top shifts upward as list grows above"
+        );
+        assert_eq!(
+            r.panel_dragged_field,
+            Some(Point::new(350.0, 960.0)),
+            "field stays anchored at dragged top-left"
+        );
+
+        // Hide resets drag state
+        r.after_hide(&b);
+        assert_eq!(r.panel_dragged_field, None);
     }
 }

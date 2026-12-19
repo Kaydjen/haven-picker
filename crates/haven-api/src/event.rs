@@ -72,7 +72,7 @@ pub enum TrayCommand {
 }
 
 /// Clicks on the panel (card buttons), reported by the render side.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum UiEvent {
     CardButton { card: RequestId, button: String },
     CardDismissed { card: RequestId },
@@ -92,6 +92,10 @@ pub enum UiEvent {
         #[serde(default)]
         action: RowAction,
     },
+    /// The unpinned panel window was dragged to this top-left position (physical screen pixels).
+    PanelMoved { pos: Point },
+    /// The rendered/dragged top-left of the unpinned menu field (physical screen pixels).
+    FieldPos { pos: Point },
     /// The mouse did something in the menu field's text (panel-window pixels); the render side
     /// turns the points into `FieldSelect` because it knows the text metrics.
     FieldMouse { mouse: PinnedMouse },

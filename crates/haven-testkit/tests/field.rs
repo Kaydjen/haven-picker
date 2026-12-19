@@ -5,7 +5,7 @@
 
 use haven_api::{
     Capabilities, CursorCmd, FieldId, FieldPlace, KeyName, Mods, MouseHookCmd, PinnedCmd,
-    PinnedEvent, RowAction, SearchId, UiEvent,
+    PinnedEvent, Point, RowAction, SearchId, UiEvent,
 };
 use haven_core::{Effect, MenuMode, PluginCall, PluginEffectPlaceholder as Fx, PluginFact};
 use haven_testkit::{Sim, std_config};
@@ -740,4 +740,57 @@ fn a_row_click_passes_the_action_variant() {
         let fx = s.ui(UiEvent::RowClick { index: 0, action: want });
         assert_eq!(activations(&fx), vec![("a".to_owned(), 0, want)], "{want:?}");
     }
+}
+
+#[test]
+fn pin_menu_field_inherits_exact_field_pos_with_and_without_drag() {
+    let mut s = sim();
+    // 1. Without drag: rendered FieldPos is used directly (no PIN_STEP jump)
+    s.tap("main");
+    s.type_str("first");
+    s.ui(UiEvent::FieldPos {
+        pos: Point::new(680.0, 148.0),
+    });
+    let fx = s.ui(UiEvent::PinButton);
+    let created: Vec<Point> = fx
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Pinned(PinnedCmd::Create { pos, .. }) => Some(*pos),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(created, vec![Point::new(680.0, 148.0)]);
+
+    // 2. After drag: updated FieldPos is inherited directly even with an existing pinned field
+    s.tap("main");
+    s.type_str("second");
+    s.ui(UiEvent::FieldPos {
+        pos: Point::new(680.0, 148.0),
+    });
+    s.ui(UiEvent::FieldPos {
+        pos: Point::new(210.0, 430.0),
+    });
+    let fx = s.ui(UiEvent::PinButton);
+    let created: Vec<Point> = fx
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Pinned(PinnedCmd::Create { pos, .. }) => Some(*pos),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(created, vec![Point::new(210.0, 430.0)]);
+
+    // 3. After close, field_pos is reset so pinning without FieldPos falls back to field_anchor + PIN_STEP * 2
+    s.tap("main");
+    s.type_str("fallback");
+    let fx = s.ui(UiEvent::PinButton);
+    let created: Vec<Point> = fx
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Pinned(PinnedCmd::Create { pos, .. }) => Some(*pos),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(created.len(), 1);
+    assert_ne!(created[0], Point::new(210.0, 430.0));
 }

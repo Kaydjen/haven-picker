@@ -79,6 +79,8 @@ pub(crate) struct Machine {
     pub field_below: bool,
     /// Where the direct field sits (centre of the top third of the monitor).
     pub field_at: Point,
+    /// Actual rendered or dragged top-left of the unpinned menu field (physical screen pixels).
+    pub field_pos: Option<Point>,
     /// A `search` slot scoped to a plugin without a keyword.
     pub forced_scope: Option<haven_api::PluginId>,
     /// The mouse hook is armed.
@@ -117,6 +119,7 @@ impl Default for Machine {
             field_shown: false,
             field_below: false,
             field_at: Point::default(),
+            field_pos: None,
             forced_scope: None,
             mouse: false,
             cursor_shown: false,

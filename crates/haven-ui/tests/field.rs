@@ -411,6 +411,98 @@ fn field_scroll_tracks_caret_and_clamps_when_text_shrinks() {
     assert_eq!(f_short.field.expect("field geom").scroll, 0.0);
 }
 
+#[test]
+fn clamped_text_band_preserves_drag_rim_at_100_and_225_dpi() {
+    let Some(fonts) = demo::load_fonts() else { return };
+    let fonts = Arc::new(fonts);
+    let mut p = PanelRenderer::new(Arc::clone(&fonts), Box::new(FsIcons::default())).expect("panel");
+    p.set_blink(false);
+    let mut pr = FieldRenderer::new(Arc::clone(&fonts), Box::new(FsIcons::default())).expect("pinned");
+    pr.set_blink(false);
+
+    let custom = Theme {
+        font_size: 24.0,
+        search_font_size: 22.0,
+        search_height: 28.0,
+        ..Theme::default()
+    };
+
+    let d = menu_view(text("gjpqy Hello", 0, 5), None);
+    for th in [&Theme::default(), &custom] {
+        for scale in [1.0_f32, 2.25] {
+            let lay = p.layout(&d, th);
+            let mut b = Buf::new(lay.size_px(scale));
+            let f = p.render(&d, th, scale, &mut b.pb());
+            let view = f.field.expect("field geom").view;
+            let field_top = lay.field_y.unwrap() * scale;
+            let field_bottom = (lay.field_y.unwrap() + th.search_height) * scale;
+            let top_rim = view.y - field_top;
+            let bottom_rim = field_bottom - view.bottom();
+            assert!(
+                top_rim >= 8.0 * scale - 1e-3,
+                "top rim {top_rim} < {} (scale={scale}, search_height={})",
+                8.0 * scale,
+                th.search_height
+            );
+            assert!(
+                bottom_rim >= 8.0 * scale - 1e-3,
+                "bottom rim {bottom_rim} < {} (scale={scale}, search_height={})",
+                8.0 * scale,
+                th.search_height
+            );
+            assert!((top_rim - bottom_rim).abs() < 1e-3, "band centered vertically");
+            assert!((view.x - th.search_padding * scale).abs() < 1e-3);
+            // `haven:field` button uses the clamped band
+            let btn = f
+                .buttons
+                .iter()
+                .find(|(id, _)| id == haven_ui::panel::FIELD_ID)
+                .expect("haven:field")
+                .1;
+            assert_eq!(btn, view);
+
+            // Pinned field uses the same clamped band
+            let mut pb = Buf::new(field_size_px(th, scale));
+            let pf = pr.render_field(&d.field.as_ref().unwrap().text, true, false, th, scale, &mut pb.pb());
+            let pview = pf.text.expect("pinned geom").view;
+            assert_eq!(pview.y, view.y);
+            assert_eq!(pview.h, view.h);
+            assert!(pb.count(|r, g, bl, a| a > 0 && (r > 180 || g > 180 || bl > 180)) > 10);
+        }
+    }
+}
+
+#[test]
+fn list_pad_outer_border_is_outside_row_hit_rects() {
+    let Some(mut p) = panel() else { return };
+    let th = Theme::default();
+    let d = menu_view(text("app", 3, 3), Some(search("app", 3, 0)));
+    for scale in [1.0_f32, 2.25] {
+        let lay = p.layout(&d, &th);
+        let (ly, lh) = lay.list.expect("list");
+        let mut b = Buf::new(lay.size_px(scale));
+        let f = p.render(&d, &th, scale, &mut b.pb());
+        let hit = |x: f32, y: f32| {
+            f.buttons
+                .iter()
+                .rev()
+                .find(|(_, r)| x >= r.x && x < r.right() && y >= r.y && y < r.bottom())
+                .map(|(id, _)| id.as_str())
+        };
+        let pad = haven_ui::panel::LIST_PAD * scale;
+        let ly_px = ly * scale;
+        let lh_px = lh * scale;
+        let w_px = lay.width * scale;
+        // Left, right, top, bottom outer LIST_PAD border of the list hit no region -> rim drag
+        assert_eq!(hit(pad * 0.5, ly_px + lh_px * 0.5), None);
+        assert_eq!(hit(w_px - pad * 0.5, ly_px + lh_px * 0.5), None);
+        assert_eq!(hit(w_px * 0.5, ly_px + pad * 0.5), None);
+        assert_eq!(hit(w_px * 0.5, ly_px + lh_px - pad * 0.5), None);
+        // Inside the first row hits haven:row:0
+        assert_eq!(hit(w_px * 0.5, ly_px + pad + 4.0 * scale), Some("haven:row:0"));
+    }
+}
+
 /// Cost of one full panel frame at 4K / 225 % (the field-in and list-in animations need a
 /// frame to fit in 20 ms for six frames in 120 ms). Run in release:
 /// `cargo test -p haven-ui --release --test field -- --ignored --nocapture frame_cost`.

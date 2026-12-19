@@ -878,10 +878,15 @@ impl Owner {
                 self.render.send(RenderCmd::FieldMouse(*mouse));
                 return true;
             }
+            UiEvent::PanelMoved { pos } => {
+                self.render.send(RenderCmd::PanelMoved(*pos));
+                return true;
+            }
             UiEvent::PinButton
             | UiEvent::FieldSelect { .. }
             | UiEvent::ListSide { .. }
-            | UiEvent::RowClick { .. } => return false,
+            | UiEvent::RowClick { .. }
+            | UiEvent::FieldPos { .. } => return false,
         };
         // The field's own areas are the core's: a click on them is the pin button, a row.
         if let Some(b) = button.filter(|b| b.starts_with("haven:")) {
