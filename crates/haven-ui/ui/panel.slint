@@ -35,30 +35,19 @@ export component Panel inherits Window {
     in property <color> c-accent;
     in property <color> c-sel;
     in property <color> c-button;
-    in property <color> c-caret;
     in property <length> radius;
     in property <length> pad;
     in property <length> font-px;
     in property <length> field-h;
     in property <length> row-h;
 
-    // The field: text in three pieces (before the selection, the selection, after it).
+    // The field box (text, selection, placeholder and caret are drawn directly in Rust).
     in property <bool> show-field;
     in property <length> field-y;
     in property <length> field-r;
-    in property <length> field-pad;
     in property <color> field-outline;
     in property <length> field-outline-w;
-    in property <string> t-pre;
-    in property <string> t-sel;
-    in property <string> t-post;
-    in property <bool> caret-after-sel;
-    in property <bool> caret-on;
-    in property <string> placeholder;
-    in property <color> c-placeholder;
-    in property <color> c-selection;
     in property <color> c-highlight;
-    in property <length> text-px;
     in property <int> text-weight;
     in property <bool> show-pin;
     in property <image> pin-icon;
@@ -113,74 +102,6 @@ export component Panel inherits Window {
         border-width: root.field-outline-w;
         border-color: root.field-outline;
 
-        view := Rectangle {
-            x: root.field-pad;
-            y: 0px;
-            width: parent.width - root.field-pad - (root.show-pin ? root.pin-size + 14px : 14px);
-            height: parent.height;
-            clip: true;
-            property <length> pre-w: root.t-pre == "" ? 0px : pre.preferred-width;
-            property <length> sel-w: root.t-sel == "" ? 0px : sel.preferred-width;
-            property <length> caret-x: root.caret-after-sel ? pre-w + sel-w : pre-w;
-            property <length> scroll: max(0px, self.caret-x + 2px - self.width);
-
-            if root.t-sel != "": Rectangle {
-                x: pre-w - view.scroll;
-                y: (parent.height - self.height) / 2;
-                width: sel.preferred-width;
-                height: root.text-px * 1.45;
-                background: root.c-selection;
-            }
-            pre := Text {
-                x: -view.scroll;
-                height: parent.height;
-                text: root.t-pre;
-                color: root.c-fg;
-                font-size: root.text-px;
-                font-weight: root.text-weight;
-                vertical-alignment: center;
-                wrap: no-wrap;
-            }
-            sel := Text {
-                x: pre-w - view.scroll;
-                height: parent.height;
-                text: root.t-sel;
-                color: root.c-fg;
-                font-size: root.text-px;
-                font-weight: root.text-weight;
-                vertical-alignment: center;
-                wrap: no-wrap;
-            }
-            post := Text {
-                x: pre-w + sel-w - view.scroll;
-                height: parent.height;
-                text: root.t-post;
-                color: root.c-fg;
-                font-size: root.text-px;
-                font-weight: root.text-weight;
-                vertical-alignment: center;
-                wrap: no-wrap;
-            }
-            if root.t-pre == "" && root.t-sel == "" && root.t-post == "": Text {
-                x: 4px;
-                width: parent.width - 4px;
-                horizontal-alignment: left;
-                height: parent.height;
-                text: root.placeholder;
-                color: root.c-placeholder;
-                font-size: root.text-px;
-                font-weight: root.text-weight;
-                vertical-alignment: center;
-                wrap: no-wrap;
-            }
-            if root.caret-on: Rectangle {
-                x: view.caret-x - view.scroll;
-                y: (parent.height - self.height) / 2;
-                width: 2px;
-                height: root.text-px * 1.35;
-                background: root.c-caret;
-            }
-        }
         if root.show-pin: Image {
             x: parent.width - root.pin-size - 8px;
             y: (parent.height - self.height) / 2;

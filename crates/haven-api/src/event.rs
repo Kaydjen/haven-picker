@@ -100,13 +100,24 @@ pub enum UiEvent {
     PinnedMouse { id: FieldId, mouse: PinnedMouse },
 }
 
+fn default_clicks() -> u8 {
+    1
+}
+
 /// What the mouse did in a pinned field's window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PinnedMouse {
     /// The pointer entered or left the pin button.
     PinHover(bool),
     /// The button went down on the text; the point is window-local pixels.
-    TextDown { x: i32, y: i32 },
+    TextDown {
+        x: i32,
+        y: i32,
+        #[serde(default = "default_clicks")]
+        clicks: u8,
+        #[serde(default)]
+        shift: bool,
+    },
     /// The pointer moved with the button held after a `TextDown`.
     TextDrag { x: i32, y: i32 },
     /// A plain click outside the text: the caret goes to the end.

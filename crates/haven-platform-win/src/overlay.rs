@@ -5,6 +5,7 @@
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use haven_api::{
     OPEN_BUTTON, Overlay, PixelBuffer, Placement, PlatformError, PlatformEvent, PlatformResult,
@@ -19,17 +20,16 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
-    VK_LBUTTON,
+    GetAsyncKeyState, GetDoubleClickTime, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_LBUTTON,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW,
-    GetCursorPos, GetWindowRect, HTCLIENT, HWND_TOPMOST, IDC_ARROW, IDC_IBEAM, LoadCursorW,
-    SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SetCursor, SetWindowLongPtrW, SetWindowPos, ULW_ALPHA, UPDATELAYEREDWINDOWINFO,
-    UpdateLayeredWindowIndirect, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_SETCURSOR, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DestroyWindow, GWL_EXSTYLE, GetCursorPos, GetForegroundWindow,
+    GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, HTCLIENT, HWND_TOPMOST, IDC_ARROW,
+    IDC_IBEAM, LoadCursorW, SM_CXDOUBLECLK, SM_CYDOUBLECLK, SWP_HIDEWINDOW, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetCursor, SetWindowLongPtrW,
+    SetWindowPos, ULW_ALPHA, UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_SETCURSOR, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::host::{
@@ -55,10 +55,73 @@ const SIDE_FACTOR: f32 = 1.1;
 const PANEL_ASPECT: f32 = 522.0 / 945.0;
 const MA_NOACTIVATE: isize = 3;
 /// Key flags of a mouse message.
-const MK_LBUTTON: usize = 0x1;
 const MK_SHIFT: usize = 0x4;
 const MK_CONTROL: usize = 0x8;
 const DWMWA_CLOAK: u32 = 13;
+/// Edge auto-scroll repeat interval while dragging past the field bounds.
+pub(crate) const EDGE_SCROLL_MS: u64 = 30;
+
+/// Multi-click counter (cycles 1 -> 2 -> 3 -> 1 within double-click time and distance).
+pub(crate) struct ClickTracker {
+    last_at: Option<Instant>,
+    last_pt: (i32, i32),
+    count: u8,
+}
+
+impl ClickTracker {
+    pub(crate) fn new() -> Self {
+        Self {
+            last_at: None,
+            last_pt: (0, 0),
+            count: 0,
+        }
+    }
+
+    pub(crate) fn click(
+        &mut self,
+        pt: (i32, i32),
+        now: Instant,
+        max_ms: u32,
+        max_dx: i32,
+        max_dy: i32,
+    ) -> u8 {
+        let within = self.last_at.is_some_and(|t| {
+            now.saturating_duration_since(t) <= Duration::from_millis(u64::from(max_ms))
+                && (pt.0 - self.last_pt.0).abs() <= max_dx
+                && (pt.1 - self.last_pt.1).abs() <= max_dy
+        });
+        self.count = if within {
+            if self.count >= 3 { 1 } else { self.count + 1 }
+        } else {
+            1
+        };
+        self.last_at = Some(now);
+        self.last_pt = pt;
+        self.count
+    }
+}
+
+/// System double-click time (ms) and distance (x, y pixels).
+pub(crate) fn dblclick_metrics() -> (u32, i32, i32) {
+    // SAFETY: plain read-only system metric queries.
+    unsafe {
+        let ms = GetDoubleClickTime().max(100);
+        let dx = GetSystemMetrics(SM_CXDOUBLECLK).max(4);
+        let dy = GetSystemMetrics(SM_CYDOUBLECLK).max(4);
+        (ms, dx, dy)
+    }
+}
+
+/// Active mouse press in the panel (driven by 4 ms polling in `tick`, because `SetCapture`
+/// fails on `WS_EX_NOACTIVATE` windows).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Press {
+    None,
+    Text {
+        last_pt: (i32, i32),
+        last_edge: Instant,
+    },
+}
 
 fn slot_of(s: Surface) -> PlatformResult<usize> {
     match s {
@@ -237,8 +300,10 @@ struct State {
     hovering: bool,
     /// The left button was down at the last tick (for the edge).
     button_was_down: bool,
-    /// A press in the field text is going on (the panel window holds the mouse capture).
-    text_press: bool,
+    /// Active mouse press in the panel field (polled at 4 ms in `tick`).
+    press: Press,
+    /// Multi-click tracker for the panel field.
+    clicks: ClickTracker,
     sink: Arc<SinkCell>,
     shared: Arc<Shared>,
     class: Vec<u16>,
@@ -458,6 +523,7 @@ impl State {
         s.visible = false;
         s.cloaked = false;
         s.committed = false;
+        self.press = Press::None;
         self.publish_panel();
     }
 
@@ -471,6 +537,7 @@ impl State {
             s.committed = false;
         }
         self.fighting = false;
+        self.press = Press::None;
         self.regions.clear();
         self.panel_anchor = None;
         self.set_panel_transparent(true);
@@ -589,6 +656,51 @@ impl State {
         }
     }
 
+    /// Polls cursor position and button state while dragging text in the NOACTIVATE panel.
+    fn poll_text_press(&mut self) {
+        let Press::Text { last_pt, last_edge } = self.press else {
+            return;
+        };
+        let s = &self.slots[SLOT_PANEL];
+        if !s.visible {
+            self.press = Press::None;
+            return;
+        }
+        // SAFETY: plain cursor and key state queries.
+        let (down, pt) = unsafe {
+            let mut pt: POINT = std::mem::zeroed();
+            let ok = GetCursorPos(&raw mut pt) != 0;
+            (GetAsyncKeyState(i32::from(VK_LBUTTON)) < 0, ok.then_some(pt))
+        };
+        if !down {
+            self.press = Press::None;
+            return;
+        }
+        let Some(pt) = pt else { return };
+        let (x, y) = (pt.x - s.x, pt.y - s.y);
+        let now = Instant::now();
+        let outside = self
+            .regions
+            .iter()
+            .find(|r| r.button == "haven:field")
+            .is_some_and(|r| (x as f32) < r.rect.x || (x as f32) >= r.rect.right());
+        if (x, y) != last_pt {
+            self.press = Press::Text {
+                last_pt: (x, y),
+                last_edge: if outside { now } else { last_edge },
+            };
+            self.post_field_mouse(PinnedMouse::TextDrag { x, y });
+        } else if outside
+            && now.saturating_duration_since(last_edge) >= Duration::from_millis(EDGE_SCROLL_MS)
+        {
+            self.press = Press::Text {
+                last_pt,
+                last_edge: now,
+            };
+            self.post_field_mouse(PinnedMouse::TextDrag { x, y });
+        }
+    }
+
     /// A card closes when the left button goes down outside of it (the click is not swallowed).
     fn poll_outside_click(&mut self) {
         let s = &self.slots[SLOT_PANEL];
@@ -653,17 +765,21 @@ impl Handler for State {
             WM_LBUTTONDOWN if hwnd as usize == self.slots[SLOT_PANEL].hwnd => {
                 let (x, y) = client_point(lp);
                 if hit_test(&self.regions, x as f32, y as f32).is_some_and(|r| r.button == "haven:field") {
-                    self.text_press = true;
-                    // SAFETY: captures the mouse for our own window; released on button-up.
-                    unsafe { SetCapture(hwnd) };
-                    self.post_field_mouse(PinnedMouse::TextDown { x, y });
+                    let now = Instant::now();
+                    let (ms, dx, dy) = dblclick_metrics();
+                    let clicks = self.clicks.click((x, y), now, ms, dx, dy);
+                    let shift = wp & MK_SHIFT != 0;
+                    self.press = Press::Text {
+                        last_pt: (x, y),
+                        last_edge: now,
+                    };
+                    self.post_field_mouse(PinnedMouse::TextDown { x, y, clicks, shift });
                 }
                 Some(0)
             }
             WM_LBUTTONUP if hwnd as usize == self.slots[SLOT_PANEL].hwnd => {
-                if std::mem::take(&mut self.text_press) {
-                    // SAFETY: lets go of the capture taken on the press.
-                    unsafe { ReleaseCapture() };
+                if matches!(self.press, Press::Text { .. }) {
+                    self.press = Press::None;
                     return Some(0);
                 }
                 let (x, y) = client_point(lp);
@@ -696,13 +812,6 @@ impl Handler for State {
                         at: haven_api::Clock::now(&*self.shared.clock),
                     });
                 }
-                Some(0)
-            }
-            WM_MOUSEMOVE
-                if hwnd as usize == self.slots[SLOT_PANEL].hwnd && self.text_press && wp & MK_LBUTTON != 0 =>
-            {
-                let (x, y) = client_point(lp);
-                self.post_field_mouse(PinnedMouse::TextDrag { x, y });
                 Some(0)
             }
             WM_MOUSEMOVE if hwnd as usize == self.slots[SLOT_PANEL].hwnd && !self.hovering => {
@@ -740,6 +849,7 @@ impl Handler for State {
     }
 
     fn tick(&mut self) {
+        self.poll_text_press();
         self.poll_outside_click();
         let Some(m) = self.monitor else { return };
         // SAFETY: plain queries on the foreground window, rectangle written to a local.
@@ -802,7 +912,8 @@ impl WinOverlay {
                 regions: Vec::new(),
                 hovering: false,
                 button_was_down: false,
-                text_press: false,
+                press: Press::None,
+                clicks: ClickTracker::new(),
                 sink: s,
                 shared: sh,
                 class: Vec::new(),
@@ -974,5 +1085,19 @@ mod tests {
         assert_eq!(hit_test(&all, 15.0, 15.0).unwrap().button, "b");
         assert_eq!(hit_test(&all, 60.0, 15.0).unwrap().button, "a");
         assert!(hit_test(&all, 120.0, 15.0).is_none());
+    }
+
+    #[test]
+    fn click_tracker_cycles_and_resets_on_time_or_distance() {
+        let mut ct = ClickTracker::new();
+        let t0 = Instant::now();
+        assert_eq!(ct.click((10, 10), t0, 500, 4, 4), 1);
+        assert_eq!(ct.click((12, 11), t0 + Duration::from_millis(100), 500, 4, 4), 2);
+        assert_eq!(ct.click((11, 10), t0 + Duration::from_millis(200), 500, 4, 4), 3);
+        assert_eq!(ct.click((11, 10), t0 + Duration::from_millis(300), 500, 4, 4), 1);
+        // Too far resets to 1
+        assert_eq!(ct.click((30, 10), t0 + Duration::from_millis(350), 500, 4, 4), 1);
+        // Too slow resets to 1
+        assert_eq!(ct.click((30, 10), t0 + Duration::from_millis(900), 500, 4, 4), 1);
     }
 }

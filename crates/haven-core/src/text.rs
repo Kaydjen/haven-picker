@@ -367,6 +367,57 @@ pub fn clean_paste(s: &str) -> String {
         .collect()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CharClass {
+    Word,
+    Space,
+    Punct,
+}
+
+fn char_class(c: char) -> CharClass {
+    if is_word(c) {
+        CharClass::Word
+    } else if c.is_whitespace() {
+        CharClass::Space
+    } else {
+        CharClass::Punct
+    }
+}
+
+/// Byte bounds `(lo, hi)` of the word, punctuation run, or whitespace run at `byte_offset`.
+/// Always returns valid char boundaries in `0..=text.len()`.
+pub fn word_bounds(text: &str, byte_offset: usize) -> (usize, usize) {
+    if text.is_empty() {
+        return (0, 0);
+    }
+    let mut i = byte_offset.min(text.len());
+    while i > 0 && !text.is_char_boundary(i) {
+        i -= 1;
+    }
+    if i == text.len() {
+        i = text.char_indices().next_back().map_or(0, |(p, _)| p);
+    }
+    let Some(ch) = text[i..].chars().next() else {
+        return (0, 0);
+    };
+    let cls = char_class(ch);
+    let mut lo = i;
+    for (p, c) in text[..i].char_indices().rev() {
+        if char_class(c) != cls {
+            break;
+        }
+        lo = p;
+    }
+    let mut hi = i + ch.len_utf8();
+    for c in text[hi..].chars() {
+        if char_class(c) != cls {
+            break;
+        }
+        hi += c.len_utf8();
+    }
+    (lo, hi)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -484,5 +535,29 @@ mod tests {
         assert_eq!(m.text(), "abc");
         m.apply(Edit::Undo);
         assert_eq!(m.text(), "x");
+    }
+
+    #[test]
+    fn word_bounds_en_ru_punct_and_boundaries() {
+        let s = "hello_world  привет, мир!";
+        let slice = |off| {
+            let (lo, hi) = word_bounds(s, off);
+            &s[lo..hi]
+        };
+        assert_eq!(word_bounds("", 0), (0, 0));
+        assert_eq!(slice(0), "hello_world");
+        assert_eq!(slice(5), "hello_world");
+        assert_eq!(slice(11), "  ");
+        let ru_start = s.find("привет").unwrap();
+        assert_eq!(slice(ru_start), "привет");
+        // mid-char byte offset floors to char boundary
+        assert_eq!(slice(ru_start + 1), "привет");
+        let comma = s.find(',').unwrap();
+        assert_eq!(slice(comma), ",");
+        let end = s.len();
+        assert_eq!(slice(end), "!");
+        let punct = "foo---bar";
+        let (lo, hi) = word_bounds(punct, 4);
+        assert_eq!(&punct[lo..hi], "---");
     }
 }

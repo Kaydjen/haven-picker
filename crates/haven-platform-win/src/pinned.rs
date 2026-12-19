@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::ptr;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use haven_api::{
     FieldId, Key, KeyCode, KeyName, Mods, PinnedEvent, PinnedMouse, PinnedRegions, PinnedWindows,
@@ -34,7 +35,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::displays::monitor_info;
 use crate::host::{Handler, LoopThread, register_class};
 use crate::keymap::classify_vk;
-use crate::overlay::{Dib, assert_topmost, clamp_dirty, cloak};
+use crate::overlay::{
+    ClickTracker, Dib, EDGE_SCROLL_MS, assert_topmost, clamp_dirty, cloak, dblclick_metrics,
+};
 use crate::shared::Shared;
 use crate::util::{SinkCell, last_error};
 
@@ -76,6 +79,10 @@ struct Win {
     high: Option<u16>,
     /// The window has the keyboard (the last `Focus` posted).
     active: bool,
+    /// Multi-click tracker for the text area.
+    clicks: ClickTracker,
+    /// Last edge auto-scroll tick while dragging text outside the view.
+    last_edge: Instant,
 }
 
 type Bufs = Arc<Mutex<HashMap<u64, Dib>>>;
@@ -245,6 +252,8 @@ impl State {
                 committed: false,
                 high: None,
                 active: false,
+                clicks: ClickTracker::new(),
+                last_edge: Instant::now(),
             },
         );
         Ok(())
@@ -475,7 +484,9 @@ impl State {
 
     fn button_down(&mut self, id: u64, hwnd: HWND, lp: LPARAM) {
         let (x, y) = (lo_i16(lp), hi_i16(lp));
-        let alt = mods_now().alt;
+        let mods = mods_now();
+        let alt = mods.alt;
+        let shift = mods.shift;
         let origin = window_origin(hwnd);
         let cursor = cursor_pos();
         let Some(win) = self.wins.get_mut(&id) else { return };
@@ -491,10 +502,18 @@ impl State {
             Press::Pending { click: true }
         };
         let press = win.press;
+        let clicks = if press == Press::Text {
+            let now = Instant::now();
+            let (ms, dx, dy) = dblclick_metrics();
+            win.last_edge = now;
+            win.clicks.click((x, y), now, ms, dx, dy)
+        } else {
+            1
+        };
         // SAFETY: captures the mouse for our own window until the button goes up.
         unsafe { SetCapture(hwnd) };
         if press == Press::Text {
-            self.mouse(id, PinnedMouse::TextDown { x, y });
+            self.mouse(id, PinnedMouse::TextDown { x, y, clicks, shift });
         }
     }
 
@@ -686,13 +705,38 @@ impl Handler for State {
     }
 
     fn tick_ms(&self) -> Option<u32> {
-        (!self.wins.is_empty() && !self.hidden).then_some(REASSERT_MS)
+        if self.wins.is_empty() || self.hidden {
+            return None;
+        }
+        if self.wins.values().any(|w| w.press == Press::Text) {
+            Some(EDGE_SCROLL_MS as u32)
+        } else {
+            Some(REASSERT_MS)
+        }
     }
 
     fn tick(&mut self) {
         self.note_foreign();
-        for w in self.wins.values() {
+        let now = Instant::now();
+        let mut edge_drags = Vec::new();
+        for (&id, w) in &mut self.wins {
             assert_topmost(w.hwnd as HWND);
+            if w.press == Press::Text
+                && let Some(r) = w.regions.text
+                && now.saturating_duration_since(w.last_edge) >= Duration::from_millis(EDGE_SCROLL_MS)
+            {
+                let (cx, cy) = cursor_pos();
+                let mut pt = POINT { x: cx, y: cy };
+                // SAFETY: converts screen coordinates to client coordinates of our window.
+                unsafe { ScreenToClient(w.hwnd as HWND, &raw mut pt) };
+                if (pt.x as f32) < r.x || (pt.x as f32) >= r.right() {
+                    w.last_edge = now;
+                    edge_drags.push((id, pt.x, pt.y));
+                }
+            }
+        }
+        for (id, x, y) in edge_drags {
+            self.mouse(id, PinnedMouse::TextDrag { x, y });
         }
     }
 }

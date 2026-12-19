@@ -699,6 +699,17 @@ fn a_click_in_the_field_text_while_the_wheel_is_up_switches_to_the_field() {
 }
 
 #[test]
+fn single_click_on_reopened_selected_text_collapses_selection_to_clicked_offset() {
+    let mut s = wheel_up_with_text();
+    let f = s.view().dynamic.field.expect("field");
+    assert_eq!((f.text.anchor, f.text.caret), (0, 5), "reopened saved text is selected");
+    s.ui(UiEvent::FieldSelect { anchor: 2, caret: 2 });
+    assert_eq!(s.state.mode(), MenuMode::Search);
+    let t = s.view().dynamic.field.expect("field").text;
+    assert_eq!((t.anchor, t.caret), (2, 2));
+}
+
+#[test]
 fn the_pin_button_works_with_the_wheel_up() {
     let mut s = wheel_up_with_text();
     s.ui(UiEvent::PinButton);

@@ -46,6 +46,76 @@ pub enum RenderCmd {
     PinnedRebuild,
 }
 
+/// Active mouse drag anchor inside a text field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DragAnchor {
+    /// Single-click or Shift+click: fixed byte offset.
+    Char(usize),
+    /// Double-click: fixed word bounds `(lo, hi)`.
+    Word(usize, usize),
+    /// Triple-click: whole text stays selected while dragging.
+    All,
+}
+
+/// Key of what the unpinned panel buffer currently shows (for skipping idle repaints).
+#[derive(PartialEq)]
+struct PanelDrawn {
+    dynv: DynView,
+    theme: Theme,
+    dpi_bits: u32,
+    size: (u32, u32),
+    pin_hover: bool,
+    list_only: bool,
+    slot: Option<ListSlot>,
+}
+
+/// Target text-space x coordinate for a mouse drag, auto-scrolling smoothly when outside `view`.
+fn drag_x(x: i32, geom: FieldGeom, dpi: f32) -> f32 {
+    let xf = x as f32;
+    if xf < geom.view.x {
+        let step = (geom.view.x - xf).clamp(8.0 * dpi, 24.0 * dpi);
+        (geom.scroll - step).max(0.0)
+    } else if xf > geom.view.right() {
+        let step = (xf - geom.view.right()).clamp(8.0 * dpi, 24.0 * dpi);
+        geom.scroll + geom.view.w + step
+    } else {
+        (xf - geom.view.x) + geom.scroll
+    }
+}
+
+/// Computes `(drag_anchor, anchor, caret)` on `TextDown`.
+fn select_on_down(tv: &TextView, off: usize, clicks: u8, shift: bool) -> (DragAnchor, usize, usize) {
+    if clicks >= 3 {
+        (DragAnchor::All, 0, tv.text.len())
+    } else if clicks == 2 {
+        let (lo, hi) = haven_core::text::word_bounds(&tv.text, off);
+        (DragAnchor::Word(lo, hi), lo, hi)
+    } else if shift {
+        let anchor = tv.anchor.min(tv.text.len());
+        (DragAnchor::Char(anchor), anchor, off)
+    } else {
+        (DragAnchor::Char(off), off, off)
+    }
+}
+
+/// Computes `(anchor, caret)` on `TextDrag`.
+fn select_on_drag(text: &str, anchor: DragAnchor, off: usize) -> (usize, usize) {
+    match anchor {
+        DragAnchor::Char(a) => (a, off),
+        DragAnchor::Word(lo, hi) => {
+            let (wlo, whi) = haven_core::text::word_bounds(text, off);
+            if off < lo {
+                (hi, wlo)
+            } else if off > hi {
+                (lo, whi)
+            } else {
+                (lo, hi)
+            }
+        }
+        DragAnchor::All => (0, text.len()),
+    }
+}
+
 /// What the render thread knows about one pinned field's window.
 struct PinnedDraw {
     pos: Point,
@@ -57,8 +127,8 @@ struct PinnedDraw {
     text: TextView,
     geom: Option<FieldGeom>,
     hover: bool,
-    /// Where a text press started (byte offset), while the button is held.
-    anchor: Option<usize>,
+    /// Where a text press started, while the button is held.
+    anchor: Option<DragAnchor>,
     blink_at: Option<Instant>,
     focused: bool,
 }
@@ -173,10 +243,14 @@ struct Render {
     list_above: bool,
     /// The pin button of the last frame, panel pixels.
     pin_rect: Option<Rect>,
-    /// The menu field of the last panel frame: its text, where the text is, the DPI scale.
-    menu_field: Option<(String, FieldGeom, f32)>,
-    /// Where a press in the menu field's text started (byte offset), while the button is held.
-    menu_anchor: Option<usize>,
+    /// The menu field of the last panel frame: its text view, where the text is, the DPI scale.
+    menu_field: Option<(TextView, FieldGeom, f32)>,
+    /// Where a press in the menu field's text started, while the button is held.
+    menu_anchor: Option<DragAnchor>,
+    /// What the unpinned panel buffer shows now (skips idle repaints).
+    panel_drawn: Option<PanelDrawn>,
+    /// Next caret blink time for the unpinned panel.
+    panel_blink_at: Option<Instant>,
     /// The panel window fades in: when it started and for how long (ms).
     fade: Option<(Instant, f32)>,
     /// When the picture needs a frame again without any request (caret blink, pin hover).
@@ -243,6 +317,8 @@ impl Render {
             pin_rect: None,
             menu_field: None,
             menu_anchor: None,
+            panel_drawn: None,
+            panel_blink_at: None,
             fade: None,
             wake: None,
             pinned: HashMap::new(),
@@ -337,6 +413,8 @@ impl Render {
         tracing::error!(target: "render", "the render thread panicked ({} time)", self.panics);
         self.view = None;
         self.animating = false;
+        self.panel_drawn = None;
+        self.panel_blink_at = None;
         self.placements = std::array::from_fn(|_| None);
         self.shown = [false; LEVELS];
         let b = self.backend.get();
@@ -472,6 +550,8 @@ impl Render {
         self.pin_rect = None;
         self.menu_field = None;
         self.menu_anchor = None;
+        self.panel_drawn = None;
+        self.panel_blink_at = None;
         self.fade = None;
         self.wake = None;
         self.set_list_side(false);
@@ -700,18 +780,26 @@ impl Render {
     }
 
     /// Caret offset under window-local `x` of a pinned field.
-    fn pinned_hit(&self, id: FieldId, x: i32) -> Option<usize> {
+    fn pinned_hit(&self, id: FieldId, x: i32, drag: bool) -> Option<usize> {
         let d = self.pinned.get(&id.0)?;
         let (geom, r) = (d.geom?, d.renderer.as_ref()?);
-        let bx = (x as f32 - geom.view.x) + geom.scroll;
-        Some(r.hit_offset(&d.text.text, bx.max(0.0), &self.theme, d.dpi))
+        let bx = if drag {
+            drag_x(x, geom, d.dpi)
+        } else {
+            ((x as f32 - geom.view.x) + geom.scroll).max(0.0)
+        };
+        Some(r.hit_offset(&d.text.text, bx, &self.theme, d.dpi))
     }
 
     /// Caret offset under panel-window `x` in the menu field's text.
-    fn menu_hit(&self, x: i32) -> Option<usize> {
-        let (text, geom, dpi) = self.menu_field.as_ref()?;
-        let bx = (x as f32 - geom.view.x) + geom.scroll;
-        Some(self.panel.as_ref()?.hit_offset(text, bx.max(0.0), &self.theme, *dpi))
+    fn menu_hit(&self, x: i32, drag: bool) -> Option<usize> {
+        let (tv, geom, dpi) = self.menu_field.as_ref()?;
+        let bx = if drag {
+            drag_x(x, *geom, *dpi)
+        } else {
+            ((x as f32 - geom.view.x) + geom.scroll).max(0.0)
+        };
+        Some(self.panel.as_ref()?.hit_offset(&tv.text, bx, &self.theme, *dpi))
     }
 
     fn field_select(&self, anchor: usize, caret: usize) {
@@ -723,14 +811,18 @@ impl Render {
 
     fn field_mouse(&mut self, mouse: PinnedMouse) {
         match mouse {
-            PinnedMouse::TextDown { x, .. } => {
-                if let Some(off) = self.menu_hit(x) {
-                    self.menu_anchor = Some(off);
-                    self.field_select(off, off);
+            PinnedMouse::TextDown { x, clicks, shift, .. } => {
+                if let (Some(off), Some((tv, _, _))) = (self.menu_hit(x, false), self.menu_field.as_ref()) {
+                    let (drag_anchor, anchor, caret) = select_on_down(tv, off, clicks, shift);
+                    self.menu_anchor = Some(drag_anchor);
+                    self.field_select(anchor, caret);
                 }
             }
             PinnedMouse::TextDrag { x, .. } => {
-                if let (Some(anchor), Some(caret)) = (self.menu_anchor, self.menu_hit(x)) {
+                if let (Some(drag_anchor), Some(off), Some((tv, _, _))) =
+                    (self.menu_anchor, self.menu_hit(x, true), self.menu_field.as_ref())
+                {
+                    let (anchor, caret) = select_on_drag(&tv.text, drag_anchor, off);
                     self.field_select(anchor, caret);
                 }
             }
@@ -745,17 +837,21 @@ impl Render {
                     d.hover = h;
                 }
             }
-            PinnedMouse::TextDown { x, .. } => {
-                if let Some(off) = self.pinned_hit(id, x) {
-                    if let Some(d) = self.pinned.get_mut(&id.0) {
-                        d.anchor = Some(off);
-                    }
-                    self.pinned_post(id, PinnedEvent::Select { anchor: off, caret: off });
+            PinnedMouse::TextDown { x, clicks, shift, .. } => {
+                if let Some(off) = self.pinned_hit(id, x, false)
+                    && let Some(d) = self.pinned.get_mut(&id.0)
+                {
+                    let (drag_anchor, anchor, caret) = select_on_down(&d.text, off, clicks, shift);
+                    d.anchor = Some(drag_anchor);
+                    self.pinned_post(id, PinnedEvent::Select { anchor, caret });
                 }
             }
             PinnedMouse::TextDrag { x, .. } => {
-                let anchor = self.pinned.get(&id.0).and_then(|d| d.anchor);
-                if let (Some(anchor), Some(caret)) = (anchor, self.pinned_hit(id, x)) {
+                if let Some(off) = self.pinned_hit(id, x, true)
+                    && let Some(d) = self.pinned.get(&id.0)
+                    && let Some(drag_anchor) = d.anchor
+                {
+                    let (anchor, caret) = select_on_drag(&d.text.text, drag_anchor, off);
                     self.pinned_post(id, PinnedEvent::Select { anchor, caret });
                 }
             }
@@ -850,7 +946,7 @@ impl Render {
         committed
     }
 
-    /// Nothing open: only a card or a toast may be on screen.
+    /// Nothing open: only a card, a toast, a pinned list, or direct search may be on screen.
     fn frame_closed(&mut self, b: &Backend, dynv: &DynView) -> bool {
         let field = dynv.field.is_some() || dynv.search.is_some();
         if dynv.card.is_none() && dynv.toast.is_none() && !field {
@@ -872,9 +968,11 @@ impl Render {
             return false;
         };
         let (w, h) = panel.layout(dynv, &theme).size_px(dpi);
+        let mut moved = false;
         if (w, h) != self.panel_size {
             log(b.overlay.resize(Surface::Panel, w, h), "resize panel");
             self.panel_size = (w, h);
+            moved = true;
         }
         let anchor = match origin {
             Some(o) => Point::new(o.x + w as f32 / 2.0, o.y + h as f32 / 2.0),
@@ -887,6 +985,22 @@ impl Render {
             log(b.overlay.show_panel(work, anchor), "show panel");
             self.panel_only = true;
             self.panel_anchor = Some(anchor);
+            moved = true;
+        }
+        let key = PanelDrawn {
+            dynv: dynv.clone(),
+            theme: theme.clone(),
+            dpi_bits: dpi.to_bits(),
+            size: self.panel_size,
+            pin_hover: panel.pin_hover(),
+            list_only: panel.list_only(),
+            slot: panel.slot(),
+        };
+        let now = Instant::now();
+        let due = self.panel_blink_at.is_some_and(|t| t <= now);
+        if self.panel_on && !moved && self.panel_drawn.as_ref() == Some(&key) && !due {
+            self.schedule_panel_wake(now);
+            return false;
         }
         let mut out = None;
         log(
@@ -900,7 +1014,9 @@ impl Render {
             || RequestId(dynv.toast.as_ref().map_or(0, |t| t.id)),
             |c| c.card,
         );
-        self.after_render(&frame);
+        self.panel_drawn = Some(key);
+        self.note_menu_field(&frame, dynv, dpi);
+        self.after_render(&frame, now);
         self.sync_card_regions(b, card, frame.buttons);
         if frame.dirty.is_some() {
             log(b.overlay.commit(Surface::Panel, None, 255), "commit panel");
@@ -971,20 +1087,31 @@ impl Render {
 
     /// Remembers what the next timed frame depends on.
     fn note_menu_field(&mut self, frame: &haven_ui::panel::PanelFrame, dynv: &DynView, dpi: f32) {
-        self.menu_field = match (&frame.field, &dynv.field) {
-            (Some(geom), Some(field)) => Some((field.text.text.clone(), *geom, dpi)),
+        self.menu_field = match (&frame.field, &dynv.field, &dynv.search) {
+            (Some(geom), Some(field), _) => Some((field.text.clone(), *geom, dpi)),
+            (Some(geom), None, Some(search)) => Some((
+                TextView {
+                    text: search.query.clone(),
+                    caret: search.query.len(),
+                    anchor: search.query.len(),
+                },
+                *geom,
+                dpi,
+            )),
             _ => None,
         };
     }
 
-    fn after_render(&mut self, frame: &haven_ui::panel::PanelFrame) {
+    fn schedule_panel_wake(&mut self, now: Instant) {
+        let poll = self.pin_rect.map(|_| now + Duration::from_millis(80));
+        let wait = min_instant(self.panel_blink_at, poll);
+        self.wake = min_instant(self.wake, wait);
+    }
+
+    fn after_render(&mut self, frame: &haven_ui::panel::PanelFrame, now: Instant) {
         self.pin_rect = frame.pin;
-        let poll = frame.pin.map(|_| Duration::from_millis(80));
-        let wait = match (frame.redraw_in, poll) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
-        self.wake = wait.map(|d| Instant::now() + d);
+        self.panel_blink_at = frame.redraw_in.map(|d| now + d);
+        self.schedule_panel_wake(now);
     }
 
     fn sync_card_regions(&mut self, b: &Backend, card: RequestId, buttons: Vec<(String, Rect)>) {
@@ -1075,15 +1202,29 @@ impl Render {
         };
         let lay = panel.layout(dynv, &self.theme);
         let empty = lay.is_empty();
+        if empty {
+            // Nothing to show: the window goes away, the wheel stays.
+            if self.panel_on {
+                b.overlay.hide_panel();
+                self.panel_on = false;
+            }
+            self.panel_drawn = None;
+            self.panel_blink_at = None;
+            self.pin_rect = None;
+            self.menu_field = None;
+            self.fade = None;
+            self.sync_card_regions(b, RequestId(0), Vec::new());
+            return false;
+        }
         let (w, h) = lay.size_px(dpi);
         // A new size or place reaches the screen only with the next commit (one step, no jump).
         let mut moved = false;
-        if !empty && (w, h) != self.panel_size {
+        if (w, h) != self.panel_size {
             log(b.overlay.resize(Surface::Panel, w, h), "resize panel");
             self.panel_size = (w, h);
             moved = true;
         }
-        if let (Some(o), false) = (origin, empty) {
+        if let Some(o) = origin {
             let anchor = Point::new(o.x + w as f32 / 2.0, o.y + h as f32 / 2.0);
             self.panel_origin = o;
             if self.field_anchor != Some(anchor) {
@@ -1091,6 +1232,26 @@ impl Render {
                 self.field_anchor = Some(anchor);
                 moved = true;
             }
+        }
+        let key = PanelDrawn {
+            dynv: dynv.clone(),
+            theme: self.theme.clone(),
+            dpi_bits: dpi.to_bits(),
+            size: self.panel_size,
+            pin_hover: panel.pin_hover(),
+            list_only: panel.list_only(),
+            slot: panel.slot(),
+        };
+        let now = Instant::now();
+        let due = self.panel_blink_at.is_some_and(|t| t <= now);
+        if self.panel_on && !moved && self.panel_drawn.as_ref() == Some(&key) && !due {
+            self.schedule_panel_wake(now);
+            if self.fade.is_some() {
+                let alpha = self.fade_alpha();
+                log(b.overlay.commit(Surface::Panel, None, alpha), "commit panel");
+                return true;
+            }
+            return false;
         }
         let mut out = None;
         let theme = &self.theme;
@@ -1101,19 +1262,11 @@ impl Render {
             "panel buffer",
         );
         let Some(frame) = out else { return false };
+        self.panel_drawn = Some(key);
         self.note_menu_field(&frame, dynv, dpi);
-        self.after_render(&frame);
+        self.after_render(&frame, now);
         let card = dynv.card.as_ref().map_or(RequestId(0), |c| c.card);
         self.sync_card_regions(b, card, frame.buttons);
-        if empty {
-            // Nothing to show: the window goes away, the wheel stays.
-            if self.panel_on {
-                b.overlay.hide_panel();
-                self.panel_on = false;
-            }
-            self.fade = None;
-            return false;
-        }
         if !self.panel_on {
             self.fade = self.fade_in(dynv);
         }
@@ -1168,5 +1321,179 @@ fn log(r: haven_api::PlatformResult<()>, what: &str) {
     if let Err(e) = r {
         // `not_shown` and `no_buffer` are normal around hides and closes.
         tracing::debug!(target: "render", "{what}: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use haven_api::{SearchView, TextView};
+    use haven_testkit::{Call, FakePlatform};
+
+    fn fake_backend(f: &FakePlatform) -> Backend {
+        let windir =
+            std::env::var_os("WINDIR").map_or_else(|| PathBuf::from("C:/Windows"), PathBuf::from);
+        Backend {
+            info: Arc::new(f.clone()),
+            hotkeys: Arc::new(f.clone()),
+            keys: Arc::new(f.clone()),
+            mouse: Arc::new(f.clone()),
+            pointer: Arc::new(f.clone()),
+            overlay: Arc::new(f.clone()),
+            pinned: Arc::new(f.clone()),
+            displays: Arc::new(f.clone()),
+            foreground: Arc::new(f.clone()),
+            selection: Arc::new(f.clone()),
+            injector: Arc::new(f.clone()),
+            launcher: Arc::new(f.clone()),
+            tray: Arc::new(f.clone()),
+            env: Arc::new(f.clone()),
+            clipboard: Arc::new(f.clone()),
+            cursor: Arc::new(f.clone()),
+            finder: Arc::new(f.clone()),
+            vsync: Arc::new(|| {}),
+            set_raw_factor: Arc::new(|_| {}),
+            system_animations: || true,
+            fonts_dir: windir.join("Fonts"),
+            rebuild: None,
+        }
+    }
+
+    fn make_render(f: &FakePlatform) -> Option<(Render, Backend, crossbeam_channel::Receiver<Inbound>)> {
+        let b = fake_backend(f);
+        let shared = Arc::new(Shared {
+            m: Mutex::new(Mailbox::default()),
+            cv: Condvar::new(),
+        });
+        let (inbox, rx) = Inbox::channel();
+        let trace = Arc::new(Trace::default());
+        let sb = SharedBackend::new(fake_backend(f));
+        let mut r = Render::new(
+            shared,
+            sb,
+            inbox,
+            Arc::new(crate::backend::MonoClock::new()),
+            trace,
+            PathBuf::new(),
+        );
+        r.init_renderers();
+        r.panel.as_ref()?;
+        Some((r, b, rx))
+    }
+
+    #[test]
+    fn mouse_selection_clicks_shift_and_word_drag() {
+        let tv = TextView {
+            text: "hello привет world".into(),
+            anchor: 0,
+            caret: "hello привет world".len(),
+        };
+        // Single click on pre-selected text collapses to clicked offset
+        let (da, a, c) = select_on_down(&tv, 2, 1, false);
+        assert_eq!((da, a, c), (DragAnchor::Char(2), 2, 2));
+        assert_eq!(select_on_drag(&tv.text, da, 5), (2, 5));
+
+        // Shift+click keeps existing anchor
+        let tv_mid = TextView {
+            text: tv.text.clone(),
+            anchor: 6,
+            caret: 6,
+        };
+        let (da, a, c) = select_on_down(&tv_mid, 2, 1, true);
+        assert_eq!((da, a, c), (DragAnchor::Char(6), 6, 2));
+
+        // Double-click EN word + drag right into RU word and left
+        let (da, a, c) = select_on_down(&tv, 1, 2, false);
+        assert_eq!(&tv.text[a..c], "hello");
+        let ru_off = tv.text.find("привет").unwrap() + 2;
+        let (a2, c2) = select_on_drag(&tv.text, da, ru_off);
+        assert_eq!(&tv.text[a2..c2], "hello привет");
+
+        // Double-click RU word + drag left into EN word
+        let (da_ru, a_ru, c_ru) = select_on_down(&tv, ru_off, 2, false);
+        assert_eq!(&tv.text[a_ru..c_ru], "привет");
+        let (a3, c3) = select_on_drag(&tv.text, da_ru, 1);
+        assert_eq!(a3, c_ru);
+        assert_eq!(c3, 0);
+        assert_eq!(&tv.text[c3..a3], "hello привет");
+
+        // Triple-click selects all
+        let (da_all, a_all, c_all) = select_on_down(&tv, 3, 3, false);
+        assert_eq!((da_all, a_all, c_all), (DragAnchor::All, 0, tv.text.len()));
+        assert_eq!(select_on_drag(&tv.text, da_all, 1), (0, tv.text.len()));
+    }
+
+    #[test]
+    fn drag_x_auto_scrolls_past_left_and_right_edges() {
+        let geom = FieldGeom {
+            view: Rect::new(20.0, 0.0, 200.0, 52.0),
+            scroll: 100.0,
+        };
+        // Inside view: exact mapping
+        assert!((drag_x(70, geom, 1.0) - 150.0).abs() < 1e-3);
+        // Left of view: scrolls left from scroll
+        assert!(drag_x(19, geom, 1.0) < 100.0);
+        assert!(drag_x(-200, geom, 1.0) >= 76.0);
+        // Right of view: scrolls right past scroll + view.w
+        assert!(drag_x(221, geom, 1.0) > 300.0);
+        assert!(drag_x(600, geom, 1.0) <= 324.0);
+    }
+
+    #[test]
+    fn frame_closed_populates_menu_field_and_skips_idle_repaint() {
+        let f = FakePlatform::new(haven_api::Capabilities::default());
+        let Some((mut r, b, _rx)) = make_render(&f) else {
+            return;
+        };
+        // Direct search view (menu is None -> goes through frame_closed)
+        let dynv = DynView {
+            mode: ViewMode::Search,
+            field: Some(FieldView {
+                text: TextView {
+                    text: "hello world".into(),
+                    caret: 5,
+                    anchor: 0,
+                },
+                active: true,
+                place: FieldPlace::TopThird,
+                can_pin: true,
+            }),
+            ..DynView::default()
+        };
+        assert!(r.frame_closed(&b, &dynv), "first frame commits");
+        let (tv, geom, _dpi) = r.menu_field.as_ref().expect("menu_field populated in frame_closed");
+        assert_eq!(tv.text, "hello world");
+        assert_eq!((tv.anchor, tv.caret), (0, 5));
+        assert!(geom.view.w > 100.0);
+
+        let commits_after_first = f
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, Call::Commit(Surface::Panel, ..)))
+            .count();
+        assert_eq!(commits_after_first, 1);
+
+        // Second call with identical state before blink_at must skip repaint & commit
+        assert!(!r.frame_closed(&b, &dynv), "idle second frame skips repaint");
+        let commits_after_second = f
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, Call::Commit(Surface::Panel, ..)))
+            .count();
+        assert_eq!(commits_after_second, 1, "no extra commit while idle");
+
+        // Also check fallback when only dynv.search is present (dynv.field = None)
+        let dynv_search = DynView {
+            mode: ViewMode::Search,
+            search: Some(SearchView {
+                query: "calc".into(),
+                ..SearchView::default()
+            }),
+            ..DynView::default()
+        };
+        assert!(r.frame_closed(&b, &dynv_search));
+        let (tv2, _, _) = r.menu_field.as_ref().expect("menu_field populated from search.query");
+        assert_eq!(tv2.text, "calc");
     }
 }

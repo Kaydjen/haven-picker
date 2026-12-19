@@ -361,4 +361,63 @@ impl Fonts {
             pen += m.advance_width;
         }
     }
+
+    /// Draws `text` with its baseline at `base`, starting at `x`, clipped strictly to `clip`,
+    /// into a premultiplied BGRA pixel buffer.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_clipped_bgra(
+        &self,
+        buf: &mut haven_api::PixelBuffer<'_>,
+        clip: haven_api::Rect,
+        text: &str,
+        x: f32,
+        base: f32,
+        px: f32,
+        bold: bool,
+        col: Rgba,
+    ) {
+        let cx0 = clip.x.floor().max(0.0) as i32;
+        let cy0 = clip.y.floor().max(0.0) as i32;
+        let cx1 = clip.right().ceil().min(buf.width as f32) as i32;
+        let cy1 = clip.bottom().ceil().min(buf.height as f32) as i32;
+        if cx0 >= cx1 || cy0 >= cy1 || col.a == 0 {
+            return;
+        }
+        let ca = f32::from(col.a) / 255.0;
+        let mut pen = x;
+        for c in text.chars() {
+            let face = self.face(c, bold);
+            let (m, bitmap) = face.rasterize(c, px);
+            let gx = (pen + m.xmin as f32).round() as i32;
+            let gy = (base - m.height as f32 - m.ymin as f32).round() as i32;
+            let gw = m.width as i32;
+            let gh = m.height as i32;
+            if gx + gw > cx0 && gx < cx1 && gy + gh > cy0 && gy < cy1 {
+                let y_start = (cy0 - gy).max(0);
+                let y_end = (cy1 - gy).min(gh);
+                let x_start = (cx0 - gx).max(0);
+                let x_end = (cx1 - gx).min(gw);
+                for yy in y_start..y_end {
+                    let dy = (gy + yy) as usize;
+                    let row = &mut buf.data[dy * buf.stride..];
+                    let bm_row = (yy as usize) * m.width;
+                    for xx in x_start..x_end {
+                        let cov = f32::from(bitmap[bm_row + xx as usize]) / 255.0 * ca;
+                        if cov <= 0.0 {
+                            continue;
+                        }
+                        let o = (gx + xx) as usize * 4;
+                        let inv = 1.0 - cov;
+                        let blend =
+                            |s: u8, d: u8| (f32::from(s) * cov + f32::from(d) * inv).round() as u8;
+                        row[o] = blend(col.b, row[o]);
+                        row[o + 1] = blend(col.g, row[o + 1]);
+                        row[o + 2] = blend(col.r, row[o + 2]);
+                        row[o + 3] = (255.0 * cov + f32::from(row[o + 3]) * inv).round() as u8;
+                    }
+                }
+            }
+            pen += m.advance_width;
+        }
+    }
 }

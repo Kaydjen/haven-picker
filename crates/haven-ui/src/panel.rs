@@ -366,13 +366,46 @@ fn image_of(pm: &tiny_skia::Pixmap) -> Image {
     Image::from_rgba8_premultiplied(buf)
 }
 
-/// Offsets where the text splits: the selection `(lo, hi)` and whether the caret is at its end.
-fn split_text(t: &TextView) -> (usize, usize, bool) {
+/// Offsets of the selection `(lo, hi)` and the caret, clamped to valid char boundaries.
+fn split_text(t: &TextView) -> (usize, usize, usize) {
     let len = t.text.len();
     let ok = |i: usize| i <= len && t.text.is_char_boundary(i);
     let c = if ok(t.caret) { t.caret } else { len };
     let a = if ok(t.anchor) { t.anchor } else { len };
-    (c.min(a), c.max(a), c > a)
+    (c.min(a), c.max(a), c)
+}
+
+/// Fills `rect` with `col`, clipped to `clip`, into a premultiplied BGRA buffer.
+fn fill_rect_clipped_bgra(buf: &mut PixelBuffer<'_>, clip: Rect, rect: Rect, col: Rgba) {
+    let x0 = rect.x.round().max(clip.x.floor()).max(0.0) as i32;
+    let y0 = rect.y.round().max(clip.y.floor()).max(0.0) as i32;
+    let x1 = rect.right().round().min(clip.right().ceil()).min(buf.width as f32) as i32;
+    let y1 = rect.bottom().round().min(clip.bottom().ceil()).min(buf.height as f32) as i32;
+    if x0 >= x1 || y0 >= y1 || col.a == 0 {
+        return;
+    }
+    let a = f32::from(col.a) / 255.0;
+    let inv = 1.0 - a;
+    for y in y0..y1 {
+        let row = &mut buf.data[y as usize * buf.stride..];
+        for x in x0..x1 {
+            let o = x as usize * 4;
+            row[o] = (f32::from(col.b) * a + f32::from(row[o]) * inv).round() as u8;
+            row[o + 1] = (f32::from(col.g) * a + f32::from(row[o + 1]) * inv).round() as u8;
+            row[o + 2] = (f32::from(col.r) * a + f32::from(row[o + 2]) * inv).round() as u8;
+            row[o + 3] = (255.0 * a + f32::from(row[o + 3]) * inv).round() as u8;
+        }
+    }
+}
+
+struct FieldPaint {
+    lo: usize,
+    hi: usize,
+    caret: usize,
+    caret_on: bool,
+    px: f32,
+    bold: bool,
+    geom: FieldGeom,
 }
 
 pub struct PanelRenderer {
@@ -390,6 +423,8 @@ pub struct PanelRenderer {
     shown: bool,
     slot: Option<ListSlot>,
     look: FieldLook,
+    /// Horizontal scroll of the field text, physical pixels.
+    scroll: f32,
     /// Last text of the field and when it changed (the caret stays on while typing).
     last_text: Option<TextView>,
     changed: Instant,
@@ -429,6 +464,7 @@ impl PanelRenderer {
             shown: false,
             slot: None,
             look: FieldLook::default(),
+            scroll: 0.0,
             last_text: None,
             changed: Instant::now(),
             blink: true,
@@ -440,6 +476,10 @@ impl PanelRenderer {
         self.slot = slot;
     }
 
+    pub fn slot(&self) -> Option<ListSlot> {
+        self.slot
+    }
+
     pub fn set_pin_hover(&mut self, hover: bool) {
         self.look.pin_hover = hover;
     }
@@ -447,6 +487,10 @@ impl PanelRenderer {
     /// Draws the result list without its field (see [`FieldLook::list_only`]).
     pub fn set_list_only(&mut self, on: bool) {
         self.look.list_only = on;
+    }
+
+    pub fn list_only(&self) -> bool {
+        self.look.list_only
     }
 
     pub fn pin_hover(&self) -> bool {
@@ -521,7 +565,7 @@ impl PanelRenderer {
         sizes: &TextSizes,
         lay: &PanelLayout,
         scale: f32,
-    ) -> FieldGeom {
+    ) -> FieldPaint {
         let y = lay.field_y.unwrap_or(0.0);
         let (outline, outline_w, radius) = match self.look.pinned {
             Some(focused) => (
@@ -538,7 +582,7 @@ impl PanelRenderer {
             ),
             None => (theme.border, 1.0, theme.search_radius),
         };
-        let (lo, hi, after) = split_text(&f.text);
+        let (lo, hi, caret) = split_text(&f.text);
         let t = &f.text.text;
         let shows_pin = f.can_pin || self.look.pinned.is_some();
         let pin_img = shows_pin.then(|| {
@@ -564,38 +608,95 @@ impl PanelRenderer {
         ui.set_field_r(radius);
         ui.set_field_outline(colour(outline));
         ui.set_field_outline_w(outline_w);
-        ui.set_field_pad(theme.search_padding);
-        ui.set_t_pre(SharedString::from(&t[..lo]));
-        ui.set_t_sel(SharedString::from(&t[lo..hi]));
-        ui.set_t_post(SharedString::from(&t[hi..]));
-        ui.set_caret_after_sel(after);
-        ui.set_caret_on(caret_on);
-        ui.set_placeholder(SharedString::from(theme.placeholder_text.as_str()));
-        ui.set_c_placeholder(colour(theme.placeholder));
-        ui.set_c_selection(colour(theme.accent.with_alpha_f(0.35)));
-        ui.set_c_highlight(colour(theme.highlight));
-        ui.set_text_px(sizes.field);
-        ui.set_text_weight(i32::from(theme.font_weight));
         ui.set_show_pin(shows_pin);
         ui.set_pin_size(PIN_ICON);
         if let Some(img) = pin_img {
             ui.set_pin_icon(img);
         }
-        // geometry of the text for mouse selection (same maths as the Slint scroll)
+        // Single-engine physical pixel measurement & scroll maintenance.
         let pin_w = if shows_pin { PIN_ICON + 14.0 } else { 14.0 };
-        let view_w = lay.width - theme.search_padding - pin_w;
-        let caret_x = self
-            .fonts
-            .measure(&t[..if after { hi } else { lo }], sizes.field, false);
-        let scroll = (caret_x + 2.0 - view_w).max(0.0);
-        FieldGeom {
-            view: Rect::new(
-                theme.search_padding * scale,
-                y * scale,
-                view_w * scale,
-                theme.search_height * scale,
-            ),
-            scroll: scroll * scale,
+        let view_w = (lay.width - theme.search_padding - pin_w).max(0.0);
+        let view = Rect::new(
+            theme.search_padding * scale,
+            y * scale,
+            view_w * scale,
+            theme.search_height * scale,
+        );
+        let px = sizes.field * scale;
+        let bold = theme.font_weight >= 600;
+        let caret_w = (2.0 * scale).round().max(1.0);
+        let total_w = self.fonts.measure(t, px, bold);
+        let caret_x = self.fonts.measure(&t[..caret], px, bold);
+        let max_scroll = (total_w + caret_w - view.w).max(0.0);
+        self.scroll = self.scroll.clamp(0.0, max_scroll);
+        if caret_x - self.scroll > view.w - caret_w {
+            self.scroll = caret_x + caret_w - view.w;
+        } else if caret_x - self.scroll < 0.0 {
+            self.scroll = caret_x;
+        }
+        self.scroll = self.scroll.clamp(0.0, max_scroll);
+        FieldPaint {
+            lo,
+            hi,
+            caret,
+            caret_on,
+            px,
+            bold,
+            geom: FieldGeom {
+                view,
+                scroll: self.scroll,
+            },
+        }
+    }
+
+    fn paint_field(&self, buf: &mut PixelBuffer<'_>, text: &str, p: &FieldPaint, theme: &Theme, scale: f32) {
+        let view = p.geom.view;
+        let scroll = p.geom.scroll;
+        // 1. Selection rectangle (if lo != hi)
+        if p.lo != p.hi {
+            let x0 = view.x + self.fonts.measure(&text[..p.lo], p.px, p.bold) - scroll;
+            let x1 = view.x + self.fonts.measure(&text[..p.hi], p.px, p.bold) - scroll;
+            let sh = p.px * 1.45;
+            let sy = view.y + (view.h - sh) / 2.0;
+            fill_rect_clipped_bgra(
+                buf,
+                view,
+                Rect::new(x0, sy, x1 - x0, sh),
+                theme.accent.with_alpha_f(0.35),
+            );
+        }
+        let base = view.y + view.h / 2.0 + self.fonts.centre_shift(p.px, p.bold);
+        // 2. Placeholder (if empty) or 3. Continuous text run (if non-empty)
+        if text.is_empty() {
+            self.fonts.draw_clipped_bgra(
+                buf,
+                view,
+                &theme.placeholder_text,
+                view.x + 4.0 * scale,
+                base,
+                p.px,
+                p.bold,
+                theme.placeholder,
+            );
+        } else {
+            self.fonts.draw_clipped_bgra(
+                buf,
+                view,
+                text,
+                view.x - scroll,
+                base,
+                p.px,
+                p.bold,
+                theme.search_fg,
+            );
+        }
+        // 4. Caret (if caret_on)
+        if p.caret_on {
+            let cw = (2.0 * scale).round().max(1.0);
+            let ch = p.px * 1.35;
+            let cx = view.x + self.fonts.measure(&text[..p.caret], p.px, p.bold) - scroll;
+            let cy = view.y + (view.h - ch) / 2.0;
+            fill_rect_clipped_bgra(buf, view, Rect::new(cx, cy, cw, ch), theme.caret);
         }
     }
 
@@ -699,7 +800,8 @@ impl PanelRenderer {
         ui.set_c_accent(colour(theme.accent));
         ui.set_c_sel(colour(theme.row_selected_bg));
         ui.set_c_button(colour(theme.bg_active));
-        ui.set_c_caret(colour(theme.caret));
+        ui.set_c_highlight(colour(theme.highlight));
+        ui.set_text_weight(i32::from(theme.font_weight));
         ui.set_radius(theme.search_radius);
         ui.set_pad(theme.search_padding);
         ui.set_font_px(theme.search_font_size);
@@ -722,6 +824,7 @@ impl PanelRenderer {
                 Rect::new(0.0, 0.0, buf.width as f32, buf.height as f32)
             });
             self.shown = false;
+            self.scroll = 0.0;
             self.last_text = None;
             return PanelFrame {
                 dirty,
@@ -765,9 +868,13 @@ impl PanelRenderer {
         self.ui.set_show_field(lay.field_y.is_some() && !self.look.list_only);
         self.ui.set_show_list(false);
         self.ui.set_show_tip(false);
+        let mut field_paint = None;
         if let (Some(f), Some(_)) = (field, lay.field_y) {
-            let geom = self.set_field(f, theme, &sizes, &lay, scale);
-            frame.field = (!self.look.list_only).then_some(geom);
+            let paint = self.set_field(f, theme, &sizes, &lay, scale);
+            if !self.look.list_only {
+                frame.field = Some(paint.geom);
+                field_paint = Some(paint);
+            }
             if let Some(s) = &dynv.search {
                 self.set_list(s, theme, &sizes, &lay, scale);
             }
@@ -784,6 +891,8 @@ impl PanelRenderer {
                     .set_tip_w(self.fonts.measure(text, sizes.sub * 1.1, false) + 20.0);
                 self.ui.set_sub_px(sizes.sub);
             }
+        } else {
+            self.scroll = 0.0;
         }
         self.ui.set_show_toast(lay.toast_y.is_some());
         if let (Some(y), Some(t)) = (lay.toast_y, &dynv.toast) {
@@ -812,6 +921,9 @@ impl PanelRenderer {
                 d[2] = s.red;
                 d[3] = s.alpha;
             }
+        }
+        if let (Some(p), Some(f)) = (&field_paint, field) {
+            self.paint_field(buf, &f.text.text, p, theme, scale);
         }
         self.shown = true;
         let px = |r: &Rect| Rect::new(r.x * scale, r.y * scale, r.w * scale, r.h * scale);
@@ -868,12 +980,12 @@ impl PanelRenderer {
     /// Byte offset in `text` under `x` pixels (buffer pixels) from the start of the text, scroll
     /// included; for mouse selection in the field.
     pub fn hit_offset(&self, text: &str, x: f32, theme: &Theme, scale: f32) -> usize {
-        let px = text_sizes(theme).field;
-        let target = x / scale.max(0.01);
+        let px = text_sizes(theme).field * scale.max(0.01);
+        let bold = theme.font_weight >= 600;
         let mut acc = 0.0;
         for (i, c) in text.char_indices() {
-            let a = self.fonts.advance(c, px, false);
-            if target < acc + a / 2.0 {
+            let a = self.fonts.advance(c, px, bold);
+            if x < acc + a / 2.0 {
                 return i;
             }
             acc += a;

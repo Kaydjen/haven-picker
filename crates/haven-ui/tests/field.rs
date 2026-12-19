@@ -341,6 +341,76 @@ fn missing_icons_fall_back_to_the_builtin_one() {
     assert!(b.count(|r, g, bl, a| a == 255 && r > 70 && r == g && g == bl) > 100);
 }
 
+#[test]
+fn zero_jump_invariance_and_hit_offset_at_100_and_225_dpi() {
+    let Some(fonts) = demo::load_fonts() else { return };
+    let fonts = Arc::new(fonts);
+    let mut p = PanelRenderer::new(Arc::clone(&fonts), Box::new(FsIcons::default())).expect("panel");
+    p.set_blink(false);
+    let th = Theme::default();
+    let sample = "hello привет world";
+
+    // Render the same text with caret at different offsets (inactive = no caret bar drawn):
+    // every single glyph pixel must be bit-for-bit identical.
+    for scale in [1.0_f32, 2.25] {
+        let mut ref_buf = None;
+        for (i, _) in sample.char_indices() {
+            let mut d = menu_view(text(sample, i, i), None);
+            d.field.as_mut().expect("field").active = false;
+            let lay = p.layout(&d, &th);
+            let mut b = Buf::new(lay.size_px(scale));
+            p.render(&d, &th, scale, &mut b.pb());
+            if let Some(prev) = &ref_buf {
+                assert_eq!(&b.data, prev, "glyph pixels jumped at offset {i}, scale {scale}");
+            } else {
+                ref_buf = Some(b.data);
+            }
+        }
+
+        // Verify hit_offset matches glyph boundaries at physical px = sizes.field * scale.
+        let px = haven_ui::panel::text_sizes(&th).field * scale;
+        let bold = th.font_weight >= 600;
+        let mut acc = 0.0_f32;
+        for (i, c) in sample.char_indices() {
+            let adv = fonts.advance(c, px, bold);
+            let left_of_center = (acc + adv * 0.25).max(0.0);
+            let right_of_center = acc + adv * 0.75;
+            assert_eq!(
+                p.hit_offset(sample, left_of_center, &th, scale),
+                i,
+                "left of char '{c}' at scale {scale}"
+            );
+            assert_eq!(
+                p.hit_offset(sample, right_of_center, &th, scale),
+                i + c.len_utf8(),
+                "right of char '{c}' at scale {scale}"
+            );
+            acc += adv;
+        }
+    }
+}
+
+#[test]
+fn field_scroll_tracks_caret_and_clamps_when_text_shrinks() {
+    let Some(mut p) = panel() else { return };
+    let th = Theme::default();
+    let long = "abcdefghijklmnopqrstuvwxyz 0123456789 ".repeat(4);
+    let d_end = menu_view(text(&long, long.len(), long.len()), None);
+    let (_, f_end) = draw(&mut p, &d_end, &th, "field-scroll-end");
+    let scroll_end = f_end.field.expect("field geom").scroll;
+    assert!(scroll_end > 50.0, "long text scrolled right: {scroll_end}");
+
+    let d_start = menu_view(text(&long, 0, 0), None);
+    let (_, f_start) = draw(&mut p, &d_start, &th, "field-scroll-start");
+    assert_eq!(f_start.field.expect("field geom").scroll, 0.0);
+
+    // Scroll right again, then shrink text -> scroll clamps back to 0.
+    let _ = draw(&mut p, &d_end, &th, "field-scroll-end2");
+    let d_short = menu_view(text("hi", 2, 2), None);
+    let (_, f_short) = draw(&mut p, &d_short, &th, "field-scroll-short");
+    assert_eq!(f_short.field.expect("field geom").scroll, 0.0);
+}
+
 /// Cost of one full panel frame at 4K / 225 % (the field-in and list-in animations need a
 /// frame to fit in 20 ms for six frames in 120 ms). Run in release:
 /// `cargo test -p haven-ui --release --test field -- --ignored --nocapture frame_cost`.
