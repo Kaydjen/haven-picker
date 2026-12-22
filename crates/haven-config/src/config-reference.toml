@@ -745,7 +745,7 @@
 #   Opens the field alone, without the wheel, on the screen where the pointer is.
 #   Written like the "hotkey" of a menu (reserved shortcuts like "Win+D" work
 #   automatically; turn off any PowerToys remap for the same key). Empty text
-#   turns it off.
+#   turns it off. Default on Linux: "Win+Shift+Space".
 
 # direct_position = "top"
 #   Where that field opens: "top" = the middle of the top third of the screen,

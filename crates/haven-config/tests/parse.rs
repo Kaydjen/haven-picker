@@ -695,7 +695,8 @@ fn search_section_has_defaults_and_is_validated() {
     let (cfg, issues) = ok(&menu_with(4, ""));
     assert!(issues.is_empty(), "{issues:?}");
     assert_eq!(cfg.search.max_rows, 8);
-    assert_eq!(cfg.search.direct_hotkey, "Win+`");
+    let direct = if cfg!(target_os = "linux") { "Win+Shift+Space" } else { "Win+`" };
+    assert_eq!(cfg.search.direct_hotkey, direct);
     assert_eq!(cfg.search.plugin_order, Vec::<String>::new());
     let text = format!(
         "[search]\nplugin_order = [\"b\", \"a\"]\nmax_rows = 0\ndirect_hotkey = \"Ctrl+Alt+F\"\ndirect_position = \"center\"\n{}",

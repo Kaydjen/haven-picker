@@ -246,8 +246,12 @@ pub struct AppRule {
     pub hook_hotkeys: Option<HookHotkeysMode>,
 }
 
-/// Hotkey of the direct search (the field without the wheel).
-pub const DEFAULT_DIRECT_HOTKEY: &str = "Win+`";
+/// Hotkey of the direct search (the field without the wheel). KDE has its own use for the Windows default.
+pub const DEFAULT_DIRECT_HOTKEY: &str = if cfg!(target_os = "linux") {
+    "Win+Shift+Space"
+} else {
+    "Win+`"
+};
 /// Id of the reserved menu that stands for the direct search in hotkey events.
 pub const DIRECT_SEARCH_MENU: &str = "haven:search";
 /// Rows the result list shows at once.
