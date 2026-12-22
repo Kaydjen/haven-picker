@@ -69,6 +69,8 @@ struct PanelDrawn {
     pin_hover: bool,
     list_only: bool,
     slot: Option<ListSlot>,
+    /// Dots of the loading rows on screen.
+    dots: Vec<usize>,
 }
 
 /// Target text-space x coordinate for a mouse drag, auto-scrolling smoothly when outside `view`.
@@ -371,7 +373,10 @@ impl Render {
         wheel.set_flash_ms(self.flash_ms);
         self.wheel = Some(wheel);
         match PanelRenderer::new(Arc::clone(&fonts), icons()) {
-            Ok(p) => self.panel = Some(p),
+            Ok(mut p) => {
+                p.set_reduce_motion(self.reduce_motion);
+                self.panel = Some(p);
+            }
             Err(e) => fail(&self.inbox, &*self.clock, "panel", e.to_string()),
         }
         self.fonts = Some(fonts);
@@ -491,6 +496,9 @@ impl Render {
                     w.set_reduce_motion(reduce_motion);
                     w.set_flash_ms(flash_ms);
                 }
+                if let Some(p) = &mut self.panel {
+                    p.set_reduce_motion(reduce_motion);
+                }
             }
             RenderCmd::Pinned(cmd) => self.pinned_cmd(b, cmd),
             RenderCmd::PinnedMouse { id, mouse } => self.pinned_mouse(id, mouse),
@@ -558,6 +566,9 @@ impl Render {
         self.panel_buttons.clear();
         self.panel_only = false;
         self.panel_on = false;
+        if let Some(p) = &mut self.panel {
+            p.forget_loading();
+        }
         self.field_anchor = None;
         self.panel_dragged_field = None;
         self.last_field_y_px = 0.0;
@@ -1037,7 +1048,9 @@ impl Render {
             self.panel_anchor = Some(anchor);
             moved = true;
         }
-        let key = PanelDrawn {
+        let now = Instant::now();
+        let mut key = PanelDrawn {
+            dots: panel.loading_stages(now),
             dynv: dynv.clone(),
             theme: theme.clone(),
             dpi_bits: dpi.to_bits(),
@@ -1046,7 +1059,6 @@ impl Render {
             list_only: panel.list_only(),
             slot: panel.slot(),
         };
-        let now = Instant::now();
         let due = self.panel_blink_at.is_some_and(|t| t <= now);
         if self.panel_on && !moved && self.panel_drawn.as_ref() == Some(&key) && !due {
             self.schedule_panel_wake(now);
@@ -1055,7 +1067,7 @@ impl Render {
         let mut out = None;
         log(
             b.overlay.with_buffer(Surface::Panel, &mut |mut buf| {
-                out = Some(panel.render(dynv, &theme, dpi, &mut buf));
+                out = Some(panel.render_at(dynv, &theme, dpi, &mut buf, now));
             }),
             "panel buffer",
         );
@@ -1064,6 +1076,7 @@ impl Render {
             || RequestId(dynv.toast.as_ref().map_or(0, |t| t.id)),
             |c| c.card,
         );
+        key.dots = panel.loading_stages(now);
         self.panel_drawn = Some(key);
         self.note_menu_field(&frame, dynv, dpi);
         self.after_render(&frame, now);
@@ -1275,6 +1288,7 @@ impl Render {
                 b.overlay.hide_panel();
                 self.panel_on = false;
             }
+            panel.forget_loading();
             self.panel_drawn = None;
             self.panel_blink_at = None;
             self.panel_dragged_field = None;
@@ -1308,7 +1322,9 @@ impl Render {
                 moved = true;
             }
         }
-        let key = PanelDrawn {
+        let now = Instant::now();
+        let mut key = PanelDrawn {
+            dots: panel.loading_stages(now),
             dynv: dynv.clone(),
             theme: self.theme.clone(),
             dpi_bits: dpi.to_bits(),
@@ -1317,7 +1333,6 @@ impl Render {
             list_only: panel.list_only(),
             slot: panel.slot(),
         };
-        let now = Instant::now();
         let due = self.panel_blink_at.is_some_and(|t| t <= now);
         if self.panel_on && !moved && self.panel_drawn.as_ref() == Some(&key) && !due {
             self.schedule_panel_wake(now);
@@ -1332,11 +1347,12 @@ impl Render {
         let theme = &self.theme;
         log(
             b.overlay.with_buffer(Surface::Panel, &mut |mut buf| {
-                out = Some(panel.render(dynv, theme, dpi, &mut buf));
+                out = Some(panel.render_at(dynv, theme, dpi, &mut buf, now));
             }),
             "panel buffer",
         );
         let Some(frame) = out else { return false };
+        key.dots = panel.loading_stages(now);
         self.panel_drawn = Some(key);
         self.note_menu_field(&frame, dynv, dpi);
         self.after_render(&frame, now);
@@ -1518,6 +1534,26 @@ mod tests {
     }
 
     #[test]
+    fn a_loading_row_schedules_its_first_dot() {
+        let f = FakePlatform::new(haven_api::Capabilities::default());
+        let Some((mut r, b, _rx)) = make_render(&f) else {
+            return;
+        };
+        let mut search = search_with_rows(1);
+        search.rows[0].loading = true;
+        let dynv = DynView {
+            mode: ViewMode::Search,
+            search: Some(search),
+            ..DynView::default()
+        };
+        assert!(r.frame_closed(&b, &dynv));
+        let due = r.panel_blink_at.expect("a repaint is scheduled");
+        // sooner than the caret blink
+        assert!(due <= Instant::now() + Duration::from_millis(100));
+        assert!(r.wake.is_some_and(|w| w <= due));
+    }
+
+    #[test]
     fn frame_closed_populates_menu_field_and_skips_idle_repaint() {
         let f = FakePlatform::new(haven_api::Capabilities::default());
         let Some((mut r, b, _rx)) = make_render(&f) else {
@@ -1580,6 +1616,8 @@ mod tests {
             query: "app".into(),
             rows: (0..n)
                 .map(|i| haven_api::SearchRow {
+                    id: i.to_string(),
+                    loading: false,
                     title: format!("Item {i}"),
                     subtitle: None,
                     icon: None,

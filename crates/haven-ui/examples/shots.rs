@@ -13,6 +13,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use haven_api::{
     CardButton, CardView, DimKind, DynView, MenuView, Point, RequestId, SearchRow, SearchView,
@@ -366,6 +367,8 @@ fn main() {
                     plugin: (*c).to_owned(),
                     icon: d.map(str::to_owned),
                     dim: i == 3,
+                    id: i.to_string(),
+                    loading: false,
                 })
                 .collect()
         };
@@ -382,6 +385,22 @@ fn main() {
             ..DynView::default()
         });
         cx.panel_shot(&format!("search_rows_{tag}"), &search, &theme, scale);
+        // Two rows whose second line has not come yet: at first, and once the dots run.
+        let mut waiting = search.clone();
+        for r in waiting.search.iter_mut().flat_map(|s| s.rows.iter_mut().skip(1).step_by(2)) {
+            r.loading = true;
+        }
+        cx.panel.forget_loading();
+        cx.panel_shot(&format!("search_loading_blank_{tag}"), &waiting, &theme, scale);
+        let (w, h) = cx.panel.layout(&waiting, &theme).size_px(scale);
+        let mut unseen = Buf::new(w, h);
+        cx.panel.forget_loading();
+        let earlier = Instant::now()
+            .checked_sub(Duration::from_millis(450))
+            .expect("an earlier instant");
+        cx.panel
+            .render_at(&waiting, &theme, scale, &mut unseen.pixel_buffer(), earlier);
+        cx.panel_shot(&format!("search_loading_dots_{tag}"), &waiting, &theme, scale);
         let scoped = DynView {
             mode: ViewMode::Search,
             search: Some(SearchView {

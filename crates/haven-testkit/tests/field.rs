@@ -1034,9 +1034,12 @@ fn clicking_field_row_with_fill_or_rim_regains_focus_and_rearms_hooks() {
                 icon: None,
                 new: false,
                 dim: false,
+                id: "4".into(),
+                loading: false,
             },
             copy_text: Some("4".into()),
             fill_text: Some("4".into()),
+            replaces: None,
         }],
         true,
     );

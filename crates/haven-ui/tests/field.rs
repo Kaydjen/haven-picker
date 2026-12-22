@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use haven_api::{
     DynView, FieldPlace, FieldView, PixelBuffer, SearchRow, SearchView, TextView, ViewMode,
@@ -80,6 +81,8 @@ fn row(title: &str, sub: Option<&str>, new: bool) -> SearchRow {
         icon: None,
         new,
         dim: false,
+        id: title.into(),
+        loading: false,
     }
 }
 
@@ -585,4 +588,124 @@ fn frame_cost_at_4k_225() {
     }
     times.sort_by(f64::total_cmp);
     println!("panel {:?} px: median {:.1} ms, worst {:.1} ms", lay.size_px(scale), times[10], times[19]);
+}
+
+// ---- rows whose second line comes later ----
+
+/// A list of one row with `sub` as its subtitle.
+fn one_row(sub: Option<&str>, loading: bool) -> DynView {
+    let mut s = search("vis", 1, 0);
+    s.rows = vec![SearchRow {
+        loading,
+        ..row("Visual Studio Code", sub, false)
+    }];
+    menu_view(text("vis", 3, 3), Some(s))
+}
+
+fn draw_at(p: &mut PanelRenderer, d: &DynView, now: Instant) -> (Buf, Option<Duration>) {
+    let theme = Theme::default();
+    let mut buf = Buf::new(p.layout(d, &theme).size_px(SCALE));
+    let frame = p.render_at(d, &theme, SCALE, &mut buf.pb(), now);
+    (buf, frame.redraw_in)
+}
+
+/// The frame of a loaded row with `sub`, drawn by another renderer.
+fn loaded(sub: Option<&str>) -> Vec<u8> {
+    let mut p = panel().expect("a font");
+    draw_at(&mut p, &one_row(sub, false), Instant::now()).0.data
+}
+
+fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+#[test]
+fn a_loading_row_is_blank_then_steps_its_dots() {
+    let Some(mut p) = panel() else { return };
+    let d = one_row(Some("the fallback"), true);
+    let t0 = Instant::now();
+    let (blank, next) = draw_at(&mut p, &d, t0);
+    assert_eq!(next, Some(ms(100)));
+    assert!(blank.data == loaded(Some("")), "no fallback text while loading");
+    let (b, next) = draw_at(&mut p, &d, t0 + ms(50));
+    assert!(b.data == blank.data);
+    assert_eq!(next, Some(ms(50)));
+    let (b, next) = draw_at(&mut p, &d, t0 + ms(150));
+    b.save("row-loading");
+    assert!(b.data == loaded(Some("•")));
+    assert!(b.data != blank.data);
+    assert_eq!(next, Some(ms(250)));
+    for (at, dots) in [(400, "• •"), (700, "• • •"), (1000, "•")] {
+        let (b, next) = draw_at(&mut p, &d, t0 + ms(at));
+        assert!(b.data == loaded(Some(dots)), "at {at} ms");
+        assert_eq!(next, Some(ms(300)), "at {at} ms");
+    }
+    let (b, next) = draw_at(&mut p, &one_row(Some("the rest"), false), t0 + ms(1100));
+    assert!(b.data == loaded(Some("the rest")));
+    assert_eq!(next, None, "nothing to repaint once loaded");
+}
+
+#[test]
+fn the_title_and_the_row_height_are_the_same_loading_and_loaded() {
+    let Some(mut p) = panel() else { return };
+    let th = Theme::default();
+    let d = one_row(None, true);
+    let lay = p.layout(&d, &th);
+    let done = one_row(Some("C:\\Program Files\\App\\app.exe"), false);
+    assert_eq!(lay, p.layout(&done, &th));
+    let (ly, _) = lay.list.expect("list");
+    // the upper half of the row, where the title of a row with a second line is
+    let y0 = ((ly + haven_ui::panel::LIST_PAD) * SCALE).ceil() as usize;
+    let y1 = y0 + (th.row_height * SCALE / 2.0) as usize;
+    let t0 = Instant::now();
+    let (waiting, _) = draw_at(&mut p, &d, t0);
+    let (full, _) = draw_at(&mut p, &done, t0);
+    let stride = waiting.w as usize * 4;
+    assert!(waiting.data[y0 * stride..y1 * stride] == full.data[y0 * stride..y1 * stride]);
+    assert!(loaded(Some("")) != loaded(None), "a one-line row puts its title elsewhere");
+}
+
+#[test]
+fn the_dots_go_on_when_keystrokes_replace_the_list() {
+    let Some(mut p) = panel() else { return };
+    let t0 = Instant::now();
+    let d = one_row(Some("fallback"), true);
+    draw_at(&mut p, &d, t0);
+    // the old list is gone for a moment, then the row is back
+    draw_at(&mut p, &menu_view(text("visu", 4, 4), Some(search("visu", 0, 0))), t0 + ms(40));
+    draw_at(&mut p, &d, t0 + ms(80));
+    let (b, _) = draw_at(&mut p, &d, t0 + ms(150));
+    assert!(b.data == loaded(Some("•")), "100 ms since it first loaded");
+    // gone for longer: a new run
+    draw_at(&mut p, &menu_view(text("visu", 4, 4), Some(search("visu", 0, 0))), t0 + ms(200));
+    let (b, next) = draw_at(&mut p, &d, t0 + ms(900));
+    assert!(b.data == loaded(Some("")));
+    assert_eq!(next, Some(ms(100)));
+}
+
+#[test]
+fn with_reduce_motion_the_dots_stand_still() {
+    let Some(mut p) = panel() else { return };
+    p.set_reduce_motion(true);
+    let d = one_row(Some("fallback"), true);
+    let t0 = Instant::now();
+    assert_eq!(draw_at(&mut p, &d, t0).1, Some(ms(100)));
+    for at in [150, 900] {
+        let (b, next) = draw_at(&mut p, &d, t0 + ms(at));
+        assert!(b.data == loaded(Some("• • •")), "at {at} ms");
+        assert_eq!(next, None);
+    }
+}
+
+#[test]
+fn a_loading_row_out_of_sight_asks_for_no_repaint() {
+    let Some(mut p) = panel() else { return };
+    let mut s = search("vis", 8, 0);
+    s.rows[7].loading = true;
+    let mut d = menu_view(text("vis", 3, 3), Some(s));
+    let t0 = Instant::now();
+    assert_eq!(draw_at(&mut p, &d, t0).1, None);
+    let s = d.search.as_mut().expect("search");
+    (s.first, s.selected) = (2, Some(7));
+    assert_eq!(draw_at(&mut p, &d, t0 + ms(40)).1, Some(ms(60)));
 }

@@ -94,6 +94,9 @@ pub struct TrailLevel {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SearchRow {
+    /// The plugin's id of the item; with `plugin` it names a row across keystrokes.
+    #[serde(default)]
+    pub id: String,
     pub title: String,
     pub subtitle: Option<String>,
     pub plugin: String,
@@ -103,6 +106,9 @@ pub struct SearchRow {
     pub new: bool,
     /// The plugin of this row crashed; the row stays but is dimmed.
     pub dim: bool,
+    /// The second line is still on its way; `subtitle` is its fallback and is not drawn yet.
+    #[serde(default)]
+    pub loading: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

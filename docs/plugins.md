@@ -103,6 +103,11 @@ fn search(_ctx: &Ctx, req: SearchQueryParams, sink: &SearchSink, _c: &CancelToke
         icon: None,
         score: 1.0,
         action: json!({ "type": "open", "target": "https://example.com" }),
+        actions: Default::default(),
+        new: false,
+        loading: false,
+        copy_text: None,
+        fill_text: None,
     };
     sink.send(vec![item]); // returns false once the search was cancelled: stop then
     Ok(())                 // the SDK sends the final {search_id, done: true}

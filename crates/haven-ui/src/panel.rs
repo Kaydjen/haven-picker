@@ -23,6 +23,7 @@ use slint::{
 
 use crate::fonts::Fonts;
 use crate::icons::{self, IconSource};
+use crate::loading::Loading;
 use crate::pin::{self, PinColours, PinState};
 use crate::rows::{self, Lru};
 use crate::theme::{Rgba, Theme};
@@ -437,6 +438,7 @@ pub struct PanelRenderer {
     last_text: Option<TextView>,
     changed: Instant,
     blink: bool,
+    loading: Loading,
 }
 
 impl PanelRenderer {
@@ -476,7 +478,24 @@ impl PanelRenderer {
             last_text: None,
             changed: Instant::now(),
             blink: true,
+            loading: Loading::default(),
         })
+    }
+
+    /// Loading rows show static dots.
+    pub fn set_reduce_motion(&mut self, on: bool) {
+        self.loading.reduce_motion = on;
+    }
+
+    /// The list left the screen: loading rows start anew when they are drawn again.
+    pub fn forget_loading(&mut self) {
+        self.loading.clear();
+    }
+
+    /// The dots of the loading rows on screen at `now`: a new frame is due when it differs from
+    /// what was drawn.
+    pub fn loading_stages(&self, now: Instant) -> Vec<usize> {
+        self.loading.stages(now)
     }
 
     /// Side and size of the list as the placement decided (`None` = below, all rows).
@@ -753,8 +772,13 @@ impl PanelRenderer {
         sizes: &TextSizes,
         lay: &PanelLayout,
         scale: f32,
+        now: Instant,
     ) {
-        let Some((y, h)) = lay.list else { return };
+        let Some((y, h)) = lay.list else {
+            self.loading.update(&[], 0..0, now);
+            return;
+        };
+        self.loading.update(&s.rows, lay.rows_shown.clone(), now);
         self.ui.set_show_list(true);
         self.ui.set_list_y(y);
         self.ui.set_list_h(h);
@@ -777,7 +801,12 @@ impl PanelRenderer {
                 .collect();
             data.push(RowData {
                 segs: ModelRc::from(Rc::new(VecModel::from(segs))),
-                sub: SharedString::from(r.subtitle.as_deref().unwrap_or("")),
+                sub: SharedString::from(if r.loading {
+                    self.loading.text(r, now)
+                } else {
+                    r.subtitle.as_deref().unwrap_or("")
+                }),
+                two: r.loading || r.subtitle.is_some(),
                 icon,
                 selected: s.selected == Some(i),
                 dim: r.dim,
@@ -861,6 +890,18 @@ impl PanelRenderer {
         scale: f32,
         buf: &mut PixelBuffer<'_>,
     ) -> PanelFrame {
+        self.render_at(dynv, theme, scale, buf, Instant::now())
+    }
+
+    /// [`Self::render`] as of `now` (the dots of loading rows follow it).
+    pub fn render_at(
+        &mut self,
+        dynv: &DynView,
+        theme: &Theme,
+        scale: f32,
+        buf: &mut PixelBuffer<'_>,
+        now: Instant,
+    ) -> PanelFrame {
         let lay = self.layout(dynv, theme);
         if lay.is_empty() {
             let dirty = self.shown.then(|| {
@@ -872,6 +913,7 @@ impl PanelRenderer {
             self.shown = false;
             self.scroll = 0.0;
             self.last_text = None;
+            self.loading.clear();
             return PanelFrame {
                 dirty,
                 ..PanelFrame::default()
@@ -923,7 +965,7 @@ impl PanelRenderer {
                 field_paint = Some(paint);
             }
             if let Some(s) = &dynv.search {
-                self.set_list(s, theme, &sizes, &lay, scale);
+                self.set_list(s, theme, &sizes, &lay, scale, now);
             }
             if let Some(ty) = lay.tip_y {
                 let text = if self.look.pinned.is_some() {
@@ -942,6 +984,9 @@ impl PanelRenderer {
             self.ui.set_field_blurred(false);
             self.ui.set_show_field_close(false);
             self.scroll = 0.0;
+        }
+        if dynv.search.is_none() || lay.field_y.is_none() {
+            self.loading.update(&[], 0..0, now);
         }
         self.ui.set_show_toast(lay.toast_y.is_some());
         if let (Some(y), Some(t)) = (lay.toast_y, &dynv.toast) {
@@ -1026,6 +1071,11 @@ impl PanelRenderer {
             let t = self.changed.elapsed().as_millis() % BLINK.as_millis().max(1);
             frame.redraw_in = Some(BLINK.saturating_sub(Duration::from_millis(t as u64)));
         }
+        frame.redraw_in = frame
+            .redraw_in
+            .into_iter()
+            .chain(self.loading.next_change(now))
+            .min();
         frame
     }
 

@@ -262,6 +262,8 @@ fn panel_search_and_toast_stack_without_overlap() {
             plugin: "p".into(),
             icon: None,
             dim: false,
+            id: i.to_string(),
+            loading: false,
         })
         .collect();
     let d = DynView {

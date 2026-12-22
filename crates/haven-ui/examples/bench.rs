@@ -160,6 +160,8 @@ fn main() {
             plugin: "apps".to_owned(),
             icon: Some("builtin:terminal".to_owned()),
             dim: i == 4,
+            id: i.to_string(),
+            loading: false,
         })
         .collect();
     let mk = |q: &str, sel: usize| DynView {

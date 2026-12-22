@@ -105,6 +105,7 @@ fn search(
                 new: false,
                 copy_text: None,
                 fill_text: None,
+                loading: false,
             });
         }
         if !sink.send(items) {

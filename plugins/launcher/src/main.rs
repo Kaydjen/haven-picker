@@ -109,6 +109,7 @@ fn search(
             new: r.is_new,
             copy_text: None,
             fill_text: None,
+            loading: false,
         })
         .collect();
     sink.send(items);

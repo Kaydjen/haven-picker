@@ -241,6 +241,9 @@ pub struct SearchSink {
 impl SearchSink {
     /// Sends a batch of rows. Returns false (and sends nothing) once the search was cancelled:
     /// the handler should stop.
+    ///
+    /// A slow part of a row may come later: send the row with `loading` set and `subtitle` as
+    /// the fallback text, then send an item with the same `id` in a later batch.
     pub fn send(&self, items: Vec<SearchItem>) -> bool {
         if self.token.is_cancelled() {
             return false;

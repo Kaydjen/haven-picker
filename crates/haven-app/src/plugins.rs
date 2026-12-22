@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use haven_api::{ActionSpec, PluginId, RequestId, RowAction, SearchId, SearchRow};
 use haven_config::io::ConfigDirs;
+use haven_core::search::PLUGIN_ROW_CAP;
 use haven_core::{PluginCall, PluginFact, PluginSearchItem};
 use haven_host::{
     Deadlines, Host, HostError, HostEvent, SpawnSpec, discover as discover_plugins,
@@ -65,7 +66,7 @@ struct Found {
 }
 
 /// A search row with its score and its action (as the plugin sent it).
-type Scored = (f64, PluginSearchItem, RowSpec);
+type Scored = (f64, PluginSearchItem, (String, RowSpec));
 /// A row's action and its variants.
 type RowSpec = (Value, BTreeMap<String, Value>);
 
@@ -101,8 +102,8 @@ pub struct Bridge {
     host: Arc<Host>,
     found: BTreeMap<String, Found>,
     handles: HashMap<u64, (String, Tracked)>,
-    /// Actions of the rows handed to the core, by their position: what `Activate` runs.
-    row_actions: HashMap<(String, u64), Vec<RowSpec>>,
+    /// Ids and actions of the rows handed to the core, by their position: what `Activate` runs.
+    row_actions: HashMap<(String, u64), Vec<(String, RowSpec)>>,
     settings_sent: HashMap<String, Value>,
 }
 
@@ -335,7 +336,7 @@ impl Bridge {
                     .row_actions
                     .get(&(plugin.to_string(), search.0))
                     .and_then(|rows| rows.get(item))
-                    .cloned();
+                    .map(|(_, spec)| spec.clone());
                 let Some((default, variants)) = row else {
                     return CallOut::Failed("the row is gone".to_owned());
                 };
@@ -379,7 +380,9 @@ impl Bridge {
         }
     }
 
-    pub fn kill(&self, plugin: &PluginId) {
+    pub fn kill(&mut self, plugin: &PluginId) {
+        // Rows already on their way from the process must not change the actions any more.
+        self.handles.retain(|_, (p, _)| p != plugin.as_str());
         self.host.kill(&host_id(plugin));
     }
 
@@ -444,8 +447,10 @@ impl Bridge {
         }
     }
 
-    /// A batch of rows. Each batch goes to the core as it arrives (sorted by score inside the
-    /// batch); the row actions are kept by their position in the plugin's whole answer.
+    /// A batch of rows. Each batch goes to the core as it arrives; the row actions are kept by
+    /// their position in the plugin's whole answer. An item whose id came in an earlier batch
+    /// replaces that row (this decides where, for the core too); the others are new rows,
+    /// sorted by score inside the batch and cut at the plugin's cap.
     fn search_items(
         &mut self,
         pid: &str,
@@ -453,35 +458,55 @@ impl Bridge {
         items: Vec<SearchItem>,
         done: bool,
     ) -> Vec<Out> {
-        let key = (pid.to_owned(), search_id);
-        let mut batch: Vec<Scored> = items
-            .into_iter()
-            .map(|i| {
-                let item = PluginSearchItem {
-                    row: SearchRow {
-                        title: i.title,
-                        subtitle: i.subtitle,
-                        plugin: pid.to_owned(),
-                        icon: i.icon,
-                        new: i.new,
-                        dim: false,
-                    },
-                    copy_text: i.copy_text,
-                    fill_text: i.fill_text,
-                };
-                (i.score, item, (i.action, i.actions))
-            })
-            .collect();
-        batch.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let of_this = |p: &str, t: &Tracked| {
+            p == pid && matches!(t, Tracked::Search(_, s) if *s == search_id)
+        };
+        // A search that was cancelled, timed out or ended takes no more rows: its actions must
+        // stay those of the rows on screen.
+        if !self.handles.values().any(|(p, t)| of_this(p, t)) {
+            return Vec::new();
+        }
         if done {
             // The search request ends with this event; its handle is not needed any more.
-            self.handles.retain(
-                |_, (p, t)| !(p == pid && matches!(t, Tracked::Search(_, s) if *s == search_id)),
-            );
+            self.handles.retain(|_, (p, t)| !of_this(p, t));
         }
-        let (rows, actions): (Vec<_>, Vec<_>) =
-            batch.into_iter().map(|(_, row, action)| (row, action)).unzip();
-        self.row_actions.entry(key).or_default().extend(actions);
+        let held = self.row_actions.entry((pid.to_owned(), search_id)).or_default();
+        let mut rows = Vec::with_capacity(items.len());
+        let mut batch: Vec<Scored> = Vec::new();
+        for i in items {
+            let at = (!i.id.is_empty())
+                .then(|| held.iter().position(|(id, _)| *id == i.id))
+                .flatten();
+            let item = PluginSearchItem {
+                row: SearchRow {
+                    id: i.id.clone(),
+                    title: i.title,
+                    subtitle: i.subtitle,
+                    plugin: pid.to_owned(),
+                    icon: i.icon,
+                    new: i.new,
+                    dim: false,
+                    loading: i.loading,
+                },
+                copy_text: i.copy_text,
+                fill_text: i.fill_text,
+                replaces: at,
+            };
+            let spec = (i.action, i.actions);
+            match at {
+                Some(at) => {
+                    held[at].1 = spec;
+                    rows.push(item);
+                }
+                None => batch.push((i.score, item, (i.id, spec))),
+            }
+        }
+        batch.sort_by(|a, b| b.0.total_cmp(&a.0));
+        batch.truncate(PLUGIN_ROW_CAP.saturating_sub(held.len()));
+        for (_, row, action) in batch {
+            rows.push(row);
+            held.push(action);
+        }
         vec![Out::Fact(PluginFact::SearchItems {
             search: SearchId(search_id),
             items: rows,
@@ -528,5 +553,360 @@ mod source_tree_tests {
         assert!(!is_test_plugin(src, &src.join("calc")));
         assert!(is_test_plugin(src, &src.join("demo")));
         assert!(!is_test_plugin(src, Path::new("C:/Users/x/haven/plugins/demo")));
+    }
+}
+
+/// Rows that finish later, through the bridge and the core together.
+#[cfg(test)]
+mod late_rows_tests {
+    use std::collections::HashMap;
+
+    use haven_api::{Capabilities, KeyName};
+    use haven_core::{Effect, PluginEffectPlaceholder as Fx};
+    use haven_testkit::Sim;
+
+    use super::*;
+
+    /// The core and the bridge with two plugins `a` and `b`; no plugin processes.
+    struct Rig {
+        sim: Sim,
+        bridge: Bridge,
+        /// The newest search request of each plugin.
+        asked: HashMap<String, (RequestId, SearchId)>,
+        handle: u64,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let (host, _events) = Host::channel().expect("host");
+            let mut sim = Sim::new(Capabilities::default());
+            for p in ["a", "b"] {
+                sim.discover(p, true, true, None);
+                sim.plugin_fact(p, PluginFact::Prestart);
+                sim.plugin_ready(p);
+            }
+            sim.tap("main");
+            let mut rig = Self {
+                sim,
+                bridge: Bridge::new(Arc::new(host)),
+                asked: HashMap::new(),
+                handle: 0,
+            };
+            rig.type_text("x");
+            rig
+        }
+
+        /// Does what the owner does with the plugin effects.
+        fn apply(&mut self, fx: &[Effect]) {
+            for e in Sim::plugin_effects(fx) {
+                match e {
+                    Fx::Cancel { plugin, req } => self.bridge.cancel(&plugin, req),
+                    Fx::Call {
+                        plugin,
+                        req,
+                        call: PluginCall::Search { search, .. },
+                        ..
+                    } => {
+                        self.handle += 1;
+                        let t = Tracked::Search(req, search.0);
+                        self.bridge.handles.insert(self.handle, (plugin.to_string(), t));
+                        self.asked.insert(plugin.to_string(), (req, search));
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        fn type_text(&mut self, t: &str) {
+            let fx = self.sim.text(t);
+            self.apply(&fx);
+            let fx = self.sim.advance(30);
+            self.apply(&fx);
+        }
+
+        fn batch_of(&mut self, search: SearchId, items: Vec<SearchItem>, done: bool) {
+            self.event(HostEvent::SearchItems {
+                search_id: search.0,
+                items,
+                done,
+            });
+        }
+
+        /// The host's handle of request `req`.
+        fn handle_of(&self, req: RequestId) -> u64 {
+            *self
+                .bridge
+                .handles
+                .iter()
+                .find(|(_, (_, t))| matches!(t, Tracked::Search(r, _) if *r == req))
+                .expect("a live request")
+                .0
+        }
+
+        /// An event of plugin `a`'s process.
+        fn event(&mut self, event: HostEvent) {
+            for out in self.bridge.event(&HostId::new("a"), event) {
+                if let Out::Fact(f) = out {
+                    let fx = self.sim.plugin_fact("a", f);
+                    self.apply(&fx);
+                }
+            }
+        }
+
+        /// One batch of plugin `a` for its newest search.
+        fn batch(&mut self, items: Vec<SearchItem>) {
+            let search = self.asked["a"].1;
+            self.batch_of(search, items, false);
+        }
+
+        fn done(&mut self) {
+            let search = self.asked["a"].1;
+            self.batch_of(search, Vec::new(), true);
+        }
+
+        fn rows(&self) -> Vec<SearchRow> {
+            self.sim.view().dynamic.search.expect("search view").rows
+        }
+
+        fn titles(&self) -> Vec<String> {
+            self.rows().into_iter().map(|r| r.title).collect()
+        }
+
+        fn selected(&self) -> Option<usize> {
+            self.sim.view().dynamic.search.expect("search view").selected
+        }
+
+        fn down(&mut self, n: usize) {
+            for _ in 0..n {
+                self.sim.key(KeyName::Down);
+            }
+        }
+
+        /// Presses Enter and returns what the selected row would run.
+        fn enter(&mut self) -> String {
+            let fx = self.sim.key(KeyName::Enter);
+            let (plugin, req, call) = Sim::plugin_effects(&fx)
+                .into_iter()
+                .find_map(|e| match e {
+                    Fx::Call {
+                        plugin,
+                        req,
+                        call: call @ PluginCall::Activate { .. },
+                        ..
+                    } => Some((plugin, req, call)),
+                    _ => None,
+                })
+                .expect("a row was activated");
+            match self.bridge.call(&plugin, req, call, None) {
+                CallOut::Perform(ActionSpec::Open { target }) => target,
+                _ => panic!("the row has no action"),
+            }
+        }
+    }
+
+    fn item(id: &str, title: &str, score: f64, target: &str) -> SearchItem {
+        SearchItem {
+            id: id.to_owned(),
+            title: title.to_owned(),
+            subtitle: Some(format!("sub {title}")),
+            icon: None,
+            score,
+            action: json!({ "type": "open", "target": target }),
+            actions: BTreeMap::new(),
+            new: false,
+            loading: false,
+            copy_text: None,
+            fill_text: None,
+        }
+    }
+
+    fn loading(id: &str, title: &str, score: f64, target: &str) -> SearchItem {
+        SearchItem {
+            loading: true,
+            ..item(id, title, score, target)
+        }
+    }
+
+    fn many(n: usize) -> Vec<SearchItem> {
+        (0..n)
+            .map(|i| loading(&format!("id{i}"), &format!("t{i}"), -(i as f64), &format!("run{i}")))
+            .collect()
+    }
+
+    #[test]
+    fn an_update_replaces_the_row_in_place_and_keeps_the_selection() {
+        let mut r = Rig::new();
+        r.batch(vec![loading("x", "X", 2.0, "x"), loading("y", "Y", 1.0, "y")]);
+        r.down(1);
+        r.batch(vec![item("y", "Y2", 99.0, "y")]);
+        assert_eq!(r.titles(), ["X", "Y2"]);
+        assert_eq!(r.selected(), Some(1));
+        let rows = r.rows();
+        assert!(rows[0].loading && !rows[1].loading);
+        assert_eq!(rows[1].subtitle.as_deref(), Some("sub Y2"));
+        assert_eq!((rows[1].plugin.as_str(), rows[1].id.as_str()), ("a", "y"));
+    }
+
+    #[test]
+    fn enter_runs_the_action_the_row_has_now() {
+        let mut r = Rig::new();
+        r.batch(vec![loading("x", "X", 1.0, "old")]);
+        assert!(r.rows()[0].loading);
+        assert_eq!(r.enter(), "old");
+
+        let mut r = Rig::new();
+        r.batch(vec![loading("x", "X", 1.0, "old")]);
+        r.batch(vec![item("x", "X", 1.0, "new")]);
+        assert_eq!(r.enter(), "new");
+    }
+
+    #[test]
+    fn updates_work_in_a_full_list_of_twenty() {
+        let mut r = Rig::new();
+        r.batch(many(20));
+        r.batch(vec![item("id19", "last", 0.0, "last-new")]);
+        assert_eq!(r.rows().len(), 20);
+        assert_eq!(r.titles()[19], "last");
+        r.down(19);
+        assert_eq!(r.enter(), "last-new");
+    }
+
+    #[test]
+    fn an_update_of_an_item_past_the_cap_is_dropped() {
+        let mut r = Rig::new();
+        r.batch(many(25));
+        r.batch(vec![
+            item("id22", "never a row", 9.0, "wrong"),
+            item("id3", "third", 9.0, "third-new"),
+        ]);
+        let titles = r.titles();
+        assert_eq!(titles.len(), 20);
+        assert_eq!(titles[3], "third");
+        assert!(!titles.iter().any(|t| t == "never a row"));
+        r.down(3);
+        assert_eq!(r.enter(), "third-new");
+    }
+
+    #[test]
+    fn equal_and_empty_ids_of_one_batch_stay_separate_rows() {
+        let start = || {
+            let mut r = Rig::new();
+            r.batch(vec![
+                loading("d", "d1", 4.0, "d1"),
+                loading("d", "d2", 3.0, "d2"),
+                loading("", "e1", 2.0, "e1"),
+                loading("", "e2", 1.0, "e2"),
+            ]);
+            assert_eq!(r.titles(), ["d1", "d2", "e1", "e2"]);
+            r.batch(vec![item("d", "d new", 0.0, "d-new"), item("", "e3", 9.0, "e3")]);
+            assert_eq!(r.titles(), ["d new", "d2", "e1", "e2", "e3"]);
+            r
+        };
+        for (n, target) in ["d-new", "d2", "e1", "e2", "e3"].iter().enumerate() {
+            let mut r = start();
+            r.down(n);
+            assert_eq!(r.enter(), *target);
+        }
+    }
+
+    #[test]
+    fn new_rows_and_an_update_in_one_batch_keep_their_actions() {
+        let start = || {
+            let mut r = Rig::new();
+            r.batch(vec![loading("a", "A", 1.0, "a")]);
+            r.batch(vec![
+                item("b", "B", 5.0, "b"),
+                item("a", "A2", 0.0, "a2"),
+                item("c", "C", 9.0, "c"),
+            ]);
+            assert_eq!(r.titles(), ["A2", "C", "B"]);
+            r
+        };
+        for (n, target) in ["a2", "c", "b"].iter().enumerate() {
+            let mut r = start();
+            r.down(n);
+            assert_eq!(r.enter(), *target);
+        }
+    }
+
+    /// A loading row, then `end`; its fallback must show and a later update must not land.
+    fn ends_with_the_fallback(end: impl FnOnce(&mut Rig)) {
+        let mut r = Rig::new();
+        r.batch(vec![loading("x", "X", 1.0, "x")]);
+        assert!(r.rows()[0].loading);
+        let search = r.asked["a"].1;
+        end(&mut r);
+        let dim = r.rows()[0].dim;
+        let row = r.rows().remove(0);
+        assert!(!row.loading);
+        assert_eq!(row.subtitle.as_deref(), Some("sub X"));
+        r.batch_of(search, vec![item("x", "late", 1.0, "late")], false);
+        assert_eq!(r.titles(), ["X"]);
+        // Enter on the dimmed row of a crashed plugin does not run it.
+        if !dim {
+            assert_eq!(r.enter(), "x");
+        }
+    }
+
+    #[test]
+    fn done_shows_the_fallback() {
+        ends_with_the_fallback(Rig::done);
+    }
+
+    #[test]
+    fn an_error_shows_the_fallback() {
+        ends_with_the_fallback(|r| {
+            let req = r.asked["a"].0;
+            r.event(HostEvent::Error {
+                request: r.handle_of(req),
+                kind: RequestKind::Search { search_id: r.asked["a"].1.0 },
+                error: HostError::Write("failed".to_owned()),
+            });
+        });
+    }
+
+    #[test]
+    fn the_soft_deadline_shows_the_fallback() {
+        ends_with_the_fallback(|r| {
+            let fx = r.sim.advance(1_500);
+            r.apply(&fx);
+        });
+    }
+
+    #[test]
+    fn a_crash_shows_the_fallback() {
+        ends_with_the_fallback(|r| {
+            r.event(HostEvent::Exited {
+                code: Some(1),
+                cause: haven_protocol::ExitCause::Unexpected,
+            });
+            assert!(r.rows()[0].dim);
+        });
+    }
+
+    #[test]
+    fn a_row_without_a_fallback_keeps_its_second_line() {
+        let mut r = Rig::new();
+        r.batch(vec![SearchItem {
+            subtitle: None,
+            ..loading("x", "X", 1.0, "x")
+        }]);
+        r.done();
+        assert_eq!(r.rows()[0].subtitle.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn a_late_update_after_a_new_keystroke_is_dropped() {
+        let mut r = Rig::new();
+        r.batch(vec![loading("x", "X", 1.0, "x")]);
+        let old = r.asked["a"].1;
+        r.type_text("y");
+        r.batch_of(old, vec![item("x", "late", 1.0, "late")], false);
+        // the rows of the old search stay until the new one answers, still loading
+        assert_eq!(r.titles(), ["X"]);
+        assert!(r.rows()[0].loading);
+        r.batch(vec![loading("x", "X again", 1.0, "again")]);
+        assert_eq!(r.titles(), ["X again"]);
+        assert_eq!(r.enter(), "again");
     }
 }

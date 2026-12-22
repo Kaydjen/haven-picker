@@ -32,6 +32,9 @@ pub struct PluginSearchItem {
     pub row: SearchRow,
     pub copy_text: Option<String>,
     pub fill_text: Option<String>,
+    /// `Some(item)`: a new version of the row at that place of the plugin's answer to this
+    /// search. `None`: a new row, at the next place.
+    pub replaces: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

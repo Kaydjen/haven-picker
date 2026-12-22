@@ -128,6 +128,11 @@ pub struct SearchItem {
     /// Draw a small "new" mark on the row (for example a program installed recently).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub new: bool,
+    /// A slow part of the row is still on its way; `subtitle` is the fallback text, shown if
+    /// it never comes. An item with the same `id` in a later batch of the search replaces
+    /// the row in place.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub loading: bool,
     /// Optional text copied by Ctrl+C when the search field has no text selection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy_text: Option<String>,
@@ -226,6 +231,7 @@ mod tests {
                 new: true,
                 copy_text: Some("42".into()),
                 fill_text: Some("42".into()),
+                loading: true,
             }],
         });
         round(&SearchDone { search_id: 3, done: true });

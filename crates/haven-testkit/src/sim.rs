@@ -435,9 +435,12 @@ impl Sim {
                     plugin: plugin.to_owned(),
                     icon: None,
                     dim: false,
+                    id: String::new(),
+                    loading: false,
                 },
                 copy_text: None,
                 fill_text: None,
+                replaces: None,
             })
             .collect();
         self.search_batch_items(plugin, search, items, done)

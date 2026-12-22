@@ -38,6 +38,29 @@ pub(crate) struct Row {
     pub fill_text: Option<String>,
 }
 
+impl Row {
+    /// Takes the new version of this row; its place, selection and `item` stay.
+    fn replace(&mut self, mut new: PluginSearchItem) {
+        let old = &self.item_view;
+        new.row.dim = old.dim;
+        // A row that had a second line because it was loading keeps one, empty if need be, so
+        // that its title does not move.
+        if !new.row.loading && (old.loading || old.subtitle.as_deref() == Some("")) {
+            new.row.subtitle.get_or_insert_default();
+        }
+        self.item_view = new.row;
+        self.copy_text = new.copy_text;
+        self.fill_text = new.fill_text;
+    }
+
+    /// The rest of a loading row will not come: its fallback text shows.
+    fn settle(&mut self) {
+        if std::mem::take(&mut self.item_view.loading) {
+            self.item_view.subtitle.get_or_insert_default();
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct SearchSession {
     pub owner: Owner,
@@ -70,6 +93,15 @@ impl SearchSession {
             fresh: true,
             pending: Vec::new(),
             enter_pending: None,
+        }
+    }
+
+    /// Ends the loading of `plugin`'s rows, of one search or of all of them.
+    fn settle(&mut self, plugin: &PluginId, search: Option<SearchId>) {
+        for r in &mut self.rows {
+            if &r.plugin == plugin && search.is_none_or(|s| r.search == s) {
+                r.settle();
+            }
         }
     }
 
@@ -327,10 +359,22 @@ impl State {
             s.first = 0;
             s.fresh = true;
         }
-        let have = s.rows.iter().filter(|r| &r.plugin == plugin).count();
-        let room = PLUGIN_ROW_CAP.saturating_sub(have);
-        for (i, mut item) in items.into_iter().take(room).enumerate() {
+        let mut have = s.rows.iter().filter(|r| &r.plugin == plugin).count();
+        for mut item in items {
             item.row.plugin = plugin.to_string();
+            if let Some(i) = item.replaces {
+                if let Some(r) = s
+                    .rows
+                    .iter_mut()
+                    .find(|r| &r.plugin == plugin && r.search == search && r.item == i)
+                {
+                    r.replace(item);
+                }
+                continue;
+            }
+            if have >= PLUGIN_ROW_CAP {
+                continue;
+            }
             let at = keys.partition_point(|k| *k <= key);
             if !s.rows.is_empty() && at <= s.selected {
                 s.selected += 1;
@@ -340,17 +384,19 @@ impl State {
                 at,
                 Row {
                     plugin: plugin.clone(),
-                    item: have + i,
+                    item: have,
                     search,
                     item_view: item.row,
                     copy_text: item.copy_text,
                     fill_text: item.fill_text,
                 },
             );
+            have += 1;
         }
         s.reveal(max_rows);
         if done {
             s.pending.retain(|p| p != plugin);
+            s.settle(plugin, Some(search));
         }
         if done {
             self.drop_search_request(plugin, search);
@@ -391,6 +437,7 @@ impl State {
             return;
         }
         s.pending.retain(|p| p != plugin);
+        s.settle(plugin, Some(search));
         if s.pending.is_empty() && !s.fresh {
             s.fresh = true;
             s.rows.clear();
@@ -410,6 +457,7 @@ impl State {
             for r in s.rows.iter_mut().filter(|r| &r.plugin == plugin) {
                 r.item_view.dim = true;
             }
+            s.settle(plugin, None);
         }
     }
 

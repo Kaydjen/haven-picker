@@ -19,6 +19,7 @@ pub mod cache;
 pub mod demo;
 pub mod fonts;
 pub mod icons;
+mod loading;
 pub mod panel;
 pub mod pin;
 pub mod placement;

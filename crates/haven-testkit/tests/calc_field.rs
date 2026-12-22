@@ -32,9 +32,12 @@ fn calc_item(title: &str, copy_text: Option<&str>, fill_text: Option<&str>) -> P
             icon: Some("builtin:calc".to_owned()),
             new: false,
             dim: false,
+            id: title.to_owned(),
+            loading: false,
         },
         copy_text: copy_text.map(str::to_owned),
         fill_text: fill_text.map(str::to_owned),
+        replaces: None,
     }
 }
 

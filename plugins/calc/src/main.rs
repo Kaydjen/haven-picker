@@ -60,6 +60,7 @@ fn search(
                 new: false,
                 copy_text: Some(row.copy_text),
                 fill_text: row.fill_text,
+                loading: false,
             }
         })
         .collect();
