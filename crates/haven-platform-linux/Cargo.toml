@@ -10,6 +10,7 @@ workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 haven-api.workspace = true
+haven-shell.workspace = true
 # 0.21 needs a newer Rust than the workspace declares.
 smithay-client-toolkit = { version = "0.20.0", default-features = false, features = ["calloop"] }
 wayland-protocols-plasma = { version = "0.3.12", features = ["client"] }

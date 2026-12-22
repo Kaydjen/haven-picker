@@ -1537,6 +1537,7 @@ name = "haven-platform-linux"
 version = "0.1.0"
 dependencies = [
  "haven-api",
+ "haven-shell",
  "rustix 1.1.6",
  "smithay-client-toolkit",
  "tempfile",
