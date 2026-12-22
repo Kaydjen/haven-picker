@@ -445,7 +445,8 @@ keyword or with Tab (and omitted or `null` in an unscoped search); a scoped sear
 only your plugin. Plugins that are not running yet are started by the search and queried from the
 next keystroke. Stream rows as notifications, as many batches as you like; every batch reaches
 the screen as it arrives (sorted by `score` inside the batch, appended below the rows already
-shown, so the selected row never jumps):
+shown, so the selected row never jumps; a row sent again by its `id` changes where it is, see
+"Rows that finish later" below):
 
 ```json
 {"jsonrpc":"2.0","method":"search.result","params":{"search_id":42,"items":[
@@ -463,7 +464,8 @@ Optional `copy_text` (`Option<String>`) is the text copied to the clipboard by `
 nothing is selected in the search field (keeps the menu or pinned field open). Optional `fill_text`
 (`Option<String>`) is the text substituted into the search field on a plain mouse click or
 `Ctrl+Enter` (keeps the field open; `Ctrl+Z` restores the previous text; the clipboard is left
-untouched). When `fill_text` is omitted, a plain click runs the default `action`. Respect `limit`
+untouched). When `fill_text` is omitted, a plain click runs the default `action`. Optional
+`loading` (boolean, default false) says that a part of the row comes later (below). Respect `limit`
 (20): the host shows at most 20 rows per plugin and drops the rest.
 
 Row keys: Enter runs `action` (variant `"default"`), Ctrl+Shift+Enter asks for `"admin"` and
@@ -495,6 +497,43 @@ request (an error `-32800` is customary); it is ignored. `$/cancelRequest` can a
 
 Note the SDK's `SearchSink::send` returns `false` after the cancel; stop on `false`.
 
+#### Rows that finish later: `loading`
+
+Use this when the rows are ready at once but a part of them, usually the second line, takes
+longer (a count, a size, a network answer). Do not hold the whole list back for it: send the
+rows now with `"loading": true`, and send each of them again with the same `id` when the part is
+known. Put a short stand-in text in `subtitle`: it is not shown while the row loads, only if the
+rest never comes. While a row loads, its second line stays blank for a moment and then shows
+moving dots. Enter works on such a row and runs the `action` it has at that time.
+
+```json
+{"jsonrpc":"2.0","method":"search.result","params":{"search_id":42,"items":[
+  {"id":"photos","title":"Photos","subtitle":"Folder","score":0.9,"loading":true,
+   "action":{"type":"open","target":"C:/Photos"}}]}}
+```
+
+```json
+{"jsonrpc":"2.0","method":"search.result","params":{"search_id":42,"items":[
+  {"id":"photos","title":"Photos","subtitle":"139 files, 8.6 GB",
+   "action":{"type":"open","target":"C:/Photos"}}]}}
+```
+
+Then answer the request as usual. How an `id` sent again is treated:
+
+- An item whose `id` came in an **earlier** batch of the same search replaces that row: its
+  place and the selection stay. Send the whole item, not only the fields that changed. Its
+  `score` is ignored, and it does not count against the 20 rows, so a full list can be updated.
+- Without `"loading": true` the row is finished.
+- Equal ids inside one batch, and empty ids, stay separate rows; if several rows hold an `id`,
+  an update changes the first one. An update of a row that was dropped over the limit is dropped.
+
+When your search ends in any way (the final answer, an error, the deadline, a crash or exit),
+rows that are still loading stop loading and show their stand-in `subtitle`. Updates that arrive
+after the end, or for an earlier search, are dropped. So answer the request only after the last
+update, and if the slow part can take longer than the search deadline (1.5 s), raise `search_ms`
+in `[deadlines]` (section 3, at most 30 s). The wait must not outlive the search: watch the
+cancel, and give up on your own shortly before the deadline. In Rust call `sink.send` twice.
+
 ### 4.6 Settings, shutdown, deadlines
 
 `settings.changed` (notification): `{"values": { ... }}`, the new settings object of your section.
@@ -521,7 +560,7 @@ inside sane bounds):
 | `initialize`, first start of the plugin in this session | 15 s | Process killed. Reported as an initialize timeout, **not counted as a crash**. |
 | `initialize`, restart | 5 s | Process killed, counted as a crash. |
 | `action.invoke` accepted | 10 s | The action fails with a deadline error immediately. You get `$/cancelRequest` for it. If you still have not **answered** within a further `kill_grace` (500 ms), the process is **killed**. A reply inside the grace is ignored and the process lives. |
-| `search.query` | 1.5 s | You get `$/cancelRequest`; rows after the deadline are dropped. **No kill.** |
+| `search.query` | 1.5 s | You get `$/cancelRequest`; rows after the deadline are dropped, and rows still `loading` show their stand-in text (4.5). **No kill.** |
 | `shutdown` -> `exit` | 500 ms each stage | Killed. |
 
 So: answer `action.invoke` quickly with `{"ok":true}` and work in the background; never block the

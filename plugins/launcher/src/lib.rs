@@ -1,5 +1,6 @@
 //! Bundled app launcher plugin: indexes programs and answers `search.query` with ranked rows.
 
+pub mod bincount;
 pub mod cache;
 pub mod engine;
 pub mod index;

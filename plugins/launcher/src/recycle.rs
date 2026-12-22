@@ -25,13 +25,31 @@ pub struct Contents {
     pub bytes: u64,
 }
 
-/// A row to merge into the results.
+/// A row to merge into the results. Which rows there are depends on the text alone; what lies
+/// in the bin shows only in the [`subtitle`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct BinRow {
     pub key: &'static str,
     pub name: &'static str,
-    pub subtitle: String,
     pub score: f64,
+}
+
+/// The second line of a bin row; `None`: what lies in the bin is not known (yet).
+pub fn subtitle(key: &str, contents: Option<Contents>) -> String {
+    let nothing = contents.is_some_and(|c| c.items == 0);
+    if key == OPEN_KEY {
+        match contents {
+            Some(_) if nothing => "Nothing in it".to_owned(),
+            Some(c) => describe(c),
+            None => "Deleted files".to_owned(),
+        }
+    } else {
+        match contents {
+            Some(_) if nothing => "Nothing to delete".to_owned(),
+            Some(c) => format!("Permanently deletes {}", describe(c)),
+            None => "Permanently deletes everything in it".to_owned(),
+        }
+    }
 }
 
 pub struct RecycleBin {
@@ -69,15 +87,8 @@ impl RecycleBin {
         (key == OPEN_KEY).then(|| self.open[0].clone())
     }
 
-    /// The rows for `text`, best first. `contents` is asked only when the text names the bin;
-    /// `None` from it means Windows did not tell.
-    pub fn rows(
-        &self,
-        text: &str,
-        stats: &Stats,
-        now: u64,
-        contents: impl FnOnce() -> Option<Contents>,
-    ) -> Vec<BinRow> {
+    /// The rows for `text`, best first.
+    pub fn rows(&self, text: &str, stats: &Stats, now: u64) -> Vec<BinRow> {
         if text.trim().chars().count() < MIN_LETTERS {
             return Vec::new();
         }
@@ -92,36 +103,18 @@ impl RecycleBin {
         if open.is_none() && empty.is_none() {
             return Vec::new();
         }
-        let contents = contents();
-        let nothing = contents.is_some_and(|c| c.items == 0);
         let query = crate::text::norm(text.trim());
         let bonus = stats.bonus(OPEN_KEY, &query, now);
 
         let mut rows = Vec::new();
-        // With nothing to empty, the open row is the one that says so.
-        let open_score = match (open, empty) {
-            (Some(s), _) => Some(s + bonus),
-            (None, Some(s)) if nothing => Some(s - EMPTY_ONLY_PENALTY),
-            _ => None,
-        };
+        let open_score = open.map(|s| s + bonus);
         if let Some(score) = open_score {
-            let subtitle = match contents {
-                Some(c) if c.items == 0 => "Nothing in it".to_owned(),
-                Some(c) => describe(c),
-                None => "Deleted files".to_owned(),
-            };
-            rows.push(BinRow { key: OPEN_KEY, name: "Recycle Bin", subtitle, score });
+            rows.push(BinRow { key: OPEN_KEY, name: "Recycle Bin", score });
         }
-        if !nothing {
-            let subtitle = contents.map_or_else(
-                || "Permanently deletes everything in it".to_owned(),
-                |c| format!("Permanently deletes {}", describe(c)),
-            );
-            // Always right below the open row, so that a quick Enter never lands on it.
-            let score = open_score
-                .map_or_else(|| empty.unwrap_or_default() - EMPTY_ONLY_PENALTY, |s| s - 0.001);
-            rows.push(BinRow { key: EMPTY_KEY, name: "Empty Recycle Bin", subtitle, score });
-        }
+        // Always right below the open row, so that a quick Enter never lands on it.
+        let score = open_score
+            .map_or_else(|| empty.unwrap_or_default() - EMPTY_ONLY_PENALTY, |s| s - 0.001);
+        rows.push(BinRow { key: EMPTY_KEY, name: "Empty Recycle Bin", score });
         rows
     }
 }
@@ -298,11 +291,8 @@ mod win {
 mod tests {
     use super::*;
 
-    const FULL: Option<Contents> = Some(Contents { items: 139, bytes: 9_202_300_164 });
-    const NOTHING: Option<Contents> = Some(Contents { items: 0, bytes: 0 });
-
-    fn keys(text: &str, stats: &Stats, contents: Option<Contents>) -> Vec<&'static str> {
-        let rows = RecycleBin::default().rows(text, stats, 1_000_000, || contents);
+    fn keys(text: &str, stats: &Stats) -> Vec<&'static str> {
+        let rows = RecycleBin::default().rows(text, stats, 1_000_000);
         assert!(rows.windows(2).all(|w| w[0].score > w[1].score), "order for {text:?}");
         rows.iter().map(|r| r.key).collect()
     }
@@ -310,50 +300,35 @@ mod tests {
     #[test]
     fn names_of_the_bin_open_first_and_empty_second() {
         for text in ["bin", "Bin ", "recycle", "rec", "recycle bin", "trash", "корзина", "корз", "ишт", "rjhpbyf"] {
-            assert_eq!(keys(text, &Stats::default(), FULL), [OPEN_KEY, EMPTY_KEY], "{text:?}");
+            assert_eq!(keys(text, &Stats::default()), [OPEN_KEY, EMPTY_KEY], "{text:?}");
         }
     }
 
     #[test]
     fn words_for_emptying_show_only_that_row() {
         for text in ["empty", "empty bin", "clear", "clear trash", "очистить", "очистить корзину", "jxbcnbnm"] {
-            assert_eq!(keys(text, &Stats::default(), FULL), [EMPTY_KEY], "{text:?}");
+            assert_eq!(keys(text, &Stats::default()), [EMPTY_KEY], "{text:?}");
         }
     }
 
     #[test]
-    fn other_texts_show_nothing_and_do_not_ask_windows() {
+    fn other_texts_show_nothing() {
         for text in ["", "b", "bi", "ко", "bni", "tarsh", "emtpy", "ecce", "binary", "calc", "chrome"] {
-            let rows = RecycleBin::default()
-                .rows(text, &Stats::default(), 0, || panic!("asked for {text:?}"));
-            assert_eq!(rows, [], "{text:?}");
+            assert_eq!(keys(text, &Stats::default()), [""; 0], "{text:?}");
         }
-    }
-
-    #[test]
-    fn an_empty_bin_cannot_be_emptied() {
-        assert_eq!(keys("bin", &Stats::default(), NOTHING), [OPEN_KEY]);
-        assert_eq!(keys("очистить", &Stats::default(), NOTHING), [OPEN_KEY]);
-        let rows = RecycleBin::default().rows("bin", &Stats::default(), 0, || NOTHING);
-        assert_eq!(rows[0].subtitle, "Nothing in it");
-    }
-
-    #[test]
-    fn both_rows_stay_when_windows_does_not_tell() {
-        assert_eq!(keys("bin", &Stats::default(), None), [OPEN_KEY, EMPTY_KEY]);
     }
 
     #[test]
     fn history_lifts_both_rows_and_keeps_their_order() {
         let mut stats = Stats::default();
         stats.record(OPEN_KEY, "bin", 1_000_000);
-        assert_eq!(keys("bin", &stats, FULL), [OPEN_KEY, EMPTY_KEY]);
-        let row = |s: &Stats| RecycleBin::default().rows("bin", s, 1_000_000, || FULL)[0].score;
+        assert_eq!(keys("bin", &stats), [OPEN_KEY, EMPTY_KEY]);
+        let row = |s: &Stats| RecycleBin::default().rows("bin", s, 1_000_000)[0].score;
         assert!(row(&stats) > row(&Stats::default()) + 1000.0);
         // A mark for the row that empties (an edited history file) changes nothing.
         let mut stats = Stats::default();
         stats.record(EMPTY_KEY, "bin", 1_000_000);
-        assert_eq!(keys("bin", &stats, FULL), [OPEN_KEY, EMPTY_KEY]);
+        assert_eq!(keys("bin", &stats), [OPEN_KEY, EMPTY_KEY]);
     }
 
     #[test]
@@ -372,7 +347,17 @@ mod tests {
         assert_eq!(of(2, 1024), "2 items, 1.0 KB");
         assert_eq!(of(2, 1_048_575), "2 items, 1.0 MB");
         assert_eq!(of(2, 200 * 1024 * 1024), "2 items, 200 MB");
-        let rows = RecycleBin::default().rows("bin", &Stats::default(), 0, || FULL);
-        assert_eq!(rows[1].subtitle, "Permanently deletes 139 items, 8.6 GB");
+    }
+
+    #[test]
+    fn second_lines_of_the_rows() {
+        let full = Some(Contents { items: 139, bytes: 9_202_300_164 });
+        let nothing = Some(Contents { items: 0, bytes: 0 });
+        assert_eq!(subtitle(OPEN_KEY, full), "139 items, 8.6 GB");
+        assert_eq!(subtitle(EMPTY_KEY, full), "Permanently deletes 139 items, 8.6 GB");
+        assert_eq!(subtitle(OPEN_KEY, nothing), "Nothing in it");
+        assert_eq!(subtitle(EMPTY_KEY, nothing), "Nothing to delete");
+        assert_eq!(subtitle(OPEN_KEY, None), "Deleted files");
+        assert_eq!(subtitle(EMPTY_KEY, None), "Permanently deletes everything in it");
     }
 }

@@ -12,7 +12,7 @@ use haven_plugin_sdk::protocol::{
 };
 use haven_plugin_sdk::{CancelToken, Ctx, Plugin, SearchSink, ok};
 use launcher::cache;
-use launcher::engine::{Config, Engine};
+use launcher::engine::{Config, Engine, Row};
 use launcher::recycle;
 use serde_json::{Value, json};
 
@@ -91,29 +91,28 @@ fn search(
     cancel: &CancelToken,
 ) -> Result<(), RpcError> {
     let Some(engine) = ENGINE.get() else { return Ok(()) };
-    let rows = engine.search(&req.query, req.limit.clamp(1, 50) as usize);
-    if cancel.is_cancelled() {
-        return Ok(());
-    }
     let q = req.query.trim().to_lowercase();
-    let items = rows
-        .into_iter()
-        .map(|r| SearchItem {
-            action: action_of(&r.key, &q),
-            actions: variants_of(&r.key, &q),
-            id: r.key,
-            title: r.name,
-            subtitle: Some(r.subtitle),
-            icon: r.icon.map(|p| p.to_string_lossy().into_owned()),
-            score: r.score,
-            new: r.is_new,
-            copy_text: None,
-            fill_text: None,
-            loading: false,
-        })
-        .collect();
-    sink.send(items);
+    let limit = req.limit.clamp(1, 50) as usize;
+    engine.search_in_batches(&req.query, limit, &|| cancel.is_cancelled(), &mut |rows| {
+        sink.send(rows.into_iter().map(|r| item_of(r, &q)).collect());
+    });
     Ok(())
+}
+
+fn item_of(r: Row, q: &str) -> SearchItem {
+    SearchItem {
+        action: action_of(&r.key, q),
+        actions: variants_of(&r.key, q),
+        id: r.key,
+        title: r.name,
+        subtitle: Some(r.subtitle),
+        icon: r.icon.map(|p| p.to_string_lossy().into_owned()),
+        score: r.score,
+        new: r.is_new,
+        loading: r.loading,
+        copy_text: None,
+        fill_text: None,
+    }
 }
 
 #[cfg(windows)]
@@ -151,8 +150,14 @@ fn invoke(ctx: &Ctx, req: ActionInvokeParams, _cancel: &CancelToken) -> Result<V
         // Windows asks the user first, which can take any time: answer now, report later.
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            if let Err(msg) = empty_bin() {
-                ctx.toast_kind_nowait(&msg, haven_plugin_sdk::protocol::ToastKind::Error);
+            let done = match ENGINE.get() {
+                Some(engine) => engine.empty_bin(empty_bin),
+                None => empty_bin().map(|()| true),
+            };
+            match done {
+                Ok(true) => {}
+                Ok(false) => ctx.toast_nowait("The Recycle Bin is already empty"),
+                Err(msg) => ctx.toast_kind_nowait(&msg, haven_plugin_sdk::protocol::ToastKind::Error),
             }
         });
         return Ok(ok());

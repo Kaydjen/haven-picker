@@ -14,6 +14,10 @@ args = []
 
 [search]
 
+# A search for the Recycle Bin waits for Windows to count it.
+[deadlines]
+search_ms = 12000
+
 [[settings]]
 key = "folders"
 type = "string"
