@@ -1429,6 +1429,8 @@ mod tests {
             finder: Arc::new(f.clone()),
             vsync: Arc::new(|| {}),
             set_raw_factor: Arc::new(|_| {}),
+            set_hook_suspended: Arc::new(|_| {}),
+            refresh_hotkey_hook: Arc::new(|| {}),
             system_animations: || true,
             fonts_dir: windir.join("Fonts"),
             rebuild: None,

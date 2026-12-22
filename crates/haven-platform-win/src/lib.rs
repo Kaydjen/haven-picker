@@ -14,6 +14,7 @@
 pub mod cmdline;
 pub mod fullscreen;
 pub mod hookcore;
+mod hotkeyhook;
 pub mod keymap;
 
 #[cfg(windows)]

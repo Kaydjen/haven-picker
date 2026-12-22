@@ -75,13 +75,15 @@ impl WinPlatform {
     /// added right away.
     pub fn new() -> PlatformResult<Self> {
         let shared = Shared::new();
+        let keys = Arc::new(WinKeyCapture::new(&shared)?);
+        let hotkeys = Arc::new(WinHotkeys::new(&shared, Arc::clone(&keys))?);
         Ok(Self {
             shared: Arc::clone(&shared),
             info: Arc::new(WinInfo {
                 shared: Arc::clone(&shared),
             }),
-            hotkeys: Arc::new(WinHotkeys::new(&shared)?),
-            keys: Arc::new(WinKeyCapture::new(&shared)?),
+            hotkeys,
+            keys,
             mouse: Arc::new(WinMouseHook::new(&shared)?),
             pointer: Arc::new(WinPointer::new(&shared)?),
             overlay: Arc::new(WinOverlay::new(&shared)?),

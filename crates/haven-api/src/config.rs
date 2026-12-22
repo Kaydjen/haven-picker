@@ -230,12 +230,20 @@ pub enum TypingMode {
     Off,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HookHotkeysMode {
+    On,
+    Off,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppRule {
     pub exclusive: Option<ExclusiveMode>,
     pub pointer: Option<PointerMode>,
     pub typing: Option<TypingMode>,
+    pub hook_hotkeys: Option<HookHotkeysMode>,
 }
 
 /// Hotkey of the direct search (the field without the wheel).

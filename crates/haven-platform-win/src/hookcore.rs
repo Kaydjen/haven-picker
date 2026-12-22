@@ -24,7 +24,7 @@ pub struct RawKey {
 
 /// What the hook callback needs from the outside world.
 pub trait HookEnv {
-    fn in_chord(&self, vk: u32) -> bool;
+    fn in_chord(&self, vk: u32, mods: Mods) -> bool;
     /// Text of a key with the foreground layout, `None` for dead keys and control characters.
     fn translate(&self, vk: u32, scan: u32, mods: Mods) -> Option<String>;
     fn now(&self) -> Stamp;
@@ -98,7 +98,7 @@ impl HookCore {
                 self.down_at_arm.swap_remove(i);
                 return PASS;
             }
-            if was_tap && mode != FilterMode::Off && !env.in_chord(vk) {
+            if was_tap && mode != FilterMode::Off && !env.in_chord(vk, Mods::default()) {
                 return Outcome {
                     verdict: self.tracker.on_up(vk),
                     event: Some(KeyEvent {
@@ -131,7 +131,7 @@ impl HookCore {
         if mods.ctrl && (0x41..=0x5A).contains(&vk) {
             name = KeyName::Letter(char::from(vk as u8).to_ascii_lowercase());
         }
-        let in_chord = env.in_chord(vk);
+        let in_chord = env.in_chord(vk, mods);
         let down_at_arm = self.down_at_arm.contains(&vk);
         let digit = match vk {
             0x30..=0x39 => Some((vk - 0x30) as u8),
@@ -201,12 +201,21 @@ mod tests {
     use haven_api::filter_key;
 
     struct Env {
-        chord: Vec<u32>,
+        chord: crate::keymap::Chord,
+        mod_vks: Vec<u32>,
     }
 
     impl HookEnv for Env {
-        fn in_chord(&self, vk: u32) -> bool {
-            self.chord.contains(&vk)
+        fn in_chord(&self, vk: u32, mods: Mods) -> bool {
+            if is_modifier_vk(vk) {
+                self.mod_vks.contains(&vk)
+            } else {
+                vk == self.chord.key
+                    && mods.ctrl == self.chord.mods.ctrl
+                    && mods.alt == self.chord.mods.alt
+                    && mods.shift == self.chord.mods.shift
+                    && mods.win == self.chord.mods.win
+            }
         }
         fn translate(&self, vk: u32, _scan: u32, mods: Mods) -> Option<String> {
             let c = char::from_u32(vk)?.to_ascii_lowercase();
@@ -243,7 +252,14 @@ mod tests {
         (
             HookCore::new(filter_key, held),
             Env {
-                chord: vec![0x7A, VK_LCONTROL],
+                chord: crate::keymap::Chord {
+                    key: 0x7A,
+                    mods: crate::keymap::ChordMods {
+                        ctrl: true,
+                        ..crate::keymap::ChordMods::default()
+                    },
+                },
+                mod_vks: vec![VK_LCONTROL],
             },
         )
     }
@@ -288,8 +304,35 @@ mod tests {
     #[test]
     fn chord_keys_pass_without_an_event() {
         let (mut c, e) = core(vec![]);
+        assert_eq!(c.process(STICKY, down(VK_LCONTROL), &e), PASS);
         let o = c.process(STICKY, down(0x7A), &e);
         assert_eq!(o, Outcome { verdict: Verdict::Pass, event: None });
+    }
+
+    #[test]
+    fn win_d_active_chord_allows_typing_bare_and_shifted_d_in_search() {
+        let mut c = HookCore::new(filter_key, vec![]);
+        let e = Env {
+            chord: crate::keymap::Chord {
+                key: 0x44,
+                mods: crate::keymap::ChordMods {
+                    win: true,
+                    ..crate::keymap::ChordMods::default()
+                },
+            },
+            mod_vks: vec![VK_LWIN, VK_RWIN],
+        };
+        let bare = c.process(FilterMode::Search, down(0x44), &e);
+        assert_eq!(bare.verdict, Verdict::Swallow);
+        assert_eq!(bare.event.unwrap().key, Key::Text("d".into()));
+        c.process(FilterMode::Search, up(0x44), &e);
+
+        c.process(FilterMode::Search, down(VK_LSHIFT), &e);
+        let shifted = c.process(FilterMode::Search, down(0x44), &e);
+        assert_eq!(shifted.verdict, Verdict::Swallow);
+        assert_eq!(shifted.event.unwrap().key, Key::Text("D".into()));
+        c.process(FilterMode::Search, up(0x44), &e);
+        c.process(FilterMode::Search, up(VK_LSHIFT), &e);
     }
 
     #[test]

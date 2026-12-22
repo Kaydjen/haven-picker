@@ -56,6 +56,8 @@ pub fn backend(f: &FakePlatform) -> Backend {
         finder: Arc::new(f.clone()),
         vsync: Arc::new(|| thread::sleep(Duration::from_millis(8))),
         set_raw_factor: Arc::new(|_| {}),
+        set_hook_suspended: Arc::new(|_| {}),
+        refresh_hotkey_hook: Arc::new(|| {}),
         system_animations: || true,
         fonts_dir: windir.join("Fonts"),
         rebuild: None,
@@ -102,8 +104,25 @@ impl Harness {
         Self::start_saved(config, None, setup)
     }
 
+    /// Like `start`, allowing the caller to customize the `Backend` before `Owner` starts.
+    pub fn start_with_backend(
+        config: &str,
+        customize: impl FnOnce(&FakePlatform, &mut Backend),
+    ) -> Self {
+        Self::start_inner(config, None, |_| {}, customize)
+    }
+
     /// Like `start_with`, with a `state/fields.toml` left by an earlier run.
     pub fn start_saved(config: &str, fields: Option<&str>, setup: impl FnOnce(&FakePlatform)) -> Self {
+        Self::start_inner(config, fields, setup, |_, _| {})
+    }
+
+    fn start_inner(
+        config: &str,
+        fields: Option<&str>,
+        setup: impl FnOnce(&FakePlatform),
+        customize: impl FnOnce(&FakePlatform, &mut Backend),
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("config.toml"), config).unwrap();
         if let Some(f) = fields {
@@ -132,7 +151,8 @@ impl Harness {
         options.prestart_delay = Duration::from_secs(3600);
         options.note_time = Duration::from_millis(1500);
         options.cursor_refresh = Duration::from_millis(50);
-        let b = backend(&fake);
+        let mut b = backend(&fake);
+        customize(&fake, &mut b);
         let thread = thread::spawn(move || run_with(&options, b));
         let h = Self {
             fake,

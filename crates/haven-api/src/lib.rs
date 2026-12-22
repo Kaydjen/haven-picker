@@ -21,7 +21,7 @@ pub mod view;
 
 pub use action::{ActionSpec, Builtin, IfRunning, RunAction, ShellKind, StdoutMode, WindowMode};
 pub use config::{
-    AppRule, CALC_PLUGIN, CONFIG_VERSION, Config, DEFAULT_DIRECT_HOTKEY, DIRECT_SEARCH_MENU, DEFAULT_LAUNCH_AT, DEFAULT_MAX_ROWS, LAUNCHER_PLUGIN, SearchConfig, ExclusiveMode, FixedPosition, MAX_SLOTS, MAX_SUBMENU_DEPTH,
+    AppRule, CALC_PLUGIN, CONFIG_VERSION, Config, DEFAULT_DIRECT_HOTKEY, DIRECT_SEARCH_MENU, DEFAULT_LAUNCH_AT, DEFAULT_MAX_ROWS, HookHotkeysMode, LAUNCHER_PLUGIN, SearchConfig, ExclusiveMode, FixedPosition, MAX_SLOTS, MAX_SUBMENU_DEPTH,
     MIN_SLOTS, Menu, PluginEntry, PluginsConfig, PointerMode, PointerSource, Position, SameHotkey,
     Slot, Tuning, TypingMode,
 };

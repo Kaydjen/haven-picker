@@ -91,7 +91,8 @@ fn env_watch_starts_and_stops() {
 #[test]
 fn hotkey_host_accepts_an_empty_set() {
     let shared = Shared::new();
-    let h = WinHotkeys::new(&shared).unwrap();
+    let keys = std::sync::Arc::new(WinKeyCapture::new(&shared).unwrap());
+    let h = WinHotkeys::new(&shared, keys).unwrap();
     let none = h.set(&[]).unwrap();
     assert!(none.is_empty());
     assert!(shared.chords().is_empty());

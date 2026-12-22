@@ -11,8 +11,8 @@ use windows_sys::Win32::System::RemoteDesktop::{
 };
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT,
-    WINEVENT_SKIPOWNPROCESS, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    DestroyWindow, EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_FOREGROUND, GetForegroundWindow,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_DISPLAYCHANGE, WM_DPICHANGED,
 };
 
 use crate::displays::list_monitors;
@@ -68,6 +68,10 @@ impl Handler for State {
                 self.hooks.push(h);
             }
         }
+        // SAFETY: plain query.
+        let exclusive = info_for(unsafe { GetForegroundWindow() })
+            .is_some_and(|info| info.fullscreen == haven_api::FullscreenKind::Exclusive);
+        self.shared.set_exclusive_fullscreen(exclusive);
         Ok(())
     }
 
@@ -89,6 +93,9 @@ impl Handler for State {
         match event {
             EVENT_SYSTEM_FOREGROUND => {
                 if let Some(info) = info_for(hwnd) {
+                    self.shared.set_exclusive_fullscreen(
+                        info.fullscreen == haven_api::FullscreenKind::Exclusive,
+                    );
                     self.emit(EnvEvent::ForegroundChanged(info));
                 }
             }

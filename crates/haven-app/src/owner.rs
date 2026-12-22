@@ -145,6 +145,8 @@ pub struct Owner {
     last_tray: Option<haven_api::TrayStatus>,
     /// The pinned windows are hidden because the foreground app is in exclusive fullscreen.
     pinned_hidden: bool,
+    /// Fallback hotkey hook is suspended for the active foreground app (`hook_hotkeys = "off"`).
+    hook_suspended: bool,
     trace: Arc<Trace>,
 }
 
@@ -240,6 +242,7 @@ impl Owner {
             stopping: false,
             last_tray: None,
             pinned_hidden: false,
+            hook_suspended: false,
             trace,
         })
     }
@@ -416,6 +419,7 @@ impl Owner {
             Msg::Context(c) => {
                 if c.foreground.is_some() {
                     self.foreground.clone_from(&c.foreground);
+                    self.sync_hook_suspended();
                 }
                 if c.monitors.is_some() {
                     // a display changed: other DPIs may be needed
@@ -438,6 +442,15 @@ impl Owner {
                     self.pinned_hidden = blind;
                     self.render.send(RenderCmd::PinnedHidden(blind));
                 }
+                self.foreground = Some(info.clone());
+                self.sync_hook_suspended();
+                false
+            }
+            Msg::Platform(PlatformEvent::Env {
+                event: haven_api::EnvEvent::DesktopSwitch,
+                ..
+            }) => {
+                (self.backend.get().refresh_hotkey_hook)();
                 false
             }
             Msg::Platform(PlatformEvent::Ui { event, at }) => self.ui_event(event, *at),
@@ -617,6 +630,7 @@ impl Owner {
         let cfg = Arc::clone(self.state.config());
         self.state.set_raw_scale(cfg.tuning.raw_scale);
         (b.set_raw_factor)(cfg.tuning.raw_scale);
+        self.sync_hook_suspended();
         self.render.send(RenderCmd::Settings {
             reduce_motion: cfg.tuning.reduce_motion,
             flash_ms: cfg.tuning.flash_ms,
@@ -1423,7 +1437,17 @@ impl Owner {
         };
         self.queue.push_back(msg);
         self.drain();
+        self.sync_hook_suspended();
         self.rescan_plugins();
+    }
+
+    fn sync_hook_suspended(&mut self) {
+        let exe = self.foreground.as_ref().map(|f| f.exe.as_str());
+        let want = should_suspend_hooks(self.state.config(), exe);
+        if want != self.hook_suspended {
+            self.hook_suspended = want;
+            (self.backend.get().set_hook_suspended)(want);
+        }
     }
 
     // ---- the pipe ----
@@ -1539,7 +1563,8 @@ impl Owner {
                 new.attach_all(&self.sink);
                 self.backend.replace(new.clone());
                 match name {
-                    "haven-hotkeys" => {
+                    "haven-hotkeys" | "haven-keys" => {
+                        (new.set_hook_suspended)(self.hook_suspended);
                         if let Err(e) = new.hotkeys.set(&self.hotkeys) {
                             tracing::warn!(target: "effect", "hotkeys not registered again: {e}");
                         }
@@ -1604,5 +1629,47 @@ fn fail_on_purpose(fault: Fault) {
 fn follow_system_motion(cfg: &mut Config, b: &Backend) {
     if cfg.tuning.animations == haven_api::config::Animations::Auto && !(b.system_animations)() {
         cfg.tuning.reduce_motion = true;
+    }
+}
+
+fn should_suspend_hooks(cfg: &Config, exe: Option<&str>) -> bool {
+    let Some(exe) = exe else {
+        return false;
+    };
+    cfg.apps
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(exe))
+        .and_then(|(_, rule)| rule.hook_hotkeys)
+        == Some(haven_api::HookHotkeysMode::Off)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use haven_api::{AppRule, HookHotkeysMode};
+
+    #[test]
+    fn should_suspend_hooks_matches_case_insensitively() {
+        let mut cfg = Config::default();
+        cfg.apps.insert(
+            "Valorant.exe".to_owned(),
+            AppRule {
+                hook_hotkeys: Some(HookHotkeysMode::Off),
+                ..AppRule::default()
+            },
+        );
+        cfg.apps.insert(
+            "Code.exe".to_owned(),
+            AppRule {
+                hook_hotkeys: Some(HookHotkeysMode::On),
+                ..AppRule::default()
+            },
+        );
+
+        assert!(!should_suspend_hooks(&cfg, None));
+        assert!(should_suspend_hooks(&cfg, Some("valorant.exe")));
+        assert!(should_suspend_hooks(&cfg, Some("VALORANT.EXE")));
+        assert!(!should_suspend_hooks(&cfg, Some("code.exe")));
+        assert!(!should_suspend_hooks(&cfg, Some("notepad.exe")));
     }
 }

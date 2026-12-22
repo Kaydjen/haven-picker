@@ -51,7 +51,7 @@ pub const SLOT: &[&str] = &[
     "action",
 ];
 /// Keys accepted in this table.
-pub const APP: &[&str] = &["exclusive", "pointer", "typing"];
+pub const APP: &[&str] = &["exclusive", "pointer", "typing", "hook_hotkeys"];
 
 /// Keys accepted in an action of this `type`.
 pub fn action_keys(kind: &str) -> &'static [&'static str] {

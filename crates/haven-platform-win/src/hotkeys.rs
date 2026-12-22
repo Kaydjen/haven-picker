@@ -1,5 +1,6 @@
-//! `HotkeyHost`: `RegisterHotKey` on an input thread, release by polling `GetAsyncKeyState`
-//! every 4 ms, only while a hotkey is held.
+//! `HotkeyHost`: hybrid `RegisterHotKey` on an input thread (release by polling
+//! `GetAsyncKeyState` every 4 ms while held) with `WH_KEYBOARD_LL` fallback via `WinKeyCapture`
+//! when `RegisterHotKey` returns `ERROR_HOTKEY_ALREADY_REGISTERED` (`1409`).
 
 use std::sync::Arc;
 
@@ -14,7 +15,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyWindow, WM_HOTKEY};
 
 use crate::host::{Handler, LoopThread, create_message_window, register_class};
-use crate::keymap::{Chord, hotkey_chord};
+use crate::keyboard::WinKeyCapture;
+use crate::keymap::{Chord, hotkey_chord, is_os_protected_chord};
 use crate::shared::{Shared, chord_held};
 use crate::util::{SinkCell, last_error};
 
@@ -22,8 +24,21 @@ use crate::util::{SinkCell, last_error};
 const POLL_MS: u32 = 4;
 const ERROR_HOTKEY_ALREADY_REGISTERED: &str = "1409";
 
-struct Reg {
-    id: i32,
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RegError {
+    AlreadyRegistered,
+    Other(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BindingKind {
+    Reg(i32),
+    Hook,
+}
+
+#[derive(Debug, Clone)]
+struct Binding {
+    kind: BindingKind,
     menu: MenuId,
     chord: Chord,
 }
@@ -35,11 +50,12 @@ struct Held {
 
 struct State {
     hwnd: HWND,
-    regs: Vec<Reg>,
+    bindings: Vec<Binding>,
     next_id: i32,
     held: Option<Held>,
     sink: Arc<SinkCell>,
     shared: Arc<Shared>,
+    keys: Arc<WinKeyCapture>,
 }
 
 fn mod_flags(c: Chord) -> u32 {
@@ -70,7 +86,11 @@ impl State {
 
     fn on_hotkey(&mut self, id: i32) {
         tracing::debug!(target: "hotkey", "WM_HOTKEY id={id} at={:?}", self.shared.clock.now());
-        let Some(reg) = self.regs.iter().find(|r| r.id == id) else {
+        let Some(reg) = self
+            .bindings
+            .iter()
+            .find(|r| matches!(r.kind, BindingKind::Reg(rid) if rid == id))
+        else {
             tracing::debug!(target: "hotkey", "WM_HOTKEY id={id}: no such registration");
             return;
         };
@@ -91,8 +111,8 @@ impl State {
     fn set(&mut self, bindings: &[HotkeyBinding]) -> Vec<BindingFailure> {
         let hwnd = self.hwnd;
         let mut next_id = self.next_id;
-        let (regs, failures) = rebind(
-            std::mem::take(&mut self.regs),
+        let (next, mut failures) = rebind(
+            std::mem::take(&mut self.bindings),
             bindings,
             |chord| {
                 let id = next_id;
@@ -103,9 +123,9 @@ impl State {
                 } else {
                     let e = last_error("RegisterHotKey");
                     Err(if e.detail.ends_with(ERROR_HOTKEY_ALREADY_REGISTERED) {
-                        "already used by another program".to_owned()
+                        RegError::AlreadyRegistered
                     } else {
-                        e.detail
+                        RegError::Other(e.detail)
                     })
                 }
             },
@@ -115,34 +135,56 @@ impl State {
             },
         );
         self.next_id = next_id;
-        self.regs = regs;
-        if self
-            .held
-            .as_ref()
-            .is_some_and(|h| !self.regs.iter().any(|r| r.chord == h.chord))
-        {
+        self.bindings = next;
+        if self.held.as_ref().is_some_and(|h| {
+            !self
+                .bindings
+                .iter()
+                .any(|r| matches!(r.kind, BindingKind::Reg(_)) && r.chord == h.chord)
+        }) {
             self.held = None;
         }
+        let hook_list: Vec<(MenuId, Chord)> = self
+            .bindings
+            .iter()
+            .filter(|b| matches!(b.kind, BindingKind::Hook))
+            .map(|b| (b.menu.clone(), b.chord))
+            .collect();
+        if let Err(e) = self.keys.set_fallback_hotkeys(hook_list) {
+            tracing::warn!(target: "hotkey", "fallback hotkeys failed: {e}");
+            for b in self
+                .bindings
+                .iter()
+                .filter(|b| matches!(b.kind, BindingKind::Hook))
+            {
+                failures.push(BindingFailure {
+                    menu: b.menu.clone(),
+                    reason: format!("fallback keyboard hook failed: {e}"),
+                });
+            }
+        }
         self.shared
-            .set_chords(self.regs.iter().map(|r| r.chord).collect());
+            .set_chords(self.bindings.iter().map(|b| b.chord).collect());
         failures
     }
 }
 
-/// Computes the new registrations. New combinations are registered first; a combination that is
-/// already held is kept as it is. A binding whose new combination cannot be registered keeps the
-/// old combination of that menu (and is reported), so a typo in the config never leaves a menu
-/// without a hotkey. Pure apart from the two callbacks, so the rule is tested without the OS.
+/// Computes the new bindings (`RegisterHotKey` or fallback `WH_KEYBOARD_LL` hook).
+/// New combinations are registered first; a combination that is already held is kept as it is.
+/// `AlreadyRegistered` routes to `BindingKind::Hook` unless it is an OS-protected shortcut.
+/// A binding whose new combination fails keeps the old combination of that menu (and is reported),
+/// so a typo or OS-protected shortcut never leaves a menu without a hotkey. Pure apart from the
+/// two callbacks, so the rule is tested without the OS.
 fn rebind(
-    old: Vec<Reg>,
+    old: Vec<Binding>,
     bindings: &[HotkeyBinding],
-    mut register: impl FnMut(Chord) -> Result<i32, String>,
+    mut register: impl FnMut(Chord) -> Result<i32, RegError>,
     mut unregister: impl FnMut(i32),
-) -> (Vec<Reg>, Vec<BindingFailure>) {
+) -> (Vec<Binding>, Vec<BindingFailure>) {
     let mut old = old;
     let mut failures = Vec::new();
     let mut failed_menus: Vec<MenuId> = Vec::new();
-    let mut next: Vec<Reg> = Vec::new();
+    let mut next: Vec<Binding> = Vec::new();
     for b in bindings {
         let mut fail = |reason: String| {
             failures.push(BindingFailure {
@@ -166,12 +208,26 @@ fn rebind(
             continue;
         }
         match register(chord) {
-            Ok(id) => next.push(Reg {
-                id,
+            Ok(id) => next.push(Binding {
+                kind: BindingKind::Reg(id),
                 menu: b.menu.clone(),
                 chord,
             }),
-            Err(why) => fail(format!("`{}` {why}", b.hotkey)),
+            Err(RegError::AlreadyRegistered) => {
+                if is_os_protected_chord(chord) {
+                    fail(format!(
+                        "`{}` cannot override Windows security shortcut",
+                        b.hotkey
+                    ));
+                } else {
+                    next.push(Binding {
+                        kind: BindingKind::Hook,
+                        menu: b.menu.clone(),
+                        chord,
+                    });
+                }
+            }
+            Err(RegError::Other(why)) => fail(format!("`{}` {why}", b.hotkey)),
         }
     }
     for menu in failed_menus {
@@ -183,7 +239,9 @@ fn rebind(
         }
     }
     for gone in old {
-        unregister(gone.id);
+        if let BindingKind::Reg(id) = gone.kind {
+            unregister(id);
+        }
     }
     (next, failures)
 }
@@ -220,10 +278,13 @@ impl Handler for State {
 
 impl Drop for State {
     fn drop(&mut self) {
-        for r in self.regs.drain(..) {
-            // SAFETY: unregisters an id this thread registered.
-            unsafe { UnregisterHotKey(self.hwnd, r.id) };
+        for b in self.bindings.drain(..) {
+            if let BindingKind::Reg(id) = b.kind {
+                // SAFETY: unregisters an id this thread registered.
+                unsafe { UnregisterHotKey(self.hwnd, id) };
+            }
         }
+        let _ = self.keys.set_fallback_hotkeys(Vec::new());
         if !self.hwnd.is_null() {
             // SAFETY: the window belongs to this thread.
             unsafe { DestroyWindow(self.hwnd) };
@@ -239,18 +300,19 @@ pub struct WinHotkeys {
 }
 
 impl WinHotkeys {
-    pub fn new(shared: &Arc<Shared>) -> PlatformResult<Self> {
+    pub fn new(shared: &Arc<Shared>, keys: Arc<WinKeyCapture>) -> PlatformResult<Self> {
         let sink = Arc::new(SinkCell::default());
         let st = Arc::clone(shared);
         let sk = Arc::clone(&sink);
         let thread = LoopThread::spawn("haven-hotkeys", Arc::clone(&sink), shared.clock(), move || {
             State {
                 hwnd: std::ptr::null_mut(),
-                regs: Vec::new(),
+                bindings: Vec::new(),
                 next_id: 1,
                 held: None,
                 sink: sk,
                 shared: st,
+                keys,
             }
         })?;
         Ok(Self { thread, sink })
@@ -282,9 +344,17 @@ mod tests {
         }
     }
 
-    fn reg(id: i32, menu: &str, hotkey: &str) -> Reg {
-        Reg {
-            id,
+    fn reg(id: i32, menu: &str, hotkey: &str) -> Binding {
+        Binding {
+            kind: BindingKind::Reg(id),
+            menu: menu.into(),
+            chord: hotkey_chord(&hotkey.parse().unwrap()).unwrap(),
+        }
+    }
+
+    fn hook_binding(menu: &str, hotkey: &str) -> Binding {
+        Binding {
+            kind: BindingKind::Hook,
             menu: menu.into(),
             chord: hotkey_chord(&hotkey.parse().unwrap()).unwrap(),
         }
@@ -305,7 +375,7 @@ mod tests {
         );
         assert_eq!(failures, Vec::new());
         assert_eq!(regs.len(), 1);
-        assert_eq!(regs[0].id, 2);
+        assert_eq!(regs[0].kind, BindingKind::Reg(2));
         assert_eq!(freed, vec![1]);
     }
 
@@ -315,14 +385,14 @@ mod tests {
         let (regs, failures) = rebind(
             vec![reg(1, "main", "Ctrl+Alt+Space")],
             &[binding("main", "Ctrl+Alt+F9")],
-            |_| Err("already used by another program".to_owned()),
+            |_| Err(RegError::Other("failed".to_owned())),
             |id| freed.push(id),
         );
         assert_eq!(failures.len(), 1);
         assert_eq!(failures[0].menu, MenuId::from("main"));
-        assert!(failures[0].reason.contains("already used"));
+        assert!(failures[0].reason.contains("failed"));
         assert_eq!(regs.len(), 1, "the old binding survives");
-        assert_eq!(regs[0].id, 1);
+        assert_eq!(regs[0].kind, BindingKind::Reg(1));
         assert_eq!(freed, Vec::new());
     }
 
@@ -352,7 +422,7 @@ mod tests {
             |_| panic!("must not unregister"),
         );
         assert_eq!(failures, Vec::new());
-        assert_eq!(regs[0].id, 1);
+        assert_eq!(regs[0].kind, BindingKind::Reg(1));
     }
 
     #[test]
@@ -384,5 +454,90 @@ mod tests {
         );
         assert_eq!(regs.len(), 1);
         assert_eq!(freed, vec![2]);
+    }
+
+    #[test]
+    fn error_1409_routes_to_hook_fallback() {
+        let (bindings, failures) = rebind(
+            Vec::new(),
+            &[binding("main", "Win+D")],
+            |_| Err(RegError::AlreadyRegistered),
+            |_| panic!("must not unregister"),
+        );
+        assert_eq!(failures, Vec::new());
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(bindings[0].menu, MenuId::from("main"));
+        assert_eq!(bindings[0].kind, BindingKind::Hook);
+    }
+
+    #[test]
+    fn os_protected_shortcuts_fail_on_1409_and_preserve_old_binding() {
+        for shortcut in ["Win+L", "Ctrl+Alt+Delete"] {
+            let mut freed = Vec::new();
+            let (bindings, failures) = rebind(
+                vec![reg(5, "main", "Ctrl+Alt+Space")],
+                &[binding("main", shortcut)],
+                |_| Err(RegError::AlreadyRegistered),
+                |id| freed.push(id),
+            );
+            assert_eq!(failures.len(), 1, "{shortcut}");
+            assert!(
+                failures[0]
+                    .reason
+                    .contains("cannot override Windows security shortcut"),
+                "{shortcut}: {:?}",
+                failures[0]
+            );
+            assert_eq!(bindings.len(), 1);
+            assert_eq!(bindings[0].kind, BindingKind::Reg(5));
+            assert_eq!(freed, Vec::new());
+        }
+    }
+
+    #[test]
+    fn other_error_preserves_old_hook_binding_on_reload() {
+        let (bindings, failures) = rebind(
+            vec![hook_binding("main", "Win+D")],
+            &[binding("main", "Ctrl+Alt+F9")],
+            |_| Err(RegError::Other("unexpected error".to_owned())),
+            |_| panic!("must not unregister hook binding"),
+        );
+        assert_eq!(failures.len(), 1);
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(bindings[0].kind, BindingKind::Hook);
+        assert_eq!(
+            bindings[0].chord,
+            hotkey_chord(&"Win+D".parse().unwrap()).unwrap()
+        );
+    }
+
+    #[test]
+    fn unchanged_hook_binding_is_not_re_registered() {
+        let (bindings, failures) = rebind(
+            vec![hook_binding("main", "Win+D")],
+            &[binding("main", "Win+D")],
+            |_| panic!("must not register"),
+            |_| panic!("must not unregister"),
+        );
+        assert_eq!(failures, Vec::new());
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(bindings[0].kind, BindingKind::Hook);
+    }
+
+    #[test]
+    fn removing_a_hook_menu_removes_it_from_hook_list() {
+        let (bindings, failures) = rebind(
+            vec![hook_binding("a", "Win+D"), hook_binding("b", "Win+E")],
+            &[binding("a", "Win+D")],
+            |_| panic!("must not register"),
+            |_| panic!("must not unregister hook binding"),
+        );
+        assert_eq!(failures, Vec::new());
+        let hooks: Vec<_> = bindings
+            .iter()
+            .filter(|b| b.kind == BindingKind::Hook)
+            .map(|b| b.menu.clone())
+            .collect();
+        assert_eq!(hooks, vec![MenuId::from("a")]);
     }
 }

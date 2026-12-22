@@ -147,7 +147,8 @@ fn overlay_levels_and_panel() {
 fn hotkey_press_and_release_are_reported() {
     common::assert_dwm_healthy();
     let shared = Shared::new();
-    let h = WinHotkeys::new(&shared).unwrap();
+    let keys = std::sync::Arc::new(haven_platform_win::WinKeyCapture::new(&shared).unwrap());
+    let h = WinHotkeys::new(&shared, keys).unwrap();
     let (sink, rx) = common::sink();
     h.attach(sink);
     let binding = HotkeyBinding {
@@ -305,4 +306,180 @@ fn env_watch_reports_a_foreground_change_when_one_happens() {
     eprintln!("foreground change seen: {seen:?}");
     w.stop();
     let _ = Arc::new(());
+}
+
+fn foreground_class() -> String {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow};
+    let mut buf = [0u16; 128];
+    // SAFETY: plain queries into a local buffer.
+    let n = unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() {
+            return String::new();
+        }
+        GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32)
+    };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+fn is_shell_takeover(class: &str) -> bool {
+    matches!(
+        class,
+        "Progman"
+            | "WorkerW"
+            | "Windows.UI.Core.CoreWindow"
+            | "SearchHost"
+            | "XamlExplorerHostIslandWindow"
+    )
+}
+
+#[test]
+#[ignore = "visible: intercepts Win+D via fallback hook and verifies no Start menu or Show Desktop"]
+fn reserved_hotkey_win_d_fallback_and_suspension() {
+    const VK_LWIN: u32 = 0x5B;
+    const VK_D: u32 = 0x44;
+
+    common::assert_dwm_healthy();
+    let shared = Shared::new();
+    let keys = Arc::new(WinKeyCapture::new(&shared).unwrap());
+    let h = WinHotkeys::new(&shared, Arc::clone(&keys)).unwrap();
+    let (sink, rx) = common::sink();
+    let sink: Arc<dyn haven_api::Sink> = sink;
+    keys.attach(Arc::clone(&sink));
+    h.attach(sink);
+
+    // Protected Windows shortcuts must be refused cleanly.
+    let protected = h
+        .set(&[
+            HotkeyBinding {
+                menu: MenuId::new("lock"),
+                hotkey: "Win+L".parse::<Hotkey>().unwrap(),
+            },
+            HotkeyBinding {
+                menu: MenuId::new("sas"),
+                hotkey: "Ctrl+Alt+Delete".parse::<Hotkey>().unwrap(),
+            },
+        ])
+        .unwrap();
+    assert_eq!(protected.len(), 2, "{protected:?}");
+    for f in &protected {
+        assert!(
+            f.reason.contains("cannot override Windows security shortcut"),
+            "unexpected failure: {f:?}"
+        );
+    }
+
+    // Bind Win+D via fallback hook.
+    let win_d = HotkeyBinding {
+        menu: MenuId::new("search"),
+        hotkey: "Win+D".parse::<Hotkey>().unwrap(),
+    };
+    let failures = h.set(std::slice::from_ref(&win_d)).unwrap();
+    assert!(failures.is_empty(), "{failures:?}");
+    std::thread::sleep(Duration::from_millis(50));
+
+    let before = foreground_class();
+    let _guard = KeyGuard(vec![VK_D, VK_LWIN]);
+
+    // Subtest A: fast tap Win+D (D up before LWin up).
+    raw_key(VK_LWIN, false);
+    std::thread::sleep(Duration::from_millis(15));
+    raw_key(VK_D, false);
+    std::thread::sleep(Duration::from_millis(15));
+    raw_key(VK_D, true);
+    std::thread::sleep(Duration::from_millis(15));
+    raw_key(VK_LWIN, true);
+
+    let p = common::wait_for(&rx, 500, |e| match e {
+        PlatformEvent::Hotkey(ev) if ev.menu.as_str() == "search" && ev.edge == HotkeyEdge::Pressed => {
+            Some(())
+        }
+        _ => None,
+    });
+    let r = common::wait_for(&rx, 500, |e| match e {
+        PlatformEvent::Hotkey(ev) if ev.menu.as_str() == "search" && ev.edge == HotkeyEdge::Released => {
+            Some(())
+        }
+        _ => None,
+    });
+    assert!(p.is_some(), "Subtest A: no Pressed event");
+    assert!(r.is_some(), "Subtest A: no Released event");
+    std::thread::sleep(Duration::from_millis(150));
+    let after_a = foreground_class();
+    eprintln!("Subtest A foreground: before={before:?} after={after_a:?}");
+    assert!(
+        !is_shell_takeover(&after_a) || after_a == before,
+        "Subtest A: shell stole focus ({before:?} -> {after_a:?})"
+    );
+
+    // Subtest B: LWin released before D.
+    raw_key(VK_LWIN, false);
+    std::thread::sleep(Duration::from_millis(15));
+    raw_key(VK_D, false);
+    std::thread::sleep(Duration::from_millis(15));
+    raw_key(VK_LWIN, true);
+    std::thread::sleep(Duration::from_millis(15));
+    raw_key(VK_D, true);
+
+    let p = common::wait_for(&rx, 500, |e| match e {
+        PlatformEvent::Hotkey(ev) if ev.menu.as_str() == "search" && ev.edge == HotkeyEdge::Pressed => {
+            Some(())
+        }
+        _ => None,
+    });
+    let r = common::wait_for(&rx, 500, |e| match e {
+        PlatformEvent::Hotkey(ev) if ev.menu.as_str() == "search" && ev.edge == HotkeyEdge::Released => {
+            Some(())
+        }
+        _ => None,
+    });
+    assert!(p.is_some(), "Subtest B: no Pressed event");
+    assert!(r.is_some(), "Subtest B: no Released event");
+    std::thread::sleep(Duration::from_millis(150));
+    let after_b = foreground_class();
+    eprintln!("Subtest B foreground: before={before:?} after={after_b:?}");
+    assert!(
+        !is_shell_takeover(&after_b) || after_b == before,
+        "Subtest B: shell stole focus ({before:?} -> {after_b:?})"
+    );
+
+    // Subtest C: suspend and resume fallback hook.
+    keys.set_hook_suspended(true);
+    std::thread::sleep(Duration::from_millis(30));
+    keys.set_hook_suspended(false);
+    std::thread::sleep(Duration::from_millis(50));
+
+    raw_key(VK_LWIN, false);
+    std::thread::sleep(Duration::from_millis(15));
+    raw_key(VK_D, false);
+    std::thread::sleep(Duration::from_millis(15));
+    raw_key(VK_D, true);
+    std::thread::sleep(Duration::from_millis(15));
+    raw_key(VK_LWIN, true);
+
+    let p = common::wait_for(&rx, 500, |e| match e {
+        PlatformEvent::Hotkey(ev) if ev.menu.as_str() == "search" && ev.edge == HotkeyEdge::Pressed => {
+            Some(())
+        }
+        _ => None,
+    });
+    let r = common::wait_for(&rx, 500, |e| match e {
+        PlatformEvent::Hotkey(ev) if ev.menu.as_str() == "search" && ev.edge == HotkeyEdge::Released => {
+            Some(())
+        }
+        _ => None,
+    });
+    assert!(p.is_some(), "Subtest C: no Pressed event after resume");
+    assert!(r.is_some(), "Subtest C: no Released event after resume");
+    std::thread::sleep(Duration::from_millis(150));
+    let after_c = foreground_class();
+    eprintln!("Subtest C foreground: before={before:?} after={after_c:?}");
+    assert!(
+        !is_shell_takeover(&after_c) || after_c == before,
+        "Subtest C: shell stole focus ({before:?} -> {after_c:?})"
+    );
+
+    let none = h.set(&[]).unwrap();
+    assert!(none.is_empty());
+    common::assert_dwm_healthy();
 }

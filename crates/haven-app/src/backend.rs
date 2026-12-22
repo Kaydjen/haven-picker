@@ -3,7 +3,7 @@
 //! Tests build their own from the fake platform of `haven-testkit`.
 
 use std::path::PathBuf;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use haven_api::{
@@ -41,6 +41,10 @@ pub struct Backend {
     pub vsync: Vsync,
     /// Sets the pixels-per-raw-count factor of the pointer's edge rule.
     pub set_raw_factor: Arc<dyn Fn(f32) + Send + Sync>,
+    /// Suspends or resumes fallback hotkey hook interception (for anti-cheat opt-out apps).
+    pub set_hook_suspended: Arc<dyn Fn(bool) + Send + Sync>,
+    /// Re-installs the fallback hotkey hook after a desktop switch.
+    pub refresh_hotkey_hook: Arc<dyn Fn() + Send + Sync>,
     /// The system wants animations (Windows: Settings > Accessibility > Visual effects).
     pub system_animations: fn() -> bool,
     /// Directory with the system fonts (`Segoe UI` on Windows).
@@ -68,6 +72,7 @@ impl Backend {
         use haven_platform_win::{WinPlatform, init_process};
         init_process();
         let p = WinPlatform::new()?;
+        let keys_cell = Arc::new(Mutex::new(p.keys.clone()));
         let b = Self {
             info: p.info.clone(),
             hotkeys: p.hotkeys.clone(),
@@ -95,9 +100,17 @@ impl Backend {
                     pointer.set_edge_rule(haven_core::geom::edge_rule_delta, f);
                 })
             },
+            set_hook_suspended: {
+                let keys = p.keys.clone();
+                Arc::new(move |suspended| keys.set_hook_suspended(suspended))
+            },
+            refresh_hotkey_hook: {
+                let keys = p.keys.clone();
+                Arc::new(move || keys.refresh_hook())
+            },
             system_animations: haven_platform_win::system_animations,
             fonts_dir: windows_fonts_dir(),
-            rebuild: Some(windows_rebuild(Arc::clone(&p.shared))),
+            rebuild: Some(windows_rebuild(Arc::clone(&p.shared), keys_cell)),
         };
         b.set_raw_factor.as_ref()(1.0);
         Ok(b)
@@ -127,6 +140,8 @@ impl Backend {
             finder: n,
             vsync: Arc::new(|| std::thread::sleep(Duration::from_millis(8))),
             set_raw_factor: Arc::new(|_| {}),
+            set_hook_suspended: Arc::new(|_| {}),
+            refresh_hotkey_hook: Arc::new(|| {}),
             system_animations: || true,
             fonts_dir: windows_fonts_dir(),
             rebuild: None,
@@ -142,13 +157,32 @@ fn windows_fonts_dir() -> PathBuf {
 }
 
 #[cfg(windows)]
-fn windows_rebuild(shared: Arc<haven_platform_win::Shared>) -> Rebuild {
+fn windows_rebuild(
+    shared: Arc<haven_platform_win::Shared>,
+    keys_cell: Arc<Mutex<Arc<haven_platform_win::WinKeyCapture>>>,
+) -> Rebuild {
     use haven_platform_win::{WinEnvWatch, WinHotkeys, WinKeyCapture, WinMouseHook, WinOverlay, WinPinned, WinPointer, WinTray};
     Arc::new(move |name, old| {
         let mut b = old.clone();
         match name {
-            "haven-hotkeys" => b.hotkeys = Arc::new(WinHotkeys::new(&shared)?),
-            "haven-keys" => b.keys = Arc::new(WinKeyCapture::new(&shared)?),
+            "haven-hotkeys" => {
+                let keys = keys_cell
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
+                b.hotkeys = Arc::new(WinHotkeys::new(&shared, keys)?);
+            }
+            "haven-keys" => {
+                let new_keys = Arc::new(WinKeyCapture::new(&shared)?);
+                *keys_cell.lock().unwrap_or_else(PoisonError::into_inner) = Arc::clone(&new_keys);
+                b.keys = new_keys.clone();
+                b.hotkeys = Arc::new(WinHotkeys::new(&shared, Arc::clone(&new_keys))?);
+                b.set_hook_suspended = {
+                    let k = Arc::clone(&new_keys);
+                    Arc::new(move |suspended| k.set_hook_suspended(suspended))
+                };
+                b.refresh_hotkey_hook = Arc::new(move || new_keys.refresh_hook());
+            }
             "haven-mouse" => b.mouse = Arc::new(WinMouseHook::new(&shared)?),
             "haven-pointer" => {
                 let p = Arc::new(WinPointer::new(&shared)?);

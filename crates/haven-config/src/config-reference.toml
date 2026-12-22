@@ -656,6 +656,10 @@
 #   "off" suits a game whose keys must reach it while the wheel is open; Esc still
 #   closes the wheel there.
 
+# hook_hotkeys = "on"
+#   Whether fallback hotkey interception (keyboard hook) runs while this program is
+#   in front: "on" or "off". Default: on. Set "off" for anti-cheat games.
+
 # --------------------------------------------------------------------------------------
 #  [plugins]  Add-on programs
 #

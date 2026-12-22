@@ -708,3 +708,24 @@ fn search_section_has_defaults_and_is_validated() {
     assert_eq!(cfg.search.max_rows, 8, "out of range: the default");
     assert!(issues.iter().any(|i| i.path == "search.max_rows"), "{issues:?}");
 }
+
+#[test]
+fn app_hook_hotkeys_parses_on_off_and_rejects_invalid() {
+    for (val, expected) in [
+        ("off", haven_api::HookHotkeysMode::Off),
+        ("on", haven_api::HookHotkeysMode::On),
+    ] {
+        let text = format!("[apps.\"game.exe\"]\nhook_hotkeys = \"{val}\"\n{}", menu_with(4, ""));
+        let (cfg, issues) = ok(&text);
+        assert!(issues.is_empty(), "{val}: {issues:?}");
+        assert_eq!(cfg.apps["game.exe"].hook_hotkeys, Some(expected));
+    }
+
+    let issues = rejected("[apps.\"game.exe\"]\nhook_hotkeys = \"maybe\"\n");
+    assert!(
+        issues
+            .iter()
+            .any(|i| i.kind == IssueKind::Type && i.path == "apps.game.exe.hook_hotkeys"),
+        "{issues:?}"
+    );
+}

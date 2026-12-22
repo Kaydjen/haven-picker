@@ -1,14 +1,14 @@
 //! State shared by the adapters: the clock and the chords of the registered menu hotkeys
 //! (the keyboard hook lets them through, the injector waits for them to be released).
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use haven_api::Clock;
+use haven_api::{Clock, Mods};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 
 use crate::clock::QpcClock;
-use crate::keymap::{Chord, VK_LWIN, VK_RWIN};
+use crate::keymap::{Chord, VK_LWIN, VK_RWIN, is_modifier_vk};
 
 pub struct Shared {
     pub clock: Arc<QpcClock>,
@@ -18,6 +18,8 @@ pub struct Shared {
     active: Mutex<Option<Chord>>,
     /// Screen rectangle of the clickable panel window, packed (see `pack_rect`); 0 = none.
     panel: AtomicU64,
+    /// True while the foreground window is in exclusive fullscreen (`0xE8` mask tap skipped).
+    exclusive_fullscreen: AtomicBool,
 }
 
 /// `x`, `y` as `i16` and `w`, `h` as `u16` in one word (a screen is far below 32k pixels a
@@ -49,7 +51,16 @@ impl Shared {
             chords: Mutex::new(Vec::new()),
             active: Mutex::new(None),
             panel: AtomicU64::new(0),
+            exclusive_fullscreen: AtomicBool::new(false),
         })
+    }
+
+    pub fn set_exclusive_fullscreen(&self, v: bool) {
+        self.exclusive_fullscreen.store(v, Ordering::Relaxed);
+    }
+
+    pub fn is_exclusive_fullscreen(&self) -> bool {
+        self.exclusive_fullscreen.load(Ordering::Relaxed)
     }
 
     pub fn clock(&self) -> Arc<dyn Clock> {
@@ -84,12 +95,23 @@ impl Shared {
         rect_has(self.panel.load(Ordering::Relaxed), x, y)
     }
 
-    /// `vk` belongs to the chord of the open menu. Never blocks (the hook calls it): a busy lock
-    /// counts as "not in the chord".
-    pub fn in_chord(&self, vk: u32) -> bool {
-        self.active
-            .try_lock()
-            .is_ok_and(|c| c.as_ref().is_some_and(|ch| ch.contains_vk(vk)))
+    /// `vk` belongs to the chord of the open menu (modifiers match either side; main key requires
+    /// the chord's modifiers to match so bare/shifted letters stay typeable). Never blocks (the
+    /// hook calls it): a busy lock counts as "not in the chord".
+    pub fn in_chord(&self, vk: u32, mods: Mods) -> bool {
+        self.active.try_lock().is_ok_and(|c| {
+            c.as_ref().is_some_and(|ch| {
+                if is_modifier_vk(vk) {
+                    ch.contains_vk(vk)
+                } else {
+                    vk == ch.key
+                        && mods.ctrl == ch.mods.ctrl
+                        && mods.alt == ch.mods.alt
+                        && mods.shift == ch.mods.shift
+                        && mods.win == ch.mods.win
+                }
+            })
+        })
     }
 
     /// Every key of every registered chord is physically up.
@@ -138,16 +160,94 @@ mod tests {
     #[test]
     fn only_the_open_menus_chord_counts() {
         let s = Shared::new();
+        let ctrl = Mods {
+            ctrl: true,
+            ..Mods::default()
+        };
         s.set_chords(vec![chord(0x20), chord(0x7B)]);
         // nothing open: no key is a chord key
-        assert!(!s.in_chord(0x20));
+        assert!(!s.in_chord(0x20, ctrl));
         s.set_active_chord(Some(chord(0x7B)));
-        assert!(s.in_chord(0x7B));
-        assert!(s.in_chord(VK_LCONTROL));
+        assert!(s.in_chord(0x7B, ctrl));
+        assert!(s.in_chord(VK_LCONTROL, Mods::default()));
         // Space belongs to another menu's chord: typeable
-        assert!(!s.in_chord(0x20));
+        assert!(!s.in_chord(0x20, ctrl));
         s.set_active_chord(None);
-        assert!(!s.in_chord(0x7B));
+        assert!(!s.in_chord(0x7B, ctrl));
+    }
+
+    #[test]
+    fn active_chord_with_modifiers_lets_bare_and_shifted_letter_be_typed() {
+        let s = Shared::new();
+        let none = Mods::default();
+        let shift = Mods {
+            shift: true,
+            ..Mods::default()
+        };
+        let win = Mods {
+            win: true,
+            ..Mods::default()
+        };
+        let ctrl_alt = Mods {
+            ctrl: true,
+            alt: true,
+            ..Mods::default()
+        };
+
+        // Win+D: bare D and Shift+D are typeable; Win+D and LWin stay chord keys.
+        s.set_active_chord(Some(Chord {
+            key: 0x44,
+            mods: ChordMods {
+                win: true,
+                ..ChordMods::default()
+            },
+        }));
+        assert!(!s.in_chord(0x44, none));
+        assert!(!s.in_chord(0x44, shift));
+        assert!(s.in_chord(0x44, win));
+        assert!(s.in_chord(VK_LWIN, none));
+
+        // Ctrl+Alt+Space: bare Space is typeable; Ctrl+Alt+Space and LCtrl stay chord keys.
+        s.set_active_chord(Some(Chord {
+            key: 0x20,
+            mods: ChordMods {
+                ctrl: true,
+                alt: true,
+                ..ChordMods::default()
+            },
+        }));
+        assert!(!s.in_chord(0x20, none));
+        assert!(s.in_chord(0x20, ctrl_alt));
+        assert!(s.in_chord(VK_LCONTROL, none));
+
+        // Bare backquote (`) with no modifiers: bare ` stays a chord key.
+        s.set_active_chord(Some(Chord {
+            key: 0xC0,
+            mods: ChordMods::default(),
+        }));
+        assert!(s.in_chord(0xC0, none));
+        assert!(!s.in_chord(0xC0, shift));
+    }
+
+    #[test]
+    fn exclusive_fullscreen_and_chords_store_all_variants() {
+        let s = Shared::new();
+        assert!(!s.is_exclusive_fullscreen());
+        s.set_exclusive_fullscreen(true);
+        assert!(s.is_exclusive_fullscreen());
+        s.set_exclusive_fullscreen(false);
+        assert!(!s.is_exclusive_fullscreen());
+
+        let reg_chord = chord(0x20);
+        let hook_chord = chord(0x44);
+        s.set_chords(vec![reg_chord, hook_chord]);
+        assert_eq!(s.chords(), vec![reg_chord, hook_chord]);
+        // F24 (0x87) should not be physically held in normal test runs.
+        s.set_chords(vec![Chord {
+            key: 0x87,
+            mods: ChordMods::default(),
+        }]);
+        assert!(s.chords_released());
     }
 }
 

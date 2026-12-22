@@ -705,3 +705,60 @@ fn the_mouse_hook_follows_the_sticky_wheel() {
     );
     h.quit();
 }
+
+#[test]
+fn foreground_app_rule_suspends_and_resumes_fallback_hooks() {
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use haven_api::{EnvEvent, ForegroundInfo, PlatformEvent};
+
+    let suspended_calls = Arc::new(Mutex::new(Vec::<bool>::new()));
+    let refreshed = Arc::new(AtomicUsize::new(0));
+    let sc = Arc::clone(&suspended_calls);
+    let rf = Arc::clone(&refreshed);
+
+    let cfg = format!(
+        "{}\n[apps.\"game.exe\"]\nhook_hotkeys = \"off\"\n",
+        plain()
+    );
+    let h = Harness::start_with_backend(&cfg, |_, b| {
+        b.set_hook_suspended = Arc::new(move |v| sc.lock().unwrap().push(v));
+        b.refresh_hotkey_hook = Arc::new(move || {
+            rf.fetch_add(1, Ordering::SeqCst);
+        });
+    });
+
+    let post_fg = |exe: &str| {
+        let at = h.fake.now();
+        h.fake.post(PlatformEvent::Env {
+            event: EnvEvent::ForegroundChanged(ForegroundInfo {
+                exe: exe.to_owned(),
+                ..ForegroundInfo::default()
+            }),
+            at,
+        });
+    };
+
+    post_fg("GAME.EXE");
+    h.until("hook suspended", || *suspended_calls.lock().unwrap() == vec![true]);
+
+    // Same app again does not re-trigger.
+    post_fg("game.exe");
+    post_fg("notepad.exe");
+    h.until("hook resumed", || {
+        *suspended_calls.lock().unwrap() == vec![true, false]
+    });
+
+    let at = h.fake.now();
+    h.fake.post(PlatformEvent::Env {
+        event: EnvEvent::DesktopSwitch,
+        at,
+    });
+    h.until("hook refreshed on desktop switch", || {
+        refreshed.load(Ordering::SeqCst) == 1
+    });
+
+    h.quit();
+}
