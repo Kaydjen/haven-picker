@@ -46,9 +46,9 @@ pub fn is_hidden(name: &str, target: Option<&str>) -> bool {
         return true;
     }
     if let Some(t) = target {
-        let p = Path::new(t);
-        let file = p.file_name().and_then(|f| f.to_str()).map(norm).unwrap_or_default();
-        let ext = p.extension().and_then(|e| e.to_str()).map(norm).unwrap_or_default();
+        // Targets of either system: `Path` alone knows only the separator of the running one.
+        let file = t.rsplit(['/', '\\']).next().map(norm).unwrap_or_default();
+        let ext = Path::new(&file).extension().and_then(|e| e.to_str()).map(norm).unwrap_or_default();
         if file.starts_with("unins") && ext == "exe" {
             return true;
         }

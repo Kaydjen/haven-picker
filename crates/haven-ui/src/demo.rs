@@ -1,5 +1,6 @@
 //! Sample menus and views for the shots example, the benchmarks and the tests.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use haven_api::{
@@ -7,7 +8,7 @@ use haven_api::{
     ViewMode,
 };
 
-use crate::fonts::{DirFontSource, Fonts};
+use crate::fonts::{Fonts, system_fonts_dir};
 
 const LABELS: [&str; 12] = [
     "Terminal",
@@ -38,10 +39,11 @@ const ICONS: [&str; 12] = [
     "quit",
 ];
 
-/// Fonts from `HAVEN_FONT_DIR` or the Windows fonts directory; `None` when Segoe UI is absent.
+/// Fonts from `HAVEN_FONT_DIR` or the system fonts directory; `None` when it has none of the
+/// families haven draws with.
 pub fn load_fonts() -> Option<Fonts> {
-    let dir = std::env::var("HAVEN_FONT_DIR").unwrap_or_else(|_| "C:/Windows/Fonts".to_owned());
-    Fonts::load(&DirFontSource::new(dir), "Segoe UI", &["Segoe UI Symbol"]).ok()
+    let dir = std::env::var_os("HAVEN_FONT_DIR").map_or_else(system_fonts_dir, PathBuf::from);
+    Fonts::load_system(&dir).ok()
 }
 
 /// `n` slots with the given angular weights and heights (missing entries are 1.0); slot 0 is

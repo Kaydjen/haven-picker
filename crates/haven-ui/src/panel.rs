@@ -21,7 +21,7 @@ use slint::{
     VecModel,
 };
 
-use crate::fonts::Fonts;
+use crate::fonts::{DEFAULT_FAMILY, Fonts};
 use crate::icons::{self, IconSource};
 use crate::loading::Loading;
 use crate::pin::{self, PinColours, PinState};
@@ -861,7 +861,8 @@ impl PanelRenderer {
 
     fn set_theme(&self, theme: &Theme) {
         let ui = &self.ui;
-        let family = if theme.font_family.is_empty() {
+        // The default family stands for the font haven found on this system.
+        let family = if theme.font_family.is_empty() || theme.font_family == DEFAULT_FAMILY {
             self.fonts.family()
         } else {
             theme.font_family.as_str()

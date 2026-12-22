@@ -60,14 +60,31 @@ impl InstanceLock for haven_platform_win::NamedMutex {
 #[cfg(target_os = "windows")]
 pub type PlatformLock = haven_platform_win::NamedMutex;
 
-/// Elsewhere the exclusive bind of the socket decides; no separate lock yet.
+/// Elsewhere a locked file in the user's runtime directory. The system drops the lock when the
+/// process ends in any way; the file itself stays, so that no two starts lock different files.
 #[cfg(not(target_os = "windows"))]
 #[derive(Debug)]
-pub struct PlatformLock;
+pub struct PlatformLock(#[allow(dead_code)] std::fs::File);
 
 #[cfg(not(target_os = "windows"))]
 impl InstanceLock for PlatformLock {
-    fn acquire(_: &InstanceId) -> Result<Option<Self>, AppError> {
-        Ok(Some(Self))
+    fn acquire(id: &InstanceId) -> Result<Option<Self>, AppError> {
+        use rustix::fs::{FlockOperation, flock};
+
+        let dir = std::env::var_os("XDG_RUNTIME_DIR")
+            .map_or_else(std::env::temp_dir, std::path::PathBuf::from);
+        let path = dir.join(format!("{}.lock", id.pipe_name()));
+        let failed = |e: std::io::Error| AppError::Instance(format!("{}: {e}", path.display()));
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(failed)?;
+        match flock(&file, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => Ok(Some(Self(file))),
+            Err(e) if e == rustix::io::Errno::WOULDBLOCK => Ok(None),
+            Err(e) => Err(failed(e.into())),
+        }
     }
 }

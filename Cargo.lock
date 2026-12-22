@@ -1468,6 +1468,7 @@ dependencies = [
  "haven-testkit",
  "haven-ui",
  "interprocess",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "tempfile",

@@ -35,7 +35,6 @@ pub fn unique_id() -> InstanceId {
 }
 
 pub fn backend(f: &FakePlatform) -> Backend {
-    let windir = std::env::var_os("WINDIR").map_or_else(|| PathBuf::from("C:/Windows"), PathBuf::from);
     Backend {
         info: Arc::new(f.clone()),
         hotkeys: Arc::new(f.clone()),
@@ -59,7 +58,7 @@ pub fn backend(f: &FakePlatform) -> Backend {
         set_hook_suspended: Arc::new(|_| {}),
         refresh_hotkey_hook: Arc::new(|| {}),
         system_animations: || true,
-        fonts_dir: windir.join("Fonts"),
+        fonts_dir: haven_ui::system_fonts_dir(),
         rebuild: None,
     }
 }

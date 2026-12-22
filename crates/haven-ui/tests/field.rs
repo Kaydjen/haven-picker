@@ -1,6 +1,6 @@
 //! Renders the search field and the result list in each state. With `HAVEN_SHOTS=<dir>` the
 //! frames are also written there as PNG files (over a mid-grey backdrop) for a visual check.
-//! Needs Segoe UI (or `HAVEN_FONT_DIR`); the tests do nothing without a font.
+//! Needs Segoe UI or Noto Sans (or `HAVEN_FONT_DIR`); the tests do nothing without a font.
 
 use std::path::PathBuf;
 use std::sync::Arc;

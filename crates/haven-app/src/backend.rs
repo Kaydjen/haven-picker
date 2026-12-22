@@ -47,7 +47,7 @@ pub struct Backend {
     pub refresh_hotkey_hook: Arc<dyn Fn() + Send + Sync>,
     /// The system wants animations (Windows: Settings > Accessibility > Visual effects).
     pub system_animations: fn() -> bool,
-    /// Directory with the system fonts (`Segoe UI` on Windows).
+    /// Directory with the system fonts (`Segoe UI` on Windows, `Noto Sans` on Linux).
     pub fonts_dir: PathBuf,
     pub rebuild: Option<Rebuild>,
 }
@@ -109,7 +109,7 @@ impl Backend {
                 Arc::new(move || keys.refresh_hook())
             },
             system_animations: haven_platform_win::system_animations,
-            fonts_dir: windows_fonts_dir(),
+            fonts_dir: haven_ui::system_fonts_dir(),
             rebuild: Some(windows_rebuild(Arc::clone(&p.shared), keys_cell)),
         };
         b.set_raw_factor.as_ref()(1.0);
@@ -143,18 +143,12 @@ impl Backend {
             set_hook_suspended: Arc::new(|_| {}),
             refresh_hotkey_hook: Arc::new(|| {}),
             system_animations: || true,
-            fonts_dir: windows_fonts_dir(),
+            fonts_dir: haven_ui::system_fonts_dir(),
             rebuild: None,
         }
     }
 }
 
-fn windows_fonts_dir() -> PathBuf {
-    let root = std::env::var_os("WINDIR")
-        .or_else(|| std::env::var_os("SystemRoot"))
-        .map_or_else(|| PathBuf::from("C:/Windows"), PathBuf::from);
-    root.join("Fonts")
-}
 
 #[cfg(windows)]
 fn windows_rebuild(

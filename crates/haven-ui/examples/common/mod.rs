@@ -34,7 +34,7 @@ impl Buf {
 }
 
 pub fn renderers() -> (WheelRenderer, PanelRenderer) {
-    let fonts = Arc::new(demo::load_fonts().expect("Segoe UI not found (set HAVEN_FONT_DIR)"));
+    let fonts = Arc::new(demo::load_fonts().expect("no usable font found (set HAVEN_FONT_DIR)"));
     let wheel = WheelRenderer::new(fonts.clone(), Box::new(FsIcons::default()));
     let panel = PanelRenderer::new(fonts, Box::new(FsIcons::default())).expect("panel");
     (wheel, panel)

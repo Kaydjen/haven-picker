@@ -1,4 +1,4 @@
-//! Renders real frames into buffers and checks what changed. Needs Segoe UI (or `HAVEN_FONT_DIR`).
+//! Renders real frames into buffers and checks what changed. Needs Segoe UI or Noto Sans (or `HAVEN_FONT_DIR`).
 
 #![allow(
     clippy::many_single_char_names,

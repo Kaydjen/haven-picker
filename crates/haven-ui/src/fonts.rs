@@ -1,16 +1,46 @@
-//! Fonts for the wheel labels (fontdue). The crate knows no OS: the caller provides font bytes
-//! through [`FontSource`]; [`DirFontSource`] reads files from a directory the caller names
-//! (the Windows fonts directory today, a Linux one later).
+//! Fonts for the wheel labels (fontdue). The caller provides font bytes through [`FontSource`];
+//! [`DirFontSource`] reads files from a directory the caller names, usually
+//! [`system_fonts_dir`].
 
 use std::collections::HashMap;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use fontdue::{Font, FontSettings};
 use tiny_skia::Pixmap;
 
 use crate::theme::Rgba;
+
+/// The family of the default theme.
+pub const DEFAULT_FAMILY: &str = "Segoe UI";
+
+/// The families haven draws with, in order of preference, each with its symbol fallbacks.
+const SYSTEM_FAMILIES: [(&str, &[&str]); 2] = [
+    (DEFAULT_FAMILY, &["Segoe UI Symbol"]),
+    ("Noto Sans", &["Noto Sans Symbols", "Noto Sans Symbols 2"]),
+];
+
+/// The directory with the fonts of [`Fonts::load_system`].
+#[cfg(windows)]
+pub fn system_fonts_dir() -> PathBuf {
+    let root = std::env::var_os("WINDIR")
+        .or_else(|| std::env::var_os("SystemRoot"))
+        .map_or_else(|| PathBuf::from("C:/Windows"), PathBuf::from);
+    root.join("Fonts")
+}
+
+/// The directory with the fonts of [`Fonts::load_system`]: where the distributions put Noto.
+#[cfg(not(windows))]
+pub fn system_fonts_dir() -> PathBuf {
+    let known = [
+        "/usr/share/fonts/noto",
+        "/usr/share/fonts/truetype/noto",
+        "/usr/share/fonts/google-noto",
+    ];
+    let found = known.iter().map(Path::new).find(|d| d.join("NotoSans-Regular.ttf").is_file());
+    found.unwrap_or(Path::new(known[0])).to_owned()
+}
 
 /// Where font bytes come from.
 pub trait FontSource {
@@ -39,6 +69,21 @@ impl DirFontSource {
         files.insert(
             "segoe ui emoji".to_owned(),
             ("seguiemj.ttf".to_owned(), None),
+        );
+        files.insert(
+            "noto sans".to_owned(),
+            (
+                "NotoSans-Regular.ttf".to_owned(),
+                Some("NotoSans-Bold.ttf".to_owned()),
+            ),
+        );
+        files.insert(
+            "noto sans symbols".to_owned(),
+            ("NotoSansSymbols-Regular.ttf".to_owned(), None),
+        );
+        files.insert(
+            "noto sans symbols 2".to_owned(),
+            ("NotoSansSymbols2-Regular.ttf".to_owned(), None),
         );
         Self {
             dir: dir.into(),
@@ -187,6 +232,19 @@ fn parse(bytes: &[u8]) -> Result<Font, FontError> {
 }
 
 impl Fonts {
+    /// Loads the first of the families haven draws with that `dir` has.
+    pub fn load_system(dir: &Path) -> Result<Self, FontError> {
+        let src = DirFontSource::new(dir);
+        let mut missing = Vec::new();
+        for (family, fallbacks) in SYSTEM_FAMILIES {
+            match Self::load(&src, family, fallbacks) {
+                Ok(fonts) => return Ok(fonts),
+                Err(e) => missing.push(e.0),
+            }
+        }
+        Err(FontError(format!("{} in {}", missing.join(", "), dir.display())))
+    }
+
     /// Loads `family` plus `fallbacks` from the source. A missing bold file reuses the regular.
     pub fn load(src: &dyn FontSource, family: &str, fallbacks: &[&str]) -> Result<Self, FontError> {
         let reg = src

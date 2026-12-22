@@ -17,7 +17,7 @@ use haven_api::{
 use haven_core::Msg;
 use haven_ui::panel::{FieldGeom, FieldRenderer, ListSlot, PanelRenderer, field_size_px};
 use haven_ui::placement::{PlaceInput, place, place_at};
-use haven_ui::{DirFontSource, FsIcons, Fonts, Theme, WheelRenderer};
+use haven_ui::{FsIcons, Fonts, Theme, WheelRenderer};
 
 use crate::backend::{Backend, SharedBackend};
 use crate::inbox::{Inbound, Inbox, Trace};
@@ -355,7 +355,7 @@ impl Render {
     /// Loads fonts and builds the renderers. Must run on this thread (Slint is thread-bound).
     fn init_renderers(&mut self) {
         let dir = self.backend.get().fonts_dir;
-        let fonts = Fonts::load(&DirFontSource::new(dir), "Segoe UI", &["Segoe UI Symbol"]);
+        let fonts = Fonts::load_system(&dir);
         let fonts = match fonts {
             Ok(f) => Arc::new(f),
             Err(e) => {
@@ -1423,8 +1423,6 @@ mod tests {
     use haven_testkit::{Call, FakePlatform};
 
     fn fake_backend(f: &FakePlatform) -> Backend {
-        let windir =
-            std::env::var_os("WINDIR").map_or_else(|| PathBuf::from("C:/Windows"), PathBuf::from);
         Backend {
             info: Arc::new(f.clone()),
             hotkeys: Arc::new(f.clone()),
@@ -1448,7 +1446,7 @@ mod tests {
             set_hook_suspended: Arc::new(|_| {}),
             refresh_hotkey_hook: Arc::new(|| {}),
             system_animations: || true,
-            fonts_dir: windir.join("Fonts"),
+            fonts_dir: haven_ui::system_fonts_dir(),
             rebuild: None,
         }
     }
