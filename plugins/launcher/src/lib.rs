@@ -5,6 +5,7 @@ pub mod engine;
 pub mod index;
 pub mod matching;
 pub mod model;
+pub mod recycle;
 pub mod stats;
 pub mod text;
 

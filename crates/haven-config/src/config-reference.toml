@@ -706,7 +706,8 @@
 #   The program launcher that comes with haven. It finds the apps you can start from
 #   the search field: programs from the Start menu, shortcuts on the desktop and
 #   packaged apps (the apps installed from the Microsoft Store or as MSIX packages,
-#   with or without the Store itself). Its two settings:
+#   with or without the Store itself). It also finds the Recycle Bin: type "bin" to
+#   open it or to empty it. Its two settings:
 
 # folders = "D:\\PortableApps;D:\\Tools"
 #   Your own folders with programs that are not installed, such as portable apps.

@@ -183,7 +183,11 @@ own folder. When `target` is somewhere else, copy `plugins\launcher` and `plugin
 The launcher has two settings, written in `config.toml` under `[plugins.launcher]` (see
 `config-reference.toml`): `folders` (your own folders with portable programs, separated by `;`)
 and `data_dir` (where it keeps its list of programs, icons and history; by default
-`%APPDATA%\haven\state\launcher`). It also finds packaged apps (MSIX).
+`%APPDATA%\haven\state\launcher`). It also finds packaged apps (MSIX) and the Recycle
+Bin.
+
+Typing "bin", "trash" or "корзина" shows two rows: "Recycle Bin" opens it, "Empty Recycle Bin"
+deletes everything in it through the usual Windows dialog.
 
 Rules of the scan (`haven_host::discover`):
 

@@ -12,6 +12,7 @@ use crate::cache;
 use crate::index::{self, AssembleCtx, RawItem};
 use crate::matching;
 use crate::model::Entry;
+use crate::recycle::{self, RecycleBin};
 use crate::stats::Stats;
 
 /// A "new" mark is shown for this long after the first sighting.
@@ -26,7 +27,7 @@ pub struct Config {
     pub data_dir: PathBuf,
     /// The user's own folders with programs.
     pub folders: Vec<PathBuf>,
-    /// shell:AppsFolder, the desktops and the Start menu watches (off in tests).
+    /// shell:AppsFolder, the desktops, the Start menu watches and the Recycle Bin (off in tests).
     pub system_sources: bool,
     /// Quiet time needed after a change signal before a scan starts.
     pub debounce: Duration,
@@ -63,6 +64,7 @@ struct Shared {
     last_scan: Mutex<Option<Instant>>,
     scans: Mutex<u64>,
     icons_tried: Mutex<HashSet<String>>,
+    bin: RecycleBin,
     tx: Sender<Trigger>,
 }
 
@@ -97,6 +99,7 @@ impl Engine {
             last_scan: Mutex::new(None),
             scans: Mutex::new(0),
             icons_tried: Mutex::new(HashSet::new()),
+            bin: RecycleBin::default(),
             tx: tx.clone(),
         });
         let _ = tx.send(Trigger::Now);
@@ -190,8 +193,12 @@ impl Engine {
             let stats = lock(&self.shared.stats);
             matching::search(&index, query, &stats, now, limit)
         };
-        let icons = cache::icons_dir(&lock(&self.shared.cfg).data_dir);
-        hits.into_iter()
+        let (icons, system) = {
+            let cfg = lock(&self.shared.cfg);
+            (cache::icons_dir(&cfg.data_dir), cfg.system_sources)
+        };
+        let mut rows: Vec<Row> = hits
+            .into_iter()
             .map(|h| {
                 let e = &index[h.index];
                 Row {
@@ -205,11 +212,36 @@ impl Engine {
                     is_new: e.first_seen != 0 && now.saturating_sub(e.first_seen) < NEW_FOR_SECS,
                 }
             })
-            .collect()
+            .collect();
+        if system {
+            self.add_bin_rows(&mut rows, query, now, &icons);
+            rows.truncate(limit);
+        }
+        rows
+    }
+
+    /// Puts the Recycle Bin rows at their place by score.
+    fn add_bin_rows(&self, rows: &mut Vec<Row>, query: &str, now: u64, icons: &Path) {
+        let stats = lock(&self.shared.stats).clone();
+        let icon = icons.join(index::icon_name(recycle::OPEN_KEY));
+        for b in self.shared.bin.rows(query, &stats, now, bin_contents) {
+            let at = rows.partition_point(|r| r.score >= b.score);
+            rows.insert(at, Row {
+                key: b.key.to_owned(),
+                name: b.name.to_owned(),
+                subtitle: b.subtitle,
+                icon: Some(icon.clone()),
+                score: b.score,
+                is_new: false,
+            });
+        }
     }
 
     pub fn entry(&self, key: &str) -> Option<Entry> {
-        lock(&self.shared.index).iter().find(|e| e.key == key).cloned()
+        self.shared
+            .bin
+            .entry(key)
+            .or_else(|| lock(&self.shared.index).iter().find(|e| e.key == key).cloned())
     }
 
     /// Records a launch for the frecency and the per-query learning and saves the history.
@@ -268,6 +300,16 @@ fn collect(_cfg: &Config) -> Vec<RawItem> {
 }
 
 #[cfg(windows)]
+fn bin_contents() -> Option<recycle::Contents> {
+    recycle::contents()
+}
+
+#[cfg(not(windows))]
+fn bin_contents() -> Option<recycle::Contents> {
+    None
+}
+
+#[cfg(windows)]
 fn alias_fn(raw: &RawItem) -> Vec<String> {
     crate::platform::aliases(raw)
 }
@@ -300,7 +342,7 @@ fn scan(shared: &Arc<Shared>) {
     *lock(&shared.scans) += 1;
 
     if let Some(exe) = &cfg.helper_exe {
-        extract_missing_icons(shared, exe, &cfg.data_dir, entries);
+        extract_missing_icons(shared, exe, &cfg, entries);
     }
 }
 
@@ -314,8 +356,10 @@ fn publish(shared: &Shared, entries: Vec<Entry>, data: &Path) {
 }
 
 #[cfg(windows)]
-fn extract_missing_icons(shared: &Shared, exe: &Path, data: &Path, mut entries: Vec<Entry>) {
-    let todo: Vec<(String, String)> = {
+fn extract_missing_icons(shared: &Shared, exe: &Path, cfg: &Config, mut entries: Vec<Entry>) {
+    let data = cfg.data_dir.as_path();
+    let dir = cache::icons_dir(data);
+    let mut todo: Vec<(String, String)> = {
         let tried = lock(&shared.icons_tried);
         entries
             .iter()
@@ -330,11 +374,17 @@ fn extract_missing_icons(shared: &Shared, exe: &Path, data: &Path, mut entries: 
             })
             .collect()
     };
+    let bin_icon = index::icon_name(recycle::OPEN_KEY);
+    if cfg.system_sources
+        && !dir.join(&bin_icon).is_file()
+        && lock(&shared.icons_tried).insert(recycle::OPEN_KEY.to_owned())
+    {
+        todo.push((bin_icon, recycle::LOCATION.to_owned()));
+    }
     if todo.is_empty() {
         return;
     }
     lock(&shared.icons_tried).extend(entries.iter().filter(|e| e.icon.is_none()).map(|e| e.key.clone()));
-    let dir = cache::icons_dir(data);
     let started = Instant::now();
     if !crate::icons::extract_in_helper(exe, &todo, data, &dir) {
         crate::log_warn("the icon helper did not finish cleanly");
@@ -358,4 +408,4 @@ fn extract_missing_icons(shared: &Shared, exe: &Path, data: &Path, mut entries: 
 }
 
 #[cfg(not(windows))]
-fn extract_missing_icons(_: &Shared, _: &Path, _: &Path, _: Vec<Entry>) {}
+fn extract_missing_icons(_: &Shared, _: &Path, _: &Config, _: Vec<Entry>) {}

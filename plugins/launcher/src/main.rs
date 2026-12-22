@@ -1,6 +1,7 @@
 //! Launcher plugin process. With `--extract-icons <list> <out dir>` it is the short-lived icon
-//! helper; otherwise it speaks the plugin protocol on stdin/stdout.
+//! helper, with `--empty-recycle-bin` the one that empties the Recycle Bin; otherwise it speaks the plugin protocol on stdin/stdout.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -12,6 +13,7 @@ use haven_plugin_sdk::protocol::{
 use haven_plugin_sdk::{CancelToken, Ctx, Plugin, SearchSink, ok};
 use launcher::cache;
 use launcher::engine::{Config, Engine};
+use launcher::recycle;
 use serde_json::{Value, json};
 
 static ENGINE: OnceLock<Engine> = OnceLock::new();
@@ -64,6 +66,23 @@ fn launch_spec(key: &str, q: &str, variant: &str) -> Value {
     })
 }
 
+/// What Enter does on the row.
+fn action_of(key: &str, q: &str) -> Value {
+    if key == recycle::EMPTY_KEY {
+        json!({ "type": "plugin", "plugin": "launcher", "action": "empty_bin" })
+    } else {
+        launch_spec(key, q, "default")
+    }
+}
+
+/// The administrator and "show in folder" variants; the Recycle Bin has none.
+fn variants_of(key: &str, q: &str) -> BTreeMap<String, Value> {
+    if [recycle::OPEN_KEY, recycle::EMPTY_KEY].contains(&key) {
+        return BTreeMap::new();
+    }
+    ["admin", "folder"].into_iter().map(|v| (v.to_owned(), launch_spec(key, q, v))).collect()
+}
+
 #[allow(clippy::unnecessary_wraps)]
 fn search(
     _ctx: &Ctx,
@@ -80,17 +99,14 @@ fn search(
     let items = rows
         .into_iter()
         .map(|r| SearchItem {
-            id: r.key.clone(),
+            action: action_of(&r.key, &q),
+            actions: variants_of(&r.key, &q),
+            id: r.key,
             title: r.name,
             subtitle: Some(r.subtitle),
             icon: r.icon.map(|p| p.to_string_lossy().into_owned()),
             score: r.score,
             new: r.is_new,
-            action: launch_spec(&r.key, &q, "default"),
-            actions: ["admin", "folder"]
-                .into_iter()
-                .map(|v| (v.to_owned(), launch_spec(&r.key, &q, v)))
-                .collect(),
             copy_text: None,
             fill_text: None,
         })
@@ -119,7 +135,27 @@ fn parse_mode(_: &str) -> Option<()> {
     Some(())
 }
 
+#[cfg(windows)]
+fn empty_bin() -> Result<(), String> {
+    recycle::empty()
+}
+
+#[cfg(not(windows))]
+fn empty_bin() -> Result<(), String> {
+    Err("the Recycle Bin is only supported on Windows".to_owned())
+}
+
 fn invoke(ctx: &Ctx, req: ActionInvokeParams, _cancel: &CancelToken) -> Result<Value, RpcError> {
+    if req.action == "empty_bin" {
+        // Windows asks the user first, which can take any time: answer now, report later.
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            if let Err(msg) = empty_bin() {
+                ctx.toast_kind_nowait(&msg, haven_plugin_sdk::protocol::ToastKind::Error);
+            }
+        });
+        return Ok(ok());
+    }
     if req.action != "launch" {
         return Err(RpcError::invalid_params(format!("unknown action {}", req.action)));
     }
@@ -153,7 +189,7 @@ fn invoke(ctx: &Ctx, req: ActionInvokeParams, _cancel: &CancelToken) -> Result<V
 
 fn main() {
     #[cfg(windows)]
-    if let Some(code) = haven_shell::helper_main() {
+    if let Some(code) = haven_shell::helper_main().or_else(recycle::helper_main) {
         std::process::exit(code);
     }
     let args: Vec<String> = std::env::args().collect();
