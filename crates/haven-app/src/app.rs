@@ -94,8 +94,20 @@ pub fn run(options: &RunOptions) -> Result<RunOutcome, AppError> {
     outcome
 }
 
+/// Run an instance on the real platform until it receives `quit`. Blocks the calling thread.
+#[cfg(target_os = "linux")]
+pub fn run(options: &RunOptions) -> Result<RunOutcome, AppError> {
+    // The lock comes first: a second start must not touch the desktop.
+    let Some(_lock) = <PlatformLock as InstanceLock>::acquire(&options.instance)? else {
+        tracing::info!("another instance is already running; nothing to do");
+        return Ok(RunOutcome::AlreadyRunning);
+    };
+    let backend = Backend::linux().map_err(|e| AppError::Platform(e.to_string()))?;
+    serve(options, backend)
+}
+
 /// Without a real backend there is nothing to run.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn run(options: &RunOptions) -> Result<RunOutcome, AppError> {
     run_with(options, Backend::headless())
 }

@@ -1,0 +1,44 @@
+//! Linux implementation of the platform traits, for now for KDE Plasma on Wayland. What only
+//! KDE offers is under `kde`, so another desktop replaces only those parts.
+//!
+//! All surfaces belong to one Wayland thread (see `wayland`); adapters talk to it through a
+//! command channel and post `PlatformEvent`s to the `Sink` they got from `attach`.
+#![cfg(target_os = "linux")]
+
+pub mod kde;
+pub mod layout;
+
+mod clipboard;
+mod clock;
+mod cursor;
+mod displays;
+mod env;
+mod events;
+mod finder;
+mod keyboard;
+mod launcher;
+mod mouse;
+mod overlay;
+mod pinned;
+mod platform;
+mod pointer;
+mod tray;
+mod vsync;
+mod wayland;
+
+pub use clipboard::{LinuxClipboard, LinuxSelection};
+pub use clock::MonotonicClock;
+pub use cursor::LinuxCursor;
+pub use displays::LinuxDisplays;
+pub use env::LinuxEnvWatch;
+pub use finder::LinuxExeFinder;
+pub use keyboard::LinuxKeyCapture;
+pub use launcher::LinuxLauncher;
+pub use mouse::LinuxMouseHook;
+pub use overlay::LinuxOverlay;
+pub use pinned::LinuxPinned;
+pub use platform::{LinuxInfo, LinuxPlatform, system_animations};
+pub use pointer::LinuxPointer;
+pub use tray::LinuxTray;
+pub use vsync::LinuxVsync;
+pub use wayland::{THREAD_NAME, WaylandThread};

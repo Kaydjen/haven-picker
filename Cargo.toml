@@ -37,6 +37,7 @@ haven-api = { path = "crates/haven-api" }
 haven-config = { path = "crates/haven-config" }
 haven-core = { path = "crates/haven-core" }
 haven-host = { path = "crates/haven-host" }
+haven-platform-linux = { path = "crates/haven-platform-linux" }
 haven-platform-win = { path = "crates/haven-platform-win" }
 haven-shell = { path = "crates/haven-shell" }
 haven-ui = { path = "crates/haven-ui" }

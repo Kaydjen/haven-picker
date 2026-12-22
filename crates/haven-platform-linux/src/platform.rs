@@ -1,0 +1,112 @@
+//! All Linux adapters together.
+
+use std::sync::Arc;
+
+use haven_api::{Capabilities, Clock, KeyCaptureMode, PlatformInfo, PlatformResult};
+
+use crate::clipboard::{LinuxClipboard, LinuxSelection};
+use crate::clock::MonotonicClock;
+use crate::cursor::LinuxCursor;
+use crate::displays::LinuxDisplays;
+use crate::env::LinuxEnvWatch;
+use crate::events::Events;
+use crate::finder::LinuxExeFinder;
+use crate::kde::{KdeForeground, KdeHotkeys, KdeInjector};
+use crate::keyboard::LinuxKeyCapture;
+use crate::launcher::LinuxLauncher;
+use crate::mouse::LinuxMouseHook;
+use crate::overlay::LinuxOverlay;
+use crate::pinned::LinuxPinned;
+use crate::pointer::LinuxPointer;
+use crate::tray::LinuxTray;
+use crate::vsync::LinuxVsync;
+use crate::wayland::WaylandThread;
+
+/// The desktop's wish for animations.
+pub fn system_animations() -> bool {
+    true
+}
+
+/// What the backend can do and its clock.
+pub struct LinuxInfo {
+    clock: Arc<MonotonicClock>,
+}
+
+impl PlatformInfo for LinuxInfo {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            hotkey_release: true,
+            cursor_position: true,
+            key_capture: KeyCaptureMode::TakesFocus,
+            raw_input: false,
+            foreground_app: true,
+            selection: true,
+        }
+    }
+
+    fn clock(&self) -> Arc<dyn Clock> {
+        self.clock.clone()
+    }
+}
+
+/// The Linux backend: one adapter per platform trait.
+pub struct LinuxPlatform {
+    pub info: Arc<LinuxInfo>,
+    pub hotkeys: Arc<KdeHotkeys>,
+    pub keys: Arc<LinuxKeyCapture>,
+    pub mouse: Arc<LinuxMouseHook>,
+    pub pointer: Arc<LinuxPointer>,
+    pub overlay: Arc<LinuxOverlay>,
+    pub pinned: Arc<LinuxPinned>,
+    pub displays: Arc<LinuxDisplays>,
+    pub foreground: Arc<KdeForeground>,
+    pub selection: Arc<LinuxSelection>,
+    pub clipboard: Arc<LinuxClipboard>,
+    pub injector: Arc<KdeInjector>,
+    pub launcher: Arc<LinuxLauncher>,
+    pub tray: Arc<LinuxTray>,
+    pub env: Arc<LinuxEnvWatch>,
+    pub cursor: Arc<LinuxCursor>,
+    pub finder: Arc<LinuxExeFinder>,
+    pub vsync: Arc<LinuxVsync>,
+}
+
+impl LinuxPlatform {
+    /// Connects to the Wayland display and starts its thread.
+    pub fn new() -> PlatformResult<Self> {
+        let clock = Arc::new(MonotonicClock);
+        let events = Arc::new(Events::new(clock.clone()));
+        let wayland = Arc::new(WaylandThread::start(events)?);
+        for m in wayland.layout().monitors() {
+            tracing::debug!(
+                target: "displays",
+                id = m.id.0,
+                rect = ?m.rect,
+                scale = m.dpi_scale.0,
+                refresh_hz = m.refresh_hz,
+                primary = m.primary,
+                "monitor"
+            );
+        }
+        Ok(Self {
+            info: Arc::new(LinuxInfo { clock }),
+            hotkeys: Arc::new(KdeHotkeys),
+            keys: Arc::new(LinuxKeyCapture),
+            mouse: Arc::new(LinuxMouseHook),
+            pointer: Arc::new(LinuxPointer),
+            overlay: Arc::new(LinuxOverlay::new(Arc::clone(&wayland))),
+            pinned: Arc::new(LinuxPinned),
+            displays: Arc::new(LinuxDisplays::new(Arc::clone(&wayland))),
+            foreground: Arc::new(KdeForeground),
+            selection: Arc::new(LinuxSelection),
+            clipboard: Arc::new(LinuxClipboard),
+            injector: Arc::new(KdeInjector),
+            launcher: Arc::new(LinuxLauncher),
+            tray: Arc::new(LinuxTray),
+            env: Arc::new(LinuxEnvWatch),
+            cursor: Arc::new(LinuxCursor),
+            finder: Arc::new(LinuxExeFinder),
+            vsync: Arc::new(LinuxVsync::new(wayland)),
+        })
+    }
+}

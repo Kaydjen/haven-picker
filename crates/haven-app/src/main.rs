@@ -116,7 +116,11 @@ fn start(cli: &Cli, id: InstanceId) -> ExitCode {
         run(&options)
     };
     match result {
-        Ok(RunOutcome::Quit | RunOutcome::AlreadyRunning) => ExitCode::SUCCESS,
+        Ok(RunOutcome::Quit) => ExitCode::SUCCESS,
+        Ok(RunOutcome::AlreadyRunning) => {
+            eprintln!("haven: already running");
+            ExitCode::SUCCESS
+        }
         Err(e) => {
             tracing::error!("{e}");
             eprintln!("haven: {e}");

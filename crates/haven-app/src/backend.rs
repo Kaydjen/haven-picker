@@ -1,5 +1,6 @@
 //! The platform as the app sees it: one handle per platform trait, a few helpers around them,
-//! and the two ways to get one: the real Windows backend and a headless one that does nothing.
+//! and the ways to get one: the real Windows and Linux backends and a headless one that does
+//! nothing.
 //! Tests build their own from the fake platform of `haven-testkit`.
 
 use std::path::PathBuf;
@@ -114,6 +115,42 @@ impl Backend {
         };
         b.set_raw_factor.as_ref()(1.0);
         Ok(b)
+    }
+
+    /// The real Linux backend: connects to the Wayland display and starts its thread.
+    #[cfg(target_os = "linux")]
+    pub fn linux() -> PlatformResult<Self> {
+        let p = haven_platform_linux::LinuxPlatform::new()?;
+        Ok(Self {
+            info: p.info,
+            hotkeys: p.hotkeys,
+            keys: p.keys,
+            mouse: p.mouse,
+            pointer: p.pointer,
+            overlay: p.overlay,
+            pinned: p.pinned,
+            displays: p.displays,
+            foreground: p.foreground,
+            selection: p.selection,
+            injector: p.injector,
+            launcher: p.launcher,
+            tray: p.tray,
+            env: p.env,
+            clipboard: p.clipboard,
+            cursor: p.cursor,
+            finder: p.finder,
+            vsync: {
+                let vsync = p.vsync;
+                Arc::new(move || vsync.wait())
+            },
+            // No raw input and no keyboard hook on Wayland.
+            set_raw_factor: Arc::new(|_| {}),
+            set_hook_suspended: Arc::new(|_| {}),
+            refresh_hotkey_hook: Arc::new(|| {}),
+            system_animations: haven_platform_linux::system_animations,
+            fonts_dir: haven_ui::system_fonts_dir(),
+            rebuild: None,
+        })
     }
 
     /// A backend with no windows, no hotkeys and no input: the app runs, answers its pipe and

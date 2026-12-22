@@ -32,6 +32,9 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 haven-shell.workspace = true
 haven-platform-win.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+haven-platform-linux.workspace = true
+
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.6", features = ["fs"] }
 

@@ -1,0 +1,20 @@
+[package]
+name = "haven-platform-linux"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+haven-api.workspace = true
+# 0.21 needs a newer Rust than the workspace declares.
+smithay-client-toolkit = { version = "0.20.0", default-features = false, features = ["calloop"] }
+wayland-protocols-plasma = { version = "0.3.12", features = ["client"] }
+rustix = { version = "1.1.6", features = ["fs", "time"] }
+tracing = "0.1.44"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+tempfile = "3.27.0"
