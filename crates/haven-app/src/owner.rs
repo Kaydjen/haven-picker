@@ -17,7 +17,8 @@ use haven_api::{
 };
 use haven_config::io::{ConfigDirs, Loaded, Source, load_with};
 use haven_core::{
-    Context, Effect, MenuMode, Msg, PluginCall, PluginEffectPlaceholder, PluginFact, State, update,
+    Context, Effect, MenuMode, Msg, PluginCall, PluginEffectPlaceholder, PluginFact, State,
+    menu::FRONT_REFUSAL, update,
 };
 use haven_host::Host;
 use haven_protocol::host_api::{HostRequest, MenuItem};
@@ -416,6 +417,14 @@ impl Owner {
     /// What the app handles itself; `true` = the core does not see the message.
     fn intercept(&mut self, m: &Msg) -> bool {
         match m {
+            Msg::Platform(PlatformEvent::Hotkey(h)) if h.edge == haven_api::HotkeyEdge::Pressed => {
+                self.foreground = self.backend.get().foreground.current();
+                self.sync_hook_suspended();
+                for e in update(&mut self.state, Msg::Foreground(self.foreground.clone())) {
+                    self.effect(e);
+                }
+                false
+            }
             Msg::Context(c) => {
                 if c.foreground.is_some() {
                     self.foreground.clone_from(&c.foreground);
@@ -820,7 +829,7 @@ impl Owner {
             },
             Key::Code(c) if c.name == KeyName::Enter && !c.repeat => pick(0),
             Key::Code(c) if c.name == KeyName::Esc && !c.repeat => None,
-            Key::Code(_) | Key::CtrlTap => return,
+            Key::Code(_) | Key::CtrlTap | Key::WinTap => return,
         };
         self.resolve_card(chosen.as_deref());
     }
@@ -873,7 +882,7 @@ impl Owner {
             && let Some(action) = item.action.clone()
         {
             match serde_json::from_value::<ActionSpec>(action) {
-                Ok(spec) => self.perform(spec, 0),
+                Ok(spec) => self.perform(spec, 0, None),
                 Err(e) => tracing::warn!(target: "plugin", "menu row {chosen}: {e}"),
             }
         }
@@ -1170,8 +1179,26 @@ impl Owner {
         }
     }
 
+    /// Keys and text from a slot or a row go only to `target`, the window its menu was opened
+    /// over; says so to the user when another one is in front.
+    fn refuse_other_front(&mut self, target: Option<u64>) -> bool {
+        let front = self.foreground.as_ref().map_or(0, |f| f.window);
+        let other = target.is_some_and(|t| t != 0 && front != 0 && t != front);
+        if other {
+            let text = FRONT_REFUSAL.to_owned();
+            match self.state.mode() {
+                MenuMode::Closed => self.show_note(ToastKind::Warning, text, None, None),
+                MenuMode::Closing => {
+                    self.pending_note = Some((ToastKind::Warning, text, None, None));
+                }
+                _ => self.app_toast(ToastKind::Warning, text),
+            }
+        }
+        other
+    }
+
     /// Runs an action that does not come from a slot (a plugin's request or a search row).
-    fn perform(&mut self, spec: ActionSpec, depth: u8) {
+    fn perform(&mut self, spec: ActionSpec, depth: u8, target: Option<u64>) {
         if depth > MAX_DEPTH {
             tracing::warn!(target: "effect", "actions nest too deep; the rest is dropped");
             return;
@@ -1180,6 +1207,9 @@ impl Owner {
             ActionSpec::Run(r) => self.workers.submit(Job::Run(r)),
             ActionSpec::Open { target } => self.workers.submit(Job::Open(target)),
             ActionSpec::Keys { keys } => {
+                if self.refuse_other_front(target) {
+                    return;
+                }
                 let request = self.new_id();
                 self.workers.submit(Job::Inject(InjectRequest {
                     request,
@@ -1187,6 +1217,9 @@ impl Owner {
                 }));
             }
             ActionSpec::Text { text } => {
+                if self.refuse_other_front(target) {
+                    return;
+                }
                 let request = self.new_id();
                 self.workers.submit(Job::Inject(InjectRequest {
                     request,
@@ -1195,7 +1228,7 @@ impl Owner {
             }
             ActionSpec::Chain { steps } => {
                 for s in steps {
-                    self.perform(s, depth + 1);
+                    self.perform(s, depth + 1, target);
                 }
             }
             ActionSpec::Submenu { .. } => {
@@ -1206,7 +1239,7 @@ impl Owner {
                 plugin,
                 action,
                 params,
-            } => self.perform_plugin(&PluginId::new(plugin), action, params, depth),
+            } => self.perform_plugin(&PluginId::new(plugin), action, params, depth, target),
         }
     }
 
@@ -1217,6 +1250,7 @@ impl Owner {
         action: String,
         params: std::collections::BTreeMap<String, haven_api::Value>,
         depth: u8,
+        target: Option<u64>,
     ) {
         let declarative = self.bridge.is_declarative(plugin);
         if !declarative && !self.bridge.host().is_ready(&host_id(plugin)) {
@@ -1232,7 +1266,7 @@ impl Owner {
         let fg = self.foreground.as_ref().map(|f| f.exe.clone());
         match self.bridge.call(plugin, req, call, fg) {
             CallOut::Sent => {}
-            CallOut::Perform(spec) => self.perform(spec, depth + 1),
+            CallOut::Perform(spec) => self.perform(spec, depth + 1, target),
             CallOut::Failed(msg) => self.app_toast(ToastKind::Warning, format!("{plugin}: {msg}")),
         }
     }
@@ -1265,7 +1299,12 @@ impl Owner {
                     }
                 }
             }
-            PluginEffectPlaceholder::Call { plugin, req, call } => {
+            PluginEffectPlaceholder::Call {
+                plugin,
+                req,
+                call,
+                target,
+            } => {
                 let fg = self.foreground.as_ref().map(|f| f.exe.clone());
                 if let PluginCall::Search { search, .. } = &call {
                     // the rows of the search before the previous one are gone from the screen
@@ -1274,7 +1313,7 @@ impl Owner {
                 match self.bridge.call(&plugin, req, call, fg) {
                     CallOut::Sent => {}
                     CallOut::Perform(spec) => {
-                        self.perform(spec, 0);
+                        self.perform(spec, 0, target);
                         self.plugin_fact(&plugin, PluginFact::Response { req });
                     }
                     CallOut::Failed(msg) => {
@@ -1341,7 +1380,7 @@ impl Owner {
             HostRequest::Paste { text } => self.workers.submit(Job::PluginPaste(reply(), text)),
             HostRequest::Perform { action } => match serde_json::from_value::<ActionSpec>(action) {
                 Ok(spec) => {
-                    self.perform(spec, 0);
+                    self.perform(spec, 0, None);
                     self.answer(plugin, call_id, Ok(ok()));
                 }
                 Err(e) => self.answer(
@@ -1588,10 +1627,7 @@ impl Owner {
                 }
                 tracing::warn!(target: "effect", "{name} restarted");
                 // Whatever was open lost its input: close it.
-                self.queue.push_back(Msg::Command {
-                    command: CliCommand::Close,
-                    at,
-                });
+                self.queue.push_back(Msg::InputLost { at });
                 self.queue.push_back(Msg::Platform(PlatformEvent::Done(Completion {
                     source: Component::EnvWatch,
                     kind: "thread_restarted".to_owned(),

@@ -672,10 +672,12 @@ impl State {
             d.invoke_ms
         };
         self.sup(id).inflight.insert(req, kind);
+        let target = self.req_targets.remove(&req);
         self.emit(Effect::Plugin(PluginEffectPlaceholder::Call {
             plugin: id.clone(),
             req,
             call,
+            target,
         }));
         self.set_timer(timer, ms);
     }
@@ -717,6 +719,12 @@ impl State {
 
     /// A request made for a slot remembers it, to tell the user which slot failed.
     fn remember_origin(&mut self, req: RequestId) {
+        if let Some(target) = self.cur_target.filter(|t| *t != 0) {
+            if self.req_targets.len() >= 32 {
+                self.req_targets.clear();
+            }
+            self.req_targets.insert(req, target);
+        }
         if let Some(o) = self.cur_origin.clone() {
             if self.req_origins.len() >= 32 {
                 self.req_origins.clear();

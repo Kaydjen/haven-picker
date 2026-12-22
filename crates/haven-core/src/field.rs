@@ -4,11 +4,12 @@
 use std::collections::BTreeMap;
 
 use haven_api::{
-    CursorCmd, FieldId, FieldPlace, FieldView, FieldsSnapshot, Key, KeyCode, KeyName, MouseHookCmd,
+    CursorCmd, FieldId, FieldPlace, FieldView, FieldsSnapshot, Key, KeyCode, KeyName, LogLevel,
+    MouseHookCmd,
     PinnedCmd, PinnedEvent, PinnedField, PinnedView, Point, RequestId, Stamp, TextView, ToastKind,
 };
 
-use crate::menu::Kind;
+use crate::menu::{CloseReason, Kind};
 use crate::msg::{ClipboardDone, Effect};
 use crate::search::Owner;
 use crate::state::{MenuMode, State, TimerKind};
@@ -255,19 +256,24 @@ impl State {
     /// An outside click observed while the search field has focus.
     pub(crate) fn on_outside_click(&mut self, at: Stamp) {
         if self.m.mode == MenuMode::Search && self.m.field_focused {
-            self.blur_or_close(at);
+            self.blur_or_close(at, CloseReason::OutsideClick);
         }
     }
 
     /// Blurs the search field when the active plugin keeps open on blur, or closes the menu.
-    pub(crate) fn blur_or_close(&mut self, at: Stamp) {
+    pub(crate) fn blur_or_close(&mut self, at: Stamp, reason: CloseReason) {
         if self.should_keep_open_on_blur() {
+            self.log(
+                LogLevel::Debug,
+                "menu",
+                format!("field left open, unfocused: {reason}"),
+            );
             self.m.field_focused = false;
             self.m.last_input = at;
             self.cancel_timer(&TimerKind::MaxOpen);
             self.disarm_input();
         } else {
-            self.cancel_menu();
+            self.cancel_menu(reason);
         }
     }
 
@@ -276,9 +282,11 @@ impl State {
         if self.m.mode == MenuMode::Search && !self.m.field_focused {
             self.m.field_focused = true;
             self.m.last_input = at;
+            // The window in front now is the new target of keys and text.
             if let Some(fg) = self.context.foreground.clone() {
                 self.m.fg = fg;
             }
+            self.m.switch_keys = false;
             self.set_timer(TimerKind::MaxOpen, self.config.tuning.max_open_ms);
         }
     }
@@ -289,6 +297,7 @@ impl State {
     pub(crate) fn wheel_phase_key(&mut self, key: &Key, at: Stamp) {
         match key {
             Key::CtrlTap => self.ctrl_tap(),
+            Key::WinTap => {}
             Key::Text(_) => {
                 self.enter_field_phase();
                 self.field_input(Owner::Menu, key, at);
@@ -296,7 +305,7 @@ impl State {
             Key::Code(c) if c.mods.alt || c.mods.win => {}
             Key::Code(c) => match c.name {
                 KeyName::Esc if !c.mods.is_combo() => {
-                    self.cancel_menu();
+                    self.cancel_menu(CloseReason::Esc);
                     self.refocus_pinned();
                 }
                 KeyName::Backspace if self.depth() > 0 && !c.mods.is_combo() => self.pop_level(at),
@@ -339,7 +348,7 @@ impl State {
                 });
             }
             Key::Code(c) => self.field_code(owner, c),
-            Key::CtrlTap => {}
+            Key::CtrlTap | Key::WinTap => {}
         }
     }
 
@@ -352,7 +361,7 @@ impl State {
         match c.name {
             KeyName::Esc if plain => match owner {
                 Owner::Menu => {
-                    self.cancel_menu();
+                    self.cancel_menu(CloseReason::Esc);
                     self.refocus_pinned();
                 }
                 Owner::Pinned(id) => {
@@ -515,7 +524,7 @@ impl State {
         self.text_changed(Owner::Menu, true);
         // The pinned field takes over: the menu closes (mock-up, his scenario 2: the next hotkey
         // opens a new, empty menu).
-        self.cancel_menu();
+        self.cancel_menu(CloseReason::Pinned);
     }
 
     /// The unpin button of a pinned field: it closes and its text goes to the menu field as one

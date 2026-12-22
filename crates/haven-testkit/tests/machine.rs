@@ -36,6 +36,11 @@ fn open_sticky(s: &mut Sim) {
     assert_eq!(s.state.mode(), MenuMode::Sticky);
 }
 
+fn logged(fx: &[Effect], part: &str) -> bool {
+    fx.iter()
+        .any(|e| matches!(e, Effect::Log(l) if l.message.contains(part)))
+}
+
 fn index_of(fx: &[Effect], pred: impl Fn(&Effect) -> bool) -> usize {
     fx.iter().position(pred).expect("effect not found")
 }
@@ -264,14 +269,14 @@ fn release_before_any_pointer_message_is_a_tap() {
 }
 
 #[test]
-fn moved_without_slot_cancels() {
+fn a_long_press_moved_without_slot_cancels() {
     each_caps(|caps| {
         let mut s = Sim::new(caps);
         if !open_hold(&mut s) {
             return;
         }
         s.aim(0.0, 10.0); // moved (> 6) but still in the dead zone
-        s.advance(50);
+        s.advance(600);
         let fx = s.release("main");
         assert_eq!(s.state.mode(), MenuMode::Closed);
         assert!(Sim::toasts(&fx).is_empty());
@@ -288,13 +293,15 @@ fn move_threshold_is_six() {
             return;
         }
         s.aim(0.0, 6.0);
-        s.release("main");
-        assert_eq!(s.state.mode(), MenuMode::Sticky, "6 px is not a move");
+        s.advance(600);
+        let fx = s.release("main");
+        assert!(logged(&fx, "not moved"), "6 px is not a move");
         let mut s = Sim::new(caps);
         open_hold(&mut s);
         s.aim(0.0, 7.0);
-        s.release("main");
-        assert_eq!(s.state.mode(), MenuMode::Closed, "7 px is a move");
+        s.advance(600);
+        let fx = s.release("main");
+        assert!(logged(&fx, "ms, moved"), "7 px is a move");
     });
 }
 
@@ -893,12 +900,14 @@ fn environment_events_cancel_an_open_menu() {
         let events: Vec<(&str, EnvEvent)> = vec![
             ("lock", EnvEvent::SessionLock),
             ("desktop", EnvEvent::DesktopSwitch),
-            ("display", EnvEvent::DisplayChanged(vec![std_monitor(1.0)])),
+            ("display", EnvEvent::DisplayChanged(vec![std_monitor(1.5)])),
             ("foreground", EnvEvent::ForegroundChanged(other_fg)),
         ];
         for (name, ev) in events {
             let mut s = Sim::new(caps);
             open_sticky(&mut s);
+            // past the time in which a wheel takes a front window change for a late notice
+            s.advance(600);
             let fx = s.env(ev);
             let passive = caps.key_capture == KeyCaptureMode::Passive;
             let expect_closed = name != "foreground" || passive;

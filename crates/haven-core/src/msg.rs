@@ -81,6 +81,8 @@ pub enum PluginEffectPlaceholder {
         plugin: PluginId,
         req: RequestId,
         call: PluginCall,
+        /// The window that keys or text produced by this call may go to; `None` is any.
+        target: Option<u64>,
     },
     /// `$/cancelRequest`.
     Cancel { plugin: PluginId, req: RequestId },
@@ -155,6 +157,10 @@ pub enum Msg {
         command: CliCommand,
         at: Stamp,
     },
+    /// The front window asked for at a hotkey press; `None` when there is none.
+    Foreground(Option<ForegroundInfo>),
+    /// A restarted thread lost the input of whatever was open: close it.
+    InputLost { at: Stamp },
     Selection(SelectionDone),
     /// The clipboard text asked for by `Effect::ReadClipboard`.
     Clipboard(ClipboardDone),
@@ -170,11 +176,14 @@ impl Msg {
         match self {
             Self::Platform(e) => Some(e.at()),
             Self::Timer(t) => Some(t.at),
-            Self::Command { at, .. } => Some(*at),
+            Self::Command { at, .. } | Self::InputLost { at } => Some(*at),
             Self::Selection(s) => Some(s.at),
             Self::Clipboard(c) => Some(c.at),
             Self::Plugin(p) => Some(p.at),
-            Self::Config(_) | Self::Context(_) | Self::RestoreFields(_) => None,
+            Self::Config(_)
+            | Self::Context(_)
+            | Self::Foreground(_)
+            | Self::RestoreFields(_) => None,
         }
     }
 }

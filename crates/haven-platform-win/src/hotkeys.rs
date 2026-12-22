@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use haven_api::{
     BindingFailure, Clock, HotkeyBinding, HotkeyEdge, HotkeyEvent, HotkeyHost, MenuId,
-    PlatformError, PlatformEvent, PlatformResult, Sink,
+    PlatformError, PlatformEvent, PlatformResult, Sink, Stamp,
 };
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -46,6 +46,19 @@ struct Binding {
 struct Held {
     menu: MenuId,
     chord: Chord,
+    /// The last look that saw the chord down (the press itself until then).
+    seen: Stamp,
+}
+
+/// One look at a held chord. When it is found up, returns the stamp of the release: the last
+/// time it was seen down, not the time of this look (which may come late).
+fn look(seen: &mut Stamp, down: bool, now: Stamp) -> Option<Stamp> {
+    if down {
+        *seen = now;
+        None
+    } else {
+        Some(*seen)
+    }
 }
 
 struct State {
@@ -76,15 +89,13 @@ fn mod_flags(c: Chord) -> u32 {
 }
 
 impl State {
-    fn emit(&self, menu: MenuId, edge: HotkeyEdge) {
-        self.sink.post(PlatformEvent::Hotkey(HotkeyEvent {
-            menu,
-            edge,
-            at: self.shared.clock.now(),
-        }));
+    fn emit(&self, menu: MenuId, edge: HotkeyEdge, at: Stamp) {
+        self.sink
+            .post(PlatformEvent::Hotkey(HotkeyEvent { menu, edge, at }));
     }
 
     fn on_hotkey(&mut self, id: i32) {
+        let at = self.shared.clock.now();
         tracing::debug!(target: "hotkey", "WM_HOTKEY id={id} at={:?}", self.shared.clock.now());
         let Some(reg) = self
             .bindings
@@ -96,15 +107,15 @@ impl State {
         };
         let (menu, chord) = (reg.menu.clone(), reg.chord);
         if let Some(old) = self.held.take() {
-            self.emit(old.menu, HotkeyEdge::Released);
+            self.emit(old.menu, HotkeyEdge::Released, old.seen);
         }
         self.shared.set_active_chord(Some(chord));
-        self.emit(menu.clone(), HotkeyEdge::Pressed);
+        self.emit(menu.clone(), HotkeyEdge::Pressed, at);
         // One check right here covers a tap shorter than any setup.
-        if chord_held(chord) {
-            self.held = Some(Held { menu, chord });
-        } else {
-            self.emit(menu, HotkeyEdge::Released);
+        let mut seen = at;
+        match look(&mut seen, chord_held(chord), self.shared.clock.now()) {
+            None => self.held = Some(Held { menu, chord, seen }),
+            Some(released) => self.emit(menu, HotkeyEdge::Released, released),
         }
     }
 
@@ -266,12 +277,13 @@ impl Handler for State {
     }
 
     fn tick(&mut self) {
-        if let Some(h) = &self.held {
-            if !chord_held(h.chord) {
-                let menu = h.menu.clone();
-                self.held = None;
-                self.emit(menu, HotkeyEdge::Released);
-            }
+        let now = self.shared.clock.now();
+        if let Some(h) = &mut self.held
+            && let Some(released) = look(&mut h.seen, chord_held(h.chord), now)
+        {
+            let menu = h.menu.clone();
+            self.held = None;
+            self.emit(menu, HotkeyEdge::Released, released);
         }
     }
 }
@@ -336,6 +348,15 @@ impl HotkeyHost for WinHotkeys {
 mod tests {
     use super::*;
     use crate::keymap::ChordMods;
+
+    #[test]
+    fn the_release_is_dated_to_the_last_look_that_saw_the_chord_held() {
+        let mut seen = Stamp(100);
+        assert_eq!(look(&mut seen, false, Stamp(900)), Some(Stamp(100)), "never seen held");
+        assert_eq!(look(&mut seen, true, Stamp(104)), None);
+        assert_eq!(look(&mut seen, true, Stamp(180)), None);
+        assert_eq!(look(&mut seen, false, Stamp(700)), Some(Stamp(180)));
+    }
 
     fn binding(menu: &str, hotkey: &str) -> HotkeyBinding {
         HotkeyBinding {

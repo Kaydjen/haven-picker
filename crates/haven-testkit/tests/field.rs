@@ -14,6 +14,13 @@ use haven_core::{
 use haven_testkit::fixtures::{builtin, slot};
 use haven_testkit::{Sim, std_config};
 
+const ALT: Mods = Mods {
+    shift: false,
+    ctrl: false,
+    alt: true,
+    win: false,
+};
+
 fn sim() -> Sim {
     Sim::new(Capabilities::default())
 }
@@ -936,6 +943,7 @@ fn alt_tab_keeps_calc_unfocused_and_closes_launcher() {
     // Calc stays open unfocused
     let mut s = setup_calc_and_launcher(std_config());
     open_calc_with_rows(&mut s, "2+2", &["4"]);
+    s.key_with(KeyName::Tab, ALT);
     s.env(EnvEvent::ForegroundChanged(other_fg.clone()));
     assert_eq!(s.state.mode(), MenuMode::Search);
     let f = s.view().dynamic.field.expect("field");
@@ -953,6 +961,7 @@ fn alt_tab_keeps_calc_unfocused_and_closes_launcher() {
         .expect("launcher")
         .1;
     s.search_items("launcher", id, &["Windows Terminal"]);
+    s.key_with(KeyName::Tab, ALT);
     s.env(EnvEvent::ForegroundChanged(other_fg));
     assert_eq!(s.state.mode(), MenuMode::Closed);
 }
@@ -1082,7 +1091,7 @@ fn panel_close_button_closes_unfocused_calc() {
 }
 
 #[test]
-fn fullscreen_app_closes_unfocused_calc_but_borderless_title_update_does_not() {
+fn exclusive_fullscreen_closes_unfocused_calc_but_borderless_does_not() {
     for kind in [FullscreenKind::Borderless, FullscreenKind::Exclusive] {
         let mut s = setup_calc_and_launcher(std_config());
         open_calc_with_rows(&mut s, "2+2", &["4"]);
@@ -1095,7 +1104,12 @@ fn fullscreen_app_closes_unfocused_calc_but_borderless_title_update_does_not() {
             fullscreen: kind,
             elevated: false,
         }));
-        assert_eq!(s.state.mode(), MenuMode::Closed, "{kind:?} must close unfocused calc");
+        let expected = if kind == FullscreenKind::Exclusive {
+            MenuMode::Closed
+        } else {
+            MenuMode::Search
+        };
+        assert_eq!(s.state.mode(), expected, "{kind:?} and the unfocused calc");
     }
 
     // Same-window title update over Borderless fullscreen does not close

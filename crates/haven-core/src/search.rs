@@ -7,6 +7,7 @@ use haven_api::{
     ToastKind,
 };
 
+use crate::menu::CloseReason;
 use crate::msg::{Effect, PluginSearchItem};
 use crate::state::{MenuMode, State, TimerKind};
 
@@ -560,7 +561,10 @@ impl State {
             );
             return;
         }
+        // A menu row types only into the window the menu was opened over; a pinned one anywhere.
+        let target = (owner == Owner::Menu).then_some(self.m.fg.window);
         if owner == Owner::Menu {
+            self.log_close(CloseReason::Action);
             self.m.flash = None;
             self.m.mode = MenuMode::Closing;
             self.cancel_timer(&TimerKind::MaxOpen);
@@ -592,7 +596,9 @@ impl State {
                 self.emit(Effect::Pinned(PinnedCmd::ReturnFocus));
             }
         }
+        self.cur_target = target;
         self.activate_row(&row.plugin, row.search, row.item, action);
+        self.cur_target = None;
     }
 }
 

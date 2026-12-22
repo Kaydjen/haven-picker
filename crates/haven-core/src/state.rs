@@ -7,14 +7,15 @@ use std::sync::Arc;
 
 use haven_api::config::AppRule;
 use haven_api::{Origin, 
-    Capabilities, CliCommand, Config, Dim, DynView, FilterMode, HotkeyBinding, Issue, LogEntry,
+    Capabilities, CliCommand, Config, Dim, DynView, FilterMode, ForegroundInfo, FullscreenKind,
+    HotkeyBinding, Issue, LogEntry,
     LogLevel, MenuId, MenuView, MonitorInfo, PlatformEvent, PluginId, RequestId, SearchId, Stamp,
     TimerFired, TimerId, TimerSpec, Toast, ToastKind, ToastView, TrailLevel, TrayCommand,
     TrayLevel, TrayStatus, View, ViewMode,
 };
 
 use crate::field::Fields;
-use crate::menu::Machine;
+use crate::menu::{CloseReason, Machine, WHEEL_SETTLE_FRONT_MS};
 use crate::msg::{Context, Effect, Msg};
 use crate::plugins::{PluginState, Plugins};
 use crate::resolve::{ResolvedAction, ResolvedMenu, Wheel, mix_rev, resolve_config};
@@ -66,7 +67,7 @@ pub struct State {
     pub(crate) plugins: Plugins,
     pub(crate) search: Option<SearchSession>,
     pub(crate) fields: Fields,
-    pub(crate) pending_selection: BTreeMap<RequestId, ResolvedAction>,
+    pub(crate) pending_selection: BTreeMap<RequestId, (ResolvedAction, Option<u64>)>,
     pub(crate) timers: Vec<(TimerId, TimerKind)>,
     pub(crate) next_timer: u64,
     pub(crate) next_req: u64,
@@ -79,6 +80,9 @@ pub struct State {
     pub(crate) last_origin: Option<Origin>,
     /// Set while the action of a slot is dispatched, so plugin requests remember their slot.
     pub(crate) cur_origin: Option<Origin>,
+    /// The target window of the action being dispatched, and of the requests waiting to be sent.
+    pub(crate) cur_target: Option<u64>,
+    pub(crate) req_targets: BTreeMap<RequestId, u64>,
     pub(crate) req_origins: BTreeMap<RequestId, Origin>,
     pub(crate) out: Vec<Effect>,
 }
@@ -109,6 +113,8 @@ impl State {
             degraded: Vec::new(),
             last_origin: None,
             cur_origin: None,
+            cur_target: None,
+            req_targets: BTreeMap::new(),
             req_origins: BTreeMap::new(),
             out: Vec::new(),
         }
@@ -310,37 +316,52 @@ impl State {
         use haven_api::EnvEvent;
         let open = self.m.mode != MenuMode::Closed;
         match event {
-            EnvEvent::SessionLock | EnvEvent::DesktopSwitch => {
+            EnvEvent::SessionLock => {
                 if open {
-                    self.cancel_menu();
+                    self.cancel_menu(CloseReason::SessionLock);
                 }
             }
-            EnvEvent::ForegroundChanged(info) => {
-                let changed = info.window != self.m.fg.window || info.exe != self.m.fg.exe;
-                let fs_changed = info.fullscreen != self.m.fg.fullscreen;
-                let is_fs = info.fullscreen != haven_api::FullscreenKind::None;
-                self.context.foreground = Some(info.clone());
-                if open && self.m.mode == MenuMode::Search {
-                    if (changed || fs_changed) && is_fs {
-                        self.cancel_menu();
-                    } else if changed
-                        && self.m.field_focused
-                        && self.caps.key_capture == haven_api::KeyCaptureMode::Passive
-                    {
-                        self.m.fg = info;
-                        self.blur_or_close(self.now);
-                    } else if changed && !self.m.field_focused {
-                        self.m.fg = info;
-                    }
-                } else if open && changed && self.caps.key_capture == haven_api::KeyCaptureMode::Passive {
-                    self.cancel_menu();
+            EnvEvent::DesktopSwitch => {
+                if open {
+                    self.cancel_menu(CloseReason::DesktopSwitch);
                 }
             }
+            EnvEvent::ForegroundChanged(info) => self.on_front_changed(info),
             EnvEvent::DisplayChanged(list) => {
+                let changed = self.monitors != list;
                 self.monitors = list;
-                if open {
-                    self.cancel_menu();
+                if open && changed {
+                    self.cancel_menu(CloseReason::Display);
                 }
+            }
+        }
+    }
+
+    /// The menu never takes the focus, so most front window changes (late notices, windows
+    /// that come up by themselves) leave it open.
+    fn on_front_changed(&mut self, info: ForegroundInfo) {
+        let prev = self.context.foreground.replace(info.clone());
+        if self.m.mode == MenuMode::Closed {
+            return;
+        }
+        let new_window = prev.as_ref().is_none_or(|p| p.window != info.window);
+        let exclusive = info.fullscreen == FullscreenKind::Exclusive
+            && (new_window
+                || prev.as_ref().is_some_and(|p| p.fullscreen != FullscreenKind::Exclusive));
+        // `elevated` means a window haven cannot control: it is elevated and haven is not.
+        let elevated = info.elevated && (new_window || prev.is_some_and(|p| !p.elevated));
+        let passive = self.caps.key_capture == haven_api::KeyCaptureMode::Passive;
+        if exclusive {
+            self.cancel_menu(CloseReason::FrontExclusive);
+        } else if elevated {
+            self.cancel_menu(CloseReason::FrontElevated);
+        } else if self.m.switch_keys && passive {
+            self.blur_or_close(self.now, CloseReason::SwitchKeys);
+        } else if matches!(self.m.mode, MenuMode::Hold | MenuMode::Sticky) && passive {
+            // Compared with the window the wheel was opened over, not with the last one.
+            let other = info.window != self.m.fg.window || info.exe != self.m.fg.exe;
+            if other && self.now.since(self.m.pressed_at) >= WHEEL_SETTLE_FRONT_MS {
+                self.cancel_menu(CloseReason::WheelFront);
             }
         }
     }
@@ -367,9 +388,9 @@ impl State {
                     && self.m.mode != MenuMode::Closed
                 {
                     if self.m.mode == MenuMode::Search && self.m.field_focused {
-                        self.blur_or_close(at);
+                        self.blur_or_close(at, CloseReason::FocusLost);
                     } else {
-                        self.cancel_menu();
+                        self.cancel_menu(CloseReason::FocusLost);
                     }
                 }
             }
@@ -413,7 +434,7 @@ impl State {
             PlatformEvent::ThreadDied { name, .. } => {
                 self.log(LogLevel::Error, "thread", format!("{name} died"));
                 if self.m.mode != MenuMode::Closed {
-                    self.cancel_menu();
+                    self.cancel_menu(CloseReason::ThreadDied);
                 }
                 if !self.degraded.contains(&name) {
                     self.degraded.push(name);
@@ -429,7 +450,7 @@ impl State {
             UiEvent::PanelFocus => self.focus_field(at),
             UiEvent::PanelClose => {
                 if self.m.mode != MenuMode::Closed {
-                    self.cancel_menu();
+                    self.cancel_menu(CloseReason::PanelClose);
                 }
             }
             UiEvent::FieldSelect { anchor, caret } => {
@@ -465,16 +486,16 @@ impl State {
                 match self.m.mode {
                     MenuMode::Closed => self.open_menu(&menu, at, false),
                     MenuMode::Closing => {}
-                    _ if same => self.cancel_menu(),
+                    _ if same => self.cancel_menu(CloseReason::Cli),
                     _ => {
-                        self.cancel_menu();
+                        self.cancel_menu(CloseReason::Cli);
                         self.open_menu(&menu, at, false);
                     }
                 }
             }
             CliCommand::Close => {
                 if self.m.mode != MenuMode::Closed {
-                    self.cancel_menu();
+                    self.cancel_menu(CloseReason::Cli);
                 }
             }
             CliCommand::Reload => self.emit(Effect::Builtin(haven_api::Builtin::Reload)),
@@ -779,6 +800,12 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
         Msg::Command { command, at } => state.on_command(command, at),
         Msg::Selection(s) => state.on_selection(s),
         Msg::Context(c) => state.on_context(c),
+        Msg::Foreground(fg) => state.context.foreground = fg,
+        Msg::InputLost { .. } => {
+            if state.m.mode != MenuMode::Closed {
+                state.cancel_menu(CloseReason::ThreadDied);
+            }
+        }
         Msg::Clipboard(c) => state.on_clipboard(c),
         Msg::RestoreFields(s) => state.restore_fields(s),
     }

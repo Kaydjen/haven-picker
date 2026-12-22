@@ -48,8 +48,9 @@ pub struct HookCore {
     pressed: Vec<u32>,
     /// Keys that were already down when the hook was armed (pass entirely until released).
     down_at_arm: Vec<u32>,
-    /// A Ctrl key went down on its own and nothing else was pressed since (a possible tap).
-    ctrl_tap: Option<u32>,
+    /// A Ctrl or Win key went down on its own and nothing else was pressed since (a possible
+    /// tap).
+    tap: Option<u32>,
 }
 
 fn mods_of(pressed: &[u32]) -> Mods {
@@ -79,7 +80,7 @@ impl HookCore {
             tracker: SwallowTracker::new(),
             pressed: held_at_arm.clone(),
             down_at_arm: held_at_arm,
-            ctrl_tap: None,
+            tap: None,
         }
     }
 
@@ -89,23 +90,29 @@ impl HookCore {
         }
         let vk = key.vk;
         if !key.down {
-            let was_tap = self.ctrl_tap == Some(vk);
+            let was_tap = self.tap == Some(vk);
             if was_tap {
-                self.ctrl_tap = None;
+                self.tap = None;
             }
             self.pressed.retain(|k| *k != vk);
             if let Some(i) = self.down_at_arm.iter().position(|k| *k == vk) {
                 self.down_at_arm.swap_remove(i);
                 return PASS;
             }
-            if was_tap && mode != FilterMode::Off && !env.in_chord(vk, Mods::default()) {
-                return Outcome {
-                    verdict: self.tracker.on_up(vk),
-                    event: Some(KeyEvent {
-                        key: Key::CtrlTap,
-                        at: env.now(),
-                    }),
+            if was_tap && mode != FilterMode::Off {
+                // A Win tap counts also under a Win hotkey: the Win held at arm never gets
+                // here. A Ctrl that is part of the menu chord is not a tap.
+                let tap = if matches!(vk, VK_LWIN | VK_RWIN) {
+                    Some(Key::WinTap)
+                } else {
+                    (!env.in_chord(vk, Mods::default())).then_some(Key::CtrlTap)
                 };
+                if let Some(key) = tap {
+                    return Outcome {
+                        verdict: self.tracker.on_up(vk),
+                        event: Some(KeyEvent { key, at: env.now() }),
+                    };
+                }
             }
             return Outcome {
                 verdict: self.tracker.on_up(vk),
@@ -117,11 +124,14 @@ impl HookCore {
         if !repeat {
             self.pressed.push(vk);
         }
-        // Only a lone Ctrl press can become a tap; any other key down spoils it.
-        if matches!(vk, VK_LCONTROL | VK_RCONTROL) && first_key && !self.down_at_arm.contains(&vk) {
-            self.ctrl_tap = Some(vk);
+        // Only a lone Ctrl or Win press can become a tap; any other key down spoils it.
+        if matches!(vk, VK_LCONTROL | VK_RCONTROL | VK_LWIN | VK_RWIN)
+            && first_key
+            && !self.down_at_arm.contains(&vk)
+        {
+            self.tap = Some(vk);
         } else if !repeat {
-            self.ctrl_tap = None;
+            self.tap = None;
         }
         if is_modifier_vk(vk) {
             return PASS;
@@ -307,6 +317,58 @@ mod tests {
         assert_eq!(c.process(STICKY, down(VK_LCONTROL), &e), PASS);
         let o = c.process(STICKY, down(0x7A), &e);
         assert_eq!(o, Outcome { verdict: Verdict::Pass, event: None });
+    }
+
+    fn keys(c: &mut HookCore, env: &Env, raw: &[RawKey]) -> Vec<Key> {
+        raw.iter()
+            .filter_map(|k| {
+                let o = c.process(STICKY, *k, env);
+                if is_modifier_vk(k.vk) {
+                    assert_eq!(o.verdict, Verdict::Pass, "modifiers are never swallowed");
+                }
+                o.event.map(|e| e.key)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_lone_win_tap_is_reported_and_passes() {
+        let (mut c, env) = core(Vec::new());
+        let got = keys(&mut c, &env, &[down(VK_LWIN), down(VK_LWIN), up(VK_LWIN)]);
+        assert_eq!(got, vec![Key::WinTap]);
+        let got = keys(&mut c, &env, &[down(VK_RWIN), up(VK_RWIN)]);
+        assert_eq!(got, vec![Key::WinTap]);
+    }
+
+    #[test]
+    fn win_held_when_the_menu_opened_is_not_a_tap_but_still_modifies() {
+        // Win+D is still down at arm; D repeats are not reported to the hook as held keys.
+        let (mut c, env) = core(vec![VK_LWIN]);
+        assert_eq!(keys(&mut c, &env, &[up(VK_LWIN)]), Vec::new());
+
+        let (mut c, env) = core(vec![VK_LWIN]);
+        let got = keys(&mut c, &env, &[down(0x09), up(0x09), up(VK_LWIN)]);
+        assert!(
+            matches!(got.as_slice(), [Key::Code(k)] if k.vk == 0x09 && k.mods.win),
+            "{got:?}"
+        );
+    }
+
+    #[test]
+    fn win_with_another_key_is_not_a_tap() {
+        let (mut c, env) = core(Vec::new());
+        let got = keys(
+            &mut c,
+            &env,
+            &[down(VK_LWIN), down(0x20), up(0x20), up(VK_LWIN)],
+        );
+        assert!(!got.contains(&Key::WinTap), "{got:?}");
+        let got = keys(
+            &mut c,
+            &env,
+            &[down(VK_LCONTROL), down(VK_LWIN), up(VK_LWIN), up(VK_LCONTROL)],
+        );
+        assert!(got.is_empty(), "{got:?}");
     }
 
     #[test]

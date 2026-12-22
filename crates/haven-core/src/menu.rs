@@ -1,12 +1,13 @@
 //! The menu state machine (design 3.5): open, pointer, release, keys, nested levels, select,
 //! close. Everything is an `impl State` block; effects go to `State::out`.
 
+use std::fmt;
 use std::sync::Arc;
 
 use haven_api::config::{MAX_SUBMENU_DEPTH, PointerMode, Position};
 use haven_api::{
     Builtin, ExclusiveMode, FilterMode, ForegroundInfo, FullscreenKind, HookCmd, HotkeyEdge,
-    HotkeyEvent, Inject, InjectRequest, Key, KeyEvent, KeyName, LogLevel, MenuId, MonitorInfo,
+    HotkeyEvent, Inject, InjectRequest, Key, KeyCode, KeyEvent, KeyName, LogLevel, MenuId, MonitorInfo,
     MouseHookCmd, OverlayCmd, Placement, Point, PointerCmd, PointerDelta, SameHotkey, Stamp,
     ToastKind, ToastView, TypingMode, Vector,
 };
@@ -16,6 +17,17 @@ use crate::msg::{Effect, SelectionDone};
 use crate::resolve::{ResolvedAction, Wheel};
 use crate::search::Owner;
 use crate::state::{MenuMode, State, TimerKind};
+
+/// Alt or Win with any key, Ctrl+Esc and Ctrl+Shift+Esc bring another window forward.
+/// Win+Space only changes the keyboard layout.
+fn switches_windows(c: &KeyCode) -> bool {
+    const VK_SPACE: u32 = 0x20;
+    let mods = c.mods;
+    if c.vk == VK_SPACE && mods.win && !mods.alt && !mods.ctrl {
+        return false;
+    }
+    mods.alt || mods.win || (mods.ctrl && c.name == KeyName::Esc)
+}
 
 /// What opened the menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,10 +106,78 @@ pub(crate) struct Machine {
     pub pointer_mode: PointerMode,
     pub monitor: Option<MonitorInfo>,
     pub dpi: f32,
+    /// The window the menu was opened over: the target of typed keys and text. The last
+    /// front window is `Context::foreground`.
     pub fg: ForegroundInfo,
+    /// Keys that switch windows were pressed: the next foreground event counts.
+    pub switch_keys: bool,
     pub toast: Option<ToastView>,
     pub shown_toasts: Vec<String>,
 }
+
+/// Why an open menu or wheel was closed; written to the log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CloseReason {
+    SecondPress,
+    OtherHotkey,
+    OutsideClick,
+    FocusLost,
+    Esc,
+    PanelClose,
+    FrontExclusive,
+    FrontElevated,
+    SwitchKeys,
+    WheelFront,
+    Display,
+    SessionLock,
+    DesktopSwitch,
+    ThreadDied,
+    MaxOpen,
+    Release { press_ms: u64, moved: bool },
+    Submenu,
+    Blind,
+    Cli,
+    Action,
+    Pinned,
+}
+
+impl fmt::Display for CloseReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let text = match self {
+            Self::SecondPress => "second press",
+            Self::OtherHotkey => "another hotkey",
+            Self::OutsideClick => "outside click",
+            Self::FocusLost => "focus lost",
+            Self::Esc => "Esc",
+            Self::PanelClose => "panel close button",
+            Self::FrontExclusive => "front window changed (exclusive fullscreen)",
+            Self::FrontElevated => "front window changed (elevated)",
+            Self::SwitchKeys => "front window changed (switch keys)",
+            Self::WheelFront => "front window changed (wheel)",
+            Self::Display => "display changed",
+            Self::SessionLock => "session lock",
+            Self::DesktopSwitch => "desktop switch",
+            Self::ThreadDied => "thread died",
+            Self::MaxOpen => "max_open",
+            Self::Release { press_ms, moved } => {
+                let moved = if *moved { "moved" } else { "not moved" };
+                return write!(f, "wheel release in the centre (held {press_ms} ms, {moved})");
+            }
+            Self::Submenu => "submenu could not open",
+            Self::Blind => "blind",
+            Self::Cli => "CLI",
+            Self::Action => "action",
+            Self::Pinned => "pinned",
+        };
+        f.write_str(text)
+    }
+}
+
+/// Text of the refusal to type when another window came forward.
+pub const FRONT_REFUSAL: &str = "Another window came to the front. Nothing was typed.";
+
+/// A foreground change this soon after a wheel opened is taken for a late notice.
+pub(crate) const WHEEL_SETTLE_FRONT_MS: u64 = 500;
 
 impl Default for Machine {
     fn default() -> Self {
@@ -131,6 +211,7 @@ impl Default for Machine {
             monitor: None,
             dpi: 1.0,
             fg: ForegroundInfo::default(),
+            switch_keys: false,
             toast: None,
             shown_toasts: Vec::new(),
         }
@@ -157,7 +238,12 @@ impl State {
             // A hotkey during the flash is ignored (design 3.5).
             MenuMode::Closing => {}
             MenuMode::Search if !self.m.field_focused => {
-                self.cancel_menu();
+                let reason = if self.m.menu.as_ref() == Some(menu) {
+                    CloseReason::SecondPress
+                } else {
+                    CloseReason::OtherHotkey
+                };
+                self.cancel_menu(reason);
             }
             mode => {
                 self.m.last_input = at;
@@ -165,11 +251,11 @@ impl State {
                     // Same menu: "press again closes", except while the key is still held.
                     if mode != MenuMode::Hold && self.config.tuning.same_hotkey == SameHotkey::Close
                     {
-                        self.cancel_menu();
+                        self.cancel_menu(CloseReason::SecondPress);
                         self.refocus_pinned();
                     }
                 } else {
-                    self.cancel_menu();
+                    self.cancel_menu(CloseReason::OtherHotkey);
                     self.open_menu(menu, at, true);
                 }
             }
@@ -184,13 +270,14 @@ impl State {
         let hot = self.m.hot;
         let wheel = self.active_wheel();
         let (Some(wheel), Some(i)) = (wheel, hot) else {
-            // No slot under the pointer: a short press without movement is a tap.
-            let tap =
-                !self.m.moved && at.since(self.m.pressed_at) < u64::from(self.config.tuning.tap_ms);
-            if tap {
+            // No slot under the pointer: a short press is a tap, even if the pointer moved.
+            let press_ms = at.since(self.m.pressed_at);
+            if press_ms < u64::from(self.config.tuning.tap_ms) {
+                self.recentre(at);
                 self.go_sticky();
             } else {
-                self.cancel_menu();
+                let moved = self.m.moved;
+                self.cancel_menu(CloseReason::Release { press_ms, moved });
             }
             return;
         };
@@ -199,7 +286,7 @@ impl State {
             if self.push_level(i, at) {
                 self.go_sticky();
             } else {
-                self.cancel_menu();
+                self.cancel_menu(CloseReason::Submenu);
             }
             return;
         }
@@ -217,10 +304,23 @@ impl State {
     /// Hold turns into Sticky; in blind mode a tap menu would be an invisible trap, so cancel.
     fn go_sticky(&mut self) {
         if self.m.blind {
-            self.cancel_menu();
+            self.cancel_menu(CloseReason::Blind);
         } else {
             self.become_sticky();
         }
+    }
+
+    /// The pointer goes back to the wheel centre; leftover motion does not launch.
+    fn recentre(&mut self, at: Stamp) {
+        if !self.m.moved {
+            return;
+        }
+        if let Some(level) = self.m.levels.last() {
+            self.m.p = level.origin;
+        }
+        self.m.moved = false;
+        self.m.hot = None;
+        self.m.settle_until = at.plus_ms(u64::from(self.config.tuning.settle_ms));
     }
 
     /// Hold to the tap-menu (wheel phase).
@@ -637,6 +737,9 @@ impl State {
 
     /// A choice was made: disarm, flash (or hide at once), then the action's effects.
     fn commit(&mut self, idx: usize, action: &ResolvedAction) {
+        // The machine may be reset before the action runs.
+        let target = Some(self.m.fg.window);
+        self.log_close(CloseReason::Action);
         self.m.hot = Some(idx);
         self.m.flash = Some(idx);
         self.m.mode = MenuMode::Closing;
@@ -655,15 +758,24 @@ impl State {
             self.set_timer(TimerKind::Flash, flash);
         }
         if self.needs_selection(action) {
+            // Reading the selection sends keys too.
+            if self.refuse_other_front(target) {
+                return;
+            }
             let req = self.new_req();
-            self.pending_selection.insert(req, action.clone());
+            self.pending_selection.insert(req, (action.clone(), target));
             self.emit(Effect::ReadSelection(req));
         } else {
-            self.dispatch_action(action, None);
+            self.dispatch_action(action, None, target);
         }
     }
 
-    pub(crate) fn dispatch_action(&mut self, action: &ResolvedAction, selection: Option<&str>) {
+    pub(crate) fn dispatch_action(
+        &mut self,
+        action: &ResolvedAction,
+        selection: Option<&str>,
+        target: Option<u64>,
+    ) {
         match action {
             ResolvedAction::Run(r) => {
                 let mut r = r.clone();
@@ -677,6 +789,9 @@ impl State {
             }
             ResolvedAction::Open(t) => self.emit(Effect::Open(t.clone())),
             ResolvedAction::Keys(k) => {
+                if self.refuse_other_front(target) {
+                    return;
+                }
                 let request = self.new_req();
                 self.emit(Effect::Inject(InjectRequest {
                     request,
@@ -684,6 +799,9 @@ impl State {
                 }));
             }
             ResolvedAction::Text(t) => {
+                if self.refuse_other_front(target) {
+                    return;
+                }
                 let request = self.new_req();
                 self.emit(Effect::Inject(InjectRequest {
                     request,
@@ -692,7 +810,7 @@ impl State {
             }
             ResolvedAction::Chain(steps) => {
                 for s in steps {
-                    self.dispatch_action(s, selection);
+                    self.dispatch_action(s, selection, target);
                 }
             }
             ResolvedAction::Builtin(
@@ -712,18 +830,20 @@ impl State {
                 params,
             } => {
                 self.cur_origin = self.last_origin.clone();
+                self.cur_target = target;
                 self.invoke_plugin(plugin, action, params, selection.map(str::to_owned));
                 self.cur_origin = None;
+                self.cur_target = None;
             }
         }
     }
 
     pub(crate) fn on_selection(&mut self, s: SelectionDone) {
-        let Some(action) = self.pending_selection.remove(&s.request) else {
+        let Some((action, target)) = self.pending_selection.remove(&s.request) else {
             return;
         };
         match s.result {
-            Ok(text) => self.dispatch_action(&action, Some(&text)),
+            Ok(text) => self.dispatch_action(&action, Some(&text), target),
             Err(e) => self.toast(
                 "selection",
                 ToastKind::Warning,
@@ -742,12 +862,18 @@ impl State {
             return;
         }
         self.m.last_input = ev.at;
+        match &ev.key {
+            Key::Code(c) if switches_windows(c) => self.m.switch_keys = true,
+            Key::WinTap => self.m.switch_keys = true,
+            Key::Text(_) => self.m.switch_keys = false,
+            _ => {}
+        }
         if !self.m.typing_ok {
             // Typing is off here, yet Esc still closes the wheel.
             if self.m.mode == MenuMode::Sticky
                 && matches!(&ev.key, Key::Code(c) if c.name == KeyName::Esc && !c.mods.is_combo())
             {
-                self.cancel_menu();
+                self.cancel_menu(CloseReason::Esc);
                 self.refocus_pinned();
             }
             return;
@@ -773,9 +899,43 @@ impl State {
     // ---- close ----
 
     /// Closes everything now (cancel, Esc, hotkey again, environment change).
-    pub(crate) fn cancel_menu(&mut self) {
+    pub(crate) fn cancel_menu(&mut self, reason: CloseReason) {
+        self.log_close(reason);
         self.disarm_input();
         self.finish_close();
+    }
+
+    /// One line for each close; a menu already closing was logged when it was chosen.
+    /// Never the typed text, parameters or window titles.
+    pub(crate) fn log_close(&mut self, reason: CloseReason) {
+        if matches!(self.m.mode, MenuMode::Closed | MenuMode::Closing) {
+            return;
+        }
+        let ms = self.now.since(self.m.pressed_at);
+        let exe = match &self.context.foreground {
+            Some(fg) if !fg.exe.is_empty() => fg.exe.clone(),
+            _ => "unknown".to_owned(),
+        };
+        self.log(
+            LogLevel::Info,
+            "menu",
+            format!("closed: {reason}; {ms} ms after opening; front {exe}"),
+        );
+    }
+
+    /// Keys and text go only to the window the menu was opened over. `None` (pinned fields)
+    /// and unknown window ids never refuse. Says so to the user when it refuses.
+    fn refuse_other_front(&mut self, target: Option<u64>) -> bool {
+        let front = self.context.foreground.as_ref().map_or(0, |f| f.window);
+        let other = target.is_some_and(|t| t != 0 && front != 0 && t != front);
+        if other {
+            self.toast(
+                "front-changed",
+                ToastKind::Warning,
+                FRONT_REFUSAL,
+            );
+        }
+        other
     }
 
     /// The end of every path: hide, stop the pointer, forget the machine, apply a deferred
@@ -816,8 +976,7 @@ impl State {
         let max = u64::from(self.config.tuning.max_open_ms);
         let idle = at.since(self.m.last_input);
         if idle >= max {
-            self.log(LogLevel::Warn, "menu", "closed by the max_open_ms failsafe");
-            self.cancel_menu();
+            self.cancel_menu(CloseReason::MaxOpen);
         } else {
             self.set_timer(TimerKind::MaxOpen, (max - idle) as u32);
         }

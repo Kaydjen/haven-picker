@@ -148,17 +148,25 @@ impl ContextSource {
     }
 
     pub fn context(&self) -> Context {
-        let b = self.backend.get();
         Context {
-            cursor: b.pointer.cursor_position(),
-            foreground: b.foreground.current(),
+            foreground: self.backend.get().foreground.current(),
+            ..self.press_context()
+        }
+    }
+
+    /// What must be read at the press itself, on the hotkey or hook thread. The foreground
+    /// query can be slow, so the owner thread asks it when it takes the press.
+    pub fn press_context(&self) -> Context {
+        Context {
+            cursor: self.backend.get().pointer.cursor_position(),
+            foreground: None,
             monitors: Some(self.monitors()),
         }
     }
 }
 
 /// What platform adapters post to: wraps their events into `Msg`s. A pressed hotkey is preceded
-/// by a `Msg::Context` (cursor, foreground, monitors) so the core never has to ask.
+/// by a `Msg::Context` (cursor, monitors) so the core never has to ask.
 pub struct AppSink {
     pub inbox: Inbox,
     pub context: Arc<ContextSource>,
@@ -170,7 +178,7 @@ impl Sink for AppSink {
         match &event {
             PlatformEvent::Hotkey(h) if h.edge == HotkeyEdge::Pressed => {
                 self.trace.mark_start();
-                self.inbox.msg(Msg::Context(self.context.context()));
+                self.inbox.msg(Msg::Context(self.context.press_context()));
             }
             PlatformEvent::Env {
                 event: EnvEvent::DisplayChanged(list),

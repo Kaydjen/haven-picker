@@ -92,6 +92,10 @@ impl Handler for State {
     fn win_event(&mut self, event: u32, hwnd: HWND) {
         match event {
             EVENT_SYSTEM_FOREGROUND => {
+                // SAFETY: plain query without arguments.
+                if !is_current(hwnd, unsafe { GetForegroundWindow() }) {
+                    return;
+                }
                 if let Some(info) = info_for(hwnd) {
                     self.shared.set_exclusive_fullscreen(
                         info.fullscreen == haven_api::FullscreenKind::Exclusive,
@@ -103,6 +107,11 @@ impl Handler for State {
             _ => {}
         }
     }
+}
+
+/// Notices are delivered late: only one about the window that is in front now counts.
+fn is_current(notice: HWND, front: HWND) -> bool {
+    !notice.is_null() && notice == front
 }
 
 impl Drop for State {
@@ -169,5 +178,18 @@ impl EnvWatch for WinEnvWatch {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_outdated_front_notice_is_dropped() {
+        let (a, b) = (8 as HWND, 16 as HWND);
+        assert!(is_current(a, a));
+        assert!(!is_current(a, b), "another window is in front by now");
+        assert!(!is_current(std::ptr::null_mut(), std::ptr::null_mut()));
     }
 }

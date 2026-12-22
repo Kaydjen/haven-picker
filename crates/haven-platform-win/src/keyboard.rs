@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 use std::ptr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use haven_api::{
     Clock, FilterMode, HotkeyEdge, HotkeyEvent, KeyCapture, KeyFilter, MenuId, Mods,
@@ -58,6 +58,8 @@ struct HookCtx {
     typing: Option<HookCore>,
     hotkeys: HotkeyMatcher,
     pending_hotkeys: VecDeque<PendingHotkey>,
+    /// Set while a re-installed hook still waits to hear from the keys it swallowed before.
+    reinstalled: Option<Instant>,
     mode: Arc<AtomicU8>,
     sink: Arc<SinkCell>,
     shared: Arc<Shared>,
@@ -132,6 +134,10 @@ unsafe extern "system" fn ll_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT 
                 own: kb.flags & LLKHF_INJECTED != 0 && kb.dwExtraInfo == INJECT_MARKER,
             };
             ctx.last_event = Instant::now();
+            if ctx.reinstalled.is_some_and(|t| t.elapsed() >= REPEAT_WAIT) {
+                ctx.reinstalled = None;
+                ctx.hotkeys.forget_unconfirmed();
+            }
             if !ctx.hotkeys.is_empty() {
                 let hm = ctx.hotkeys.process(key);
                 if let Some((menu, chord, edge)) = hm.event {
@@ -189,6 +195,9 @@ fn send_mask_key() {
         unsafe { SendInput(1, &raw const input, size_of::<INPUT>() as i32) };
     }
 }
+
+/// Longer than the longest keyboard repeat delay.
+const REPEAT_WAIT: Duration = Duration::from_millis(1100);
 
 /// Virtual keys that are physically down now (mouse buttons excluded).
 fn keys_down_now() -> Vec<u32> {
@@ -337,7 +346,6 @@ impl State {
         self.remove();
         CTX.with(|c| {
             if let Some(ctx) = c.borrow_mut().as_mut() {
-                ctx.hotkeys.reset();
                 ctx.pending_hotkeys.clear();
                 ctx.typing = None;
             }
@@ -345,6 +353,18 @@ impl State {
         if let Err(e) = self.sync_hook() {
             tracing::warn!(target: "keyboard", "refresh hook failed: {e}");
         }
+        let hooked = !self.hook.is_null();
+        CTX.with(|c| {
+            if let Some(ctx) = c.borrow_mut().as_mut() {
+                // A hotkey still held must neither fire again nor reach Windows.
+                if hooked {
+                    ctx.hotkeys.reinstalled(&keys_down_now());
+                    ctx.reinstalled = Some(Instant::now());
+                } else {
+                    ctx.hotkeys.reset();
+                }
+            }
+        });
     }
 }
 
@@ -362,6 +382,7 @@ impl Handler for State {
                 typing: None,
                 hotkeys: HotkeyMatcher::new(),
                 pending_hotkeys: VecDeque::new(),
+                reinstalled: None,
                 mode: Arc::clone(&self.mode),
                 sink: Arc::clone(&self.sink),
                 shared: Arc::clone(&self.shared),

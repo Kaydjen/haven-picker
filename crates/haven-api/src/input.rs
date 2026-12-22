@@ -69,6 +69,8 @@ pub enum Key {
     Text(String),
     /// Ctrl went down and up with no other key between and not as part of the menu chord.
     CtrlTap,
+    /// A Win key pressed and released on its own (the Start menu).
+    WinTap,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -96,6 +96,8 @@ pub struct HotkeyMatcher {
     mods: u8,
     swallowed: SwallowedVks,
     held: Option<HeldHotkey>,
+    /// Swallowed keys not heard from since the hook was installed again.
+    unconfirmed: SwallowedVks,
 }
 
 impl HotkeyMatcher {
@@ -135,7 +137,33 @@ impl HotkeyMatcher {
     pub fn reset(&mut self) {
         self.mods = 0;
         self.swallowed.clear();
+        self.unconfirmed.clear();
         self.held = None;
+    }
+
+    /// The hook was installed again: the modifiers are what is down now. Swallowed keys stay
+    /// swallowed, because Windows does not report a key the hook swallowed as down: only its
+    /// next repeat or key-up shows that it is still held.
+    pub fn reinstalled(&mut self, down_vks: &[u32]) {
+        self.seed_modifiers(down_vks);
+        self.unconfirmed.clear();
+        for &vk in &self.swallowed.slots[..usize::from(self.swallowed.len)] {
+            if !down_vks.contains(&vk) {
+                self.unconfirmed.insert(vk);
+            }
+        }
+    }
+
+    /// Called once a held key has had the time to repeat: what stayed silent was released
+    /// while there was no hook.
+    pub fn forget_unconfirmed(&mut self) {
+        for &vk in &self.unconfirmed.slots[..usize::from(self.unconfirmed.len)] {
+            self.swallowed.remove(vk);
+            if self.held.as_ref().is_some_and(|h| h.chord.key == vk) {
+                self.held = None;
+            }
+        }
+        self.unconfirmed.clear();
     }
 
     /// Processes a single raw keyboard event.
@@ -147,6 +175,7 @@ impl HotkeyMatcher {
         if key.own {
             return PASS;
         }
+        self.unconfirmed.remove(key.vk);
 
         let bit = mod_bit(key.vk);
         if bit != 0 {
@@ -331,6 +360,39 @@ mod tests {
         assert_eq!(m.process(up(VK_D)), PASS);
         assert_eq!(m.process(up(VK_LSHIFT)), PASS);
         assert_eq!(m.process(up(VK_LWIN)), PASS);
+    }
+
+    #[test]
+    fn a_held_hotkey_stays_swallowed_when_the_hook_is_installed_again() {
+        let win_d = chord("Win+D");
+        let mut m = HotkeyMatcher::new();
+        m.set_bindings(vec![(menu("main"), win_d)]);
+        m.process(down(VK_LWIN));
+        assert!(m.process(down(VK_D)).event.is_some());
+
+        // Windows reports Win as down, not the swallowed D.
+        m.reinstalled(&[VK_LWIN]);
+        let repeat = m.process(down(VK_D));
+        assert!(repeat.swallow, "must not leak to Windows");
+        assert_eq!(repeat.event, None, "must not fire again");
+        m.forget_unconfirmed();
+        assert!(m.process(down(VK_D)).event.is_none(), "heard from, so still held");
+        let released = m.process(up(VK_D));
+        assert!(released.swallow);
+        assert!(matches!(released.event, Some((_, _, HotkeyEdge::Released))));
+    }
+
+    #[test]
+    fn a_hotkey_released_while_there_was_no_hook_is_forgotten() {
+        let mut m = HotkeyMatcher::new();
+        m.set_bindings(vec![(menu("main"), chord("Win+D"))]);
+        m.process(down(VK_LWIN));
+        m.process(down(VK_D));
+
+        m.reinstalled(&[]);
+        m.forget_unconfirmed();
+        m.process(down(VK_LWIN));
+        assert!(m.process(down(VK_D)).event.is_some(), "a new press fires");
     }
 
     #[test]

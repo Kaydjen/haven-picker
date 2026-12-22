@@ -257,6 +257,30 @@ impl Sim {
         })))
     }
 
+    /// A Win key pressed and released on its own.
+    pub fn win_tap(&mut self) -> Vec<Effect> {
+        let at = self.stamp();
+        self.send(Msg::Platform(PlatformEvent::Key(KeyEvent {
+            key: Key::WinTap,
+            at,
+        })))
+    }
+
+    /// A named key with its virtual key code and modifiers.
+    pub fn key_vk(&mut self, name: KeyName, vk: u32, mods: Mods) -> Vec<Effect> {
+        let at = self.stamp();
+        self.send(Msg::Platform(PlatformEvent::Key(KeyEvent {
+            key: Key::Code(KeyCode {
+                name,
+                vk,
+                scan: 0,
+                mods,
+                repeat: false,
+            }),
+            at,
+        })))
+    }
+
     /// A left click while the mouse hook is armed.
     pub fn click(&mut self) -> Vec<Effect> {
         let at = self.stamp();
@@ -529,6 +553,7 @@ impl Sim {
                     plugin: id,
                     req,
                     call,
+                    ..
                 } if id.as_str() == plugin => Some((req, call)),
                 _ => None,
             })
