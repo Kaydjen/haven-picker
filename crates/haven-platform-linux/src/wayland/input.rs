@@ -1,5 +1,5 @@
-//! The grab: when it exists, what its keyboard and mouse events become, and the order of the
-//! events haven posts.
+//! The grab: when it exists, what its keyboard events become, and the order of the events haven
+//! posts.
 
 use std::sync::{PoisonError, mpsc};
 use std::time::{Duration, Instant};
@@ -9,27 +9,22 @@ use haven_api::{
     Stamp, Vector,
 };
 use smithay_client_toolkit::reexports::client::protocol::wl_keyboard::WlKeyboard;
-use smithay_client_toolkit::reexports::client::protocol::wl_pointer::WlPointer;
 use smithay_client_toolkit::reexports::client::protocol::wl_seat::WlSeat;
 use smithay_client_toolkit::reexports::client::protocol::wl_surface::WlSurface;
 use smithay_client_toolkit::reexports::client::{Connection, QueueHandle};
 use smithay_client_toolkit::seat::keyboard::{
     KeyEvent as XkbKey, KeyboardHandler, Keysym, Modifiers, RawModifiers,
 };
-use smithay_client_toolkit::seat::pointer::{
-    CursorIcon, PointerEvent, PointerEventKind, PointerHandler, ThemeSpec, ThemedPointer,
-};
+use smithay_client_toolkit::seat::pointer::{ThemeSpec, ThemedPointer};
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::wlr_layer::KeyboardInteractivity;
-use smithay_client_toolkit::{delegate_keyboard, delegate_pointer, delegate_seat};
+use smithay_client_toolkit::{delegate_keyboard, delegate_seat};
 
 use super::State;
-use crate::claims::{Claims, Edge, MouseMode};
+use crate::claims::{Claims, Edge};
 use crate::keys::{Keyboard, Press};
 
-/// The left button (`BTN_LEFT`).
-const LEFT: u32 = 0x110;
 /// Pointer movement is gathered this long.
 const COALESCE: Duration = Duration::from_millis(2);
 /// The longest a press or a query waits to learn where the mouse is.
@@ -44,16 +39,16 @@ pub(super) struct Input {
     pub claims: Claims,
     pub keys: Keyboard,
     pub chords: Vec<HotkeyBinding>,
-    mods: Mods,
+    pub mods: Mods,
     keyboard: Option<WlKeyboard>,
-    pointer: Option<ThemedPointer>,
+    pub pointer: Option<ThemedPointer>,
     /// The grab has the keyboard, on one of its covers.
     focused: bool,
     /// Where movement is counted from while the feed is on.
     base: Option<Point>,
     moved: Vector,
     flushing: bool,
-    cursor_hidden: bool,
+    pub cursor_hidden: bool,
     queries: Vec<mpsc::Sender<Option<Point>>>,
     /// Outdates the timers of earlier presses and queries.
     presses: u64,
@@ -61,7 +56,7 @@ pub(super) struct Input {
 }
 
 impl State {
-    fn post(&mut self, event: PlatformEvent) {
+    pub(super) fn post(&mut self, event: PlatformEvent) {
         self.flush_movement();
         self.events.post(event);
     }
@@ -99,6 +94,7 @@ impl State {
                 .unwrap_or_else(PoisonError::into_inner)
                 .grab();
             self.surfaces.grab = self.covers(KeyboardInteractivity::Exclusive);
+            self.update_panel_input();
         } else if !wanted && !self.surfaces.grab.is_empty() {
             self.drop_grab();
         }
@@ -116,6 +112,7 @@ impl State {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .release(Instant::now());
+        self.update_panel_input();
     }
 
     /// The monitors changed: the grab has to cover the new ones.
@@ -143,6 +140,7 @@ impl State {
             .find(|b| b.menu == menu)
             .map(|b| b.hotkey.clone());
         self.input.keys.set_chord(chord);
+        self.measure_areas();
         self.surfaces.expect_frame();
         let owed = self.presses.hold(menu, at);
         self.post_edges(owed);
@@ -169,7 +167,7 @@ impl State {
         }
     }
 
-    fn deliver_press(&mut self) {
+    pub(super) fn deliver_press(&mut self) {
         let edges = self.presses.flush();
         self.post_edges(edges);
     }
@@ -194,7 +192,7 @@ impl State {
         }
     }
 
-    fn moved_to(&mut self, position: Point) {
+    pub(super) fn moved_to(&mut self, position: Point) {
         {
             let mut pointer = self.shared.pointer();
             pointer.position = Some(position);
@@ -244,52 +242,18 @@ impl State {
         });
     }
 
-    fn answer(&mut self, position: Option<Point>) {
+    pub(super) fn answer(&mut self, position: Option<Point>) {
         for query in self.input.queries.drain(..) {
             let _ = query.send(position);
         }
         self.surfaces.probe.clear();
     }
 
-    pub(super) fn hide_cursor(&mut self, hidden: bool) {
-        self.input.cursor_hidden = hidden;
-        self.apply_cursor();
-    }
-
-    /// Only works while the pointer is over a surface of haven's, which is the only time it
-    /// matters; the compositor forgets it with the surface.
-    fn apply_cursor(&self) {
-        let Some(pointer) = &self.input.pointer else {
-            return;
-        };
-        let result = if self.input.cursor_hidden {
-            pointer.hide_cursor()
-        } else {
-            pointer.set_cursor(&self.conn, CursorIcon::Default)
-        };
-        if let Err(e) = result {
-            tracing::debug!("cursor: {e}");
-        }
-    }
-
-    fn cover_under(&self, surface: &WlSurface) -> Option<(haven_api::MonitorId, bool)> {
-        let is = |c: &&super::surfaces::Cover| c.layer.wl_surface() == surface;
+    fn is_grab(&self, surface: &WlSurface) -> bool {
         self.surfaces
             .grab
             .iter()
-            .find(is)
-            .map(|c| (c.monitor, true))
-            .or_else(|| {
-                self.surfaces
-                    .probe
-                    .iter()
-                    .find(is)
-                    .map(|c| (c.monitor, false))
-            })
-    }
-
-    fn is_grab(&self, surface: &WlSurface) -> bool {
-        self.cover_under(surface).is_some_and(|(_, grab)| grab)
+            .any(|c| c.layer.wl_surface() == surface)
     }
 
     fn key_down(&mut self, event: &XkbKey) {
@@ -463,51 +427,5 @@ impl KeyboardHandler for State {
     }
 }
 
-impl PointerHandler for State {
-    fn pointer_frame(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &WlPointer,
-        events: &[PointerEvent],
-    ) {
-        for event in events {
-            let Some((monitor, grab)) = self.cover_under(&event.surface) else {
-                continue;
-            };
-            let (x, y) = event.position;
-            let position = self.shared.layout().to_physical(monitor, x, y);
-            match event.kind {
-                PointerEventKind::Enter { .. } => {
-                    let Some(position) = position else { continue };
-                    self.apply_cursor();
-                    if grab {
-                        self.moved_to(position);
-                        self.deliver_press();
-                    } else {
-                        self.shared.pointer().last = Some(position);
-                    }
-                    self.answer(Some(position));
-                }
-                PointerEventKind::Motion { .. } if grab => {
-                    if let Some(position) = position {
-                        self.moved_to(position);
-                    }
-                }
-                PointerEventKind::Press { button: LEFT, .. } if grab => {
-                    let on_panel = position.is_some_and(|p| self.surfaces.scene.panel_contains(p));
-                    // Clicks on the panel and outside of it get their events here.
-                    if self.input.claims.mouse == MouseMode::Armed && !on_panel {
-                        let at = self.events.now();
-                        self.post(PlatformEvent::MouseClick(at));
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-}
-
 delegate_seat!(State);
 delegate_keyboard!(State);
-delegate_pointer!(State);

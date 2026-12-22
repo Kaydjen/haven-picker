@@ -1,8 +1,8 @@
 //! What is on the screen, all on the overlay layer:
 //!
 //! - the grab: a transparent cover per monitor that has the keyboard and the mouse;
-//! - the picture: a cover that takes nothing, with a subsurface per wheel level and one for the
-//!   panel;
+//! - the picture: a cover with a subsurface per wheel level and one for the panel; it takes the
+//!   mouse only on the panel, and only while there is no grab;
 //! - the probe: a short-lived cover that only looks where the mouse is.
 
 use std::sync::PoisonError;
@@ -89,6 +89,10 @@ struct Picture {
     // Dropped before the cover they are part of.
     children: Vec<Child>,
     cover: Cover,
+    /// Where the panel's subsurface is, in the cover's logical units: x, y, width, height.
+    panel_at: (i32, i32, i32, i32),
+    /// The part of the cover that takes the mouse, as last set.
+    input: Option<(i32, i32, i32, i32)>,
 }
 
 pub(super) struct Surfaces {
@@ -143,6 +147,10 @@ impl Surfaces {
 }
 
 impl Surfaces {
+    pub fn picture_cover(&self) -> Option<&Cover> {
+        self.picture.as_ref().map(|p| &p.cover)
+    }
+
     /// A hotkey was pressed just now: the next first frame of a wheel is timed.
     pub fn expect_frame(&mut self) {
         self.pressed = Some(Instant::now());
@@ -212,6 +220,15 @@ impl State {
 
     pub(super) fn scene(&mut self, scene: Scene, commit: Option<(usize, Option<Rect>, u8)>) {
         self.surfaces.scene = scene;
+        {
+            // A drag may have moved the panel since this scene was made.
+            let latest = self.shared.scene();
+            if latest.dragged {
+                let panel = latest.slots[PANEL];
+                self.surfaces.scene.drag_to(panel.x, panel.y);
+            }
+        }
+        self.panel_scene_changed();
         for (slot, content) in self.surfaces.content.iter_mut().enumerate() {
             if !self.surfaces.scene.slots[slot].visible {
                 *content = Content::default();
@@ -277,14 +294,19 @@ impl State {
                 }
             })
             .collect();
-        Some(Picture { children, cover })
+        Some(Picture {
+            children,
+            cover,
+            panel_at: (0, 0, 0, 0),
+            input: None,
+        })
     }
 
     /// Brings the screen in step with the scene.
     pub(super) fn draw(&mut self) {
         let scene = &self.surfaces.scene;
         if !scene.any_visible() {
-            self.surfaces.picture = None;
+            self.drop_picture();
             return;
         }
         let layout = self.shared.layout();
@@ -303,7 +325,7 @@ impl State {
             .as_ref()
             .is_none_or(|p| p.cover.monitor != info.id)
         {
-            self.surfaces.picture = None;
+            self.drop_picture();
             self.surfaces.picture = self.new_picture(info.id);
         }
         let State {
@@ -402,6 +424,9 @@ impl State {
                 .viewport
                 .set_destination(logical(w as f32).max(1), logical(h as f32).max(1));
             child.subsurface.set_position(position.0, position.1);
+            if slot == PANEL {
+                picture.panel_at = (position.0, position.1, logical(w as f32), logical(h as f32));
+            }
             if slot == 0 && surfaces.pressed.is_some() && surfaces.awaiting_frame.is_none() {
                 child.surface.frame(qh, child.surface.clone());
                 surfaces.awaiting_frame = Some(child.surface.clone());
@@ -410,6 +435,8 @@ impl State {
             child.mapped = true;
         }
         picture.cover.layer.commit();
+        self.update_panel_input();
+        let State { surfaces, .. } = self;
         if busy && !surfaces.retrying {
             surfaces.retrying = true;
             self.after(RETRY, |state| {
@@ -419,8 +446,63 @@ impl State {
         }
     }
 
+    /// Without a grab the panel alone takes the mouse, where its regions are in use; with one
+    /// the grab does, and the picture takes nothing.
+    pub(super) fn update_panel_input(&mut self) {
+        let wanted = self.surfaces.grab.is_empty()
+            && self.mouse.panel.takes_mouse()
+            && self.surfaces.scene.slots[PANEL].visible;
+        let Some(picture) = &mut self.surfaces.picture else {
+            return;
+        };
+        let input = (wanted && picture.children[PANEL].mapped).then_some(picture.panel_at);
+        if picture.input == input {
+            return;
+        }
+        match Region::new(&self.compositor) {
+            Ok(region) => {
+                if let Some((x, y, w, h)) = input {
+                    region.add(x, y, w, h);
+                }
+                let surface = picture.cover.layer.wl_surface();
+                surface.set_input_region(Some(region.wl_region()));
+                picture.cover.layer.commit();
+                picture.input = input;
+            }
+            Err(e) => tracing::error!("cannot make an input region: {e}"),
+        }
+    }
+
+    /// Puts the panel where the scene now has it, without a new picture of it.
+    pub(super) fn move_panel(&mut self) {
+        let panel = self.surfaces.scene.panel_rect();
+        let layout = self.shared.layout();
+        let Some(picture) = &mut self.surfaces.picture else {
+            return;
+        };
+        let Some(info) = layout
+            .monitors()
+            .into_iter()
+            .find(|m| m.id == picture.cover.monitor)
+        else {
+            return;
+        };
+        let logical = |v: f32| (v / info.dpi_scale.0).round() as i32;
+        let child = &picture.children[PANEL];
+        picture.panel_at.0 = logical(panel.x - info.rect.x);
+        picture.panel_at.1 = logical(panel.y - info.rect.y);
+        child
+            .subsurface
+            .set_position(picture.panel_at.0, picture.panel_at.1);
+        picture.cover.layer.commit();
+        self.update_panel_input();
+    }
+
     pub(super) fn drop_picture(&mut self) {
-        self.surfaces.picture = None;
+        // No leave event comes for a surface that is gone.
+        if self.surfaces.picture.take().is_some() && self.surfaces.grab.is_empty() {
+            self.shared.pointer().position = None;
+        }
     }
 }
 
@@ -447,6 +529,9 @@ impl LayerShellHandler for State {
         configure: LayerSurfaceConfigure,
         _: u32,
     ) {
+        if self.area_configured(layer) {
+            return;
+        }
         let (width, height) = configure.new_size;
         let surfaces = &mut self.surfaces;
         let picture = surfaces.picture.as_mut().map(|p| &mut p.cover);

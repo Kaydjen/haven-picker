@@ -35,6 +35,8 @@ pub(crate) struct Scene {
     pub monitor: Option<MonitorId>,
     work: Rect,
     anchor: Option<Point>,
+    /// The user dragged the panel: a new size keeps its place.
+    pub dragged: bool,
 }
 
 impl Scene {
@@ -43,7 +45,7 @@ impl Scene {
         let s = &mut self.slots[slot];
         (s.w, s.h) = (w.max(1), h.max(1));
         let size = (s.w, s.h);
-        if slot == PANEL {
+        if slot == PANEL && !self.dragged {
             self.layout_panel();
         }
         size
@@ -62,6 +64,7 @@ impl Scene {
             self.monitor = Some(p.monitor.id);
             self.work = p.monitor.work_area;
             self.anchor = None;
+            self.dragged = false;
             let panel = &mut self.slots[PANEL];
             if panel.w == 0 {
                 panel.w = side;
@@ -80,6 +83,12 @@ impl Scene {
 
     pub fn hide_panel(&mut self) {
         self.slots[PANEL].visible = false;
+        self.dragged = false;
+    }
+
+    pub fn drag_to(&mut self, x: i32, y: i32) {
+        (self.slots[PANEL].x, self.slots[PANEL].y) = (x, y);
+        self.dragged = true;
     }
 
     pub fn hide(&mut self) {
@@ -87,6 +96,7 @@ impl Scene {
             s.visible = false;
         }
         self.anchor = None;
+        self.dragged = false;
     }
 
     /// Whether `slot` can be committed; a commit of the panel shows it.
@@ -109,8 +119,12 @@ impl Scene {
     }
 
     pub fn panel_contains(&self, p: Point) -> bool {
+        self.slots[PANEL].visible && self.panel_rect().contains(p)
+    }
+
+    pub fn panel_rect(&self) -> Rect {
         let s = self.slots[PANEL];
-        s.visible && Rect::new(s.x as f32, s.y as f32, s.w as f32, s.h as f32).contains(p)
+        Rect::new(s.x as f32, s.y as f32, s.w as f32, s.h as f32)
     }
 
     /// Centred on the anchor if there is one, else below the wheel (above it if there is no
@@ -191,6 +205,19 @@ mod tests {
         assert_eq!((s.slots[PANEL].x, s.slots[PANEL].y), (760, 500));
         s.show(0, &placement(960.0, 870.0, 180.0, 0));
         assert_eq!(s.slots[PANEL].y, 570);
+    }
+
+    #[test]
+    fn a_dragged_panel_keeps_its_place_until_the_menu_goes() {
+        let mut s = Scene::default();
+        s.resize(0, 400, 400);
+        s.show(0, &placement(960.0, 300.0, 180.0, 0));
+        s.drag_to(10, 20);
+        s.resize(PANEL, 400, 150);
+        assert_eq!((s.slots[PANEL].x, s.slots[PANEL].y), (10, 20));
+        s.hide();
+        s.show(0, &placement(960.0, 300.0, 180.0, 0));
+        assert_eq!((s.slots[PANEL].x, s.slots[PANEL].y), (760, 500));
     }
 
     #[test]

@@ -24,6 +24,22 @@ pub struct Output {
     pub rotated: bool,
     /// Refresh rate of the current mode in mHz.
     pub refresh_mhz: i32,
+    /// The part that panels leave free, in logical units from the top-left corner.
+    pub work: Option<Rect>,
+}
+
+/// `work` in the pixels of a monitor at `rect`; the whole of it while nothing is known.
+fn work_area(rect: Rect, scale: f32, work: Option<Rect>) -> Rect {
+    let Some(work) = work else { return rect };
+    let px = |v: f32| (v * scale).round();
+    let x = px(work.x).clamp(0.0, rect.w);
+    let y = px(work.y).clamp(0.0, rect.h);
+    let w = px(work.w).min(rect.w - x);
+    let h = px(work.h).min(rect.h - y);
+    if w <= 0.0 || h <= 0.0 {
+        return rect;
+    }
+    Rect::new(rect.x + x, rect.y + y, w, h)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -85,9 +101,7 @@ impl Layout {
                     info: MonitorInfo {
                         id: MonitorId(u64::from(o.id)),
                         rect,
-                        // Panels are not subtracted: no Wayland protocol tells a client where
-                        // they are.
-                        work_area: rect,
+                        work_area: work_area(rect, scale, o.work),
                         dpi_scale: DpiScale(scale),
                         refresh_hz: u32::try_from((o.refresh_mhz + 500) / 1000).unwrap_or(0),
                         primary: false,
@@ -175,11 +189,21 @@ mod tests {
             mode,
             rotated: false,
             refresh_mhz: 59_951,
+            work: None,
         }
     }
 
     fn close(a: Point, b: Point) -> bool {
         (a - b).len() < 0.01
+    }
+
+    #[test]
+    fn the_work_area_is_what_the_panels_leave_in_pixels() {
+        let mut o = output(1, (100, 0), (1280, 720), (1920, 1080));
+        o.work = Some(Rect::new(0.0, 30.0, 1280.0, 690.0));
+        let m = &Layout::new(&[o], &[]).monitors()[0];
+        assert_eq!(m.work_area, Rect::new(150.0, 45.0, 1920.0, 1035.0));
+        assert_eq!(m.rect, Rect::new(150.0, 0.0, 1920.0, 1080.0));
     }
 
     #[test]

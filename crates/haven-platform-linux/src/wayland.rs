@@ -1,8 +1,11 @@
 //! The Wayland thread: it owns the connection, the event queue and (with them) every surface.
 //! It sleeps until the compositor or a command wakes it, so no call ever waits for a poll.
-//! `surfaces` holds what is on the screen, `input` what the keyboard and the mouse do with it.
+//! `surfaces` holds what is on the screen, `input` what the keyboard does with it, `pointer`
+//! the mouse, and `area` finds the part of each monitor that panels leave free.
 
+mod area;
 mod input;
+mod pointer;
 mod surfaces;
 
 use std::sync::{Arc, Mutex, PoisonError, RwLock, mpsc};
@@ -36,6 +39,7 @@ use crate::claims::{MouseMode, Presses};
 use crate::events::Events;
 use crate::kde::windows::{Front, WindowList};
 use crate::layout::{Layout, Output};
+use crate::panel::HitRegion;
 use crate::scene::{SLOTS, Scene};
 
 /// The name `ThreadDied` carries.
@@ -79,6 +83,8 @@ pub(crate) enum Command {
     Disarm,
     Pointer(bool),
     Mouse(MouseMode),
+    /// What of the panel takes the mouse.
+    Regions(Vec<HitRegion>),
     CursorHidden(bool),
     Query(mpsc::Sender<Option<Point>>),
 }
@@ -99,6 +105,8 @@ pub(crate) struct PointerState {
 pub(crate) struct Shared {
     pub layout: RwLock<Layout>,
     pub canvases: [Mutex<Canvas>; SLOTS],
+    /// Written by the overlay, and by this thread while the panel is dragged.
+    pub scene: Mutex<Scene>,
     pub pointer: Mutex<PointerState>,
     pub front: Mutex<Front>,
 }
@@ -109,6 +117,10 @@ impl Shared {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    pub fn scene(&self) -> std::sync::MutexGuard<'_, Scene> {
+        self.scene.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn pointer(&self) -> std::sync::MutexGuard<'_, PointerState> {
@@ -234,6 +246,8 @@ pub(crate) struct State {
     surfaces: surfaces::Surfaces,
     input: input::Input,
     presses: Presses,
+    mouse: pointer::Mouse,
+    areas: area::Areas,
     signal: Option<LoopSignal>,
     stopping: bool,
 }
@@ -283,6 +297,7 @@ impl State {
                 self.input.claims.mouse = mode;
                 self.reconcile();
             }
+            Command::Regions(regions) => self.regions(regions),
             Command::CursorHidden(hidden) => self.hide_cursor(hidden),
             Command::Query(answer) => self.query(answer),
         }
@@ -300,8 +315,8 @@ impl State {
             .outputs
             .outputs()
             .filter(|o| Some(o) != gone)
-            .filter_map(|o| self.outputs.info(&o))
-            .filter_map(|info| {
+            .filter_map(|o| Some((self.outputs.info(&o)?, o)))
+            .filter_map(|(info, o)| {
                 let mode = info.modes.iter().find(|m| m.current)?;
                 let rotated = matches!(
                     info.transform,
@@ -321,6 +336,7 @@ impl State {
                     mode: mode.dimensions,
                     rotated,
                     refresh_mhz: mode.refresh_rate,
+                    work: self.areas.work(&o),
                 })
             })
             .collect();
@@ -337,7 +353,8 @@ impl OutputHandler for State {
         &mut self.outputs
     }
 
-    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, output: WlOutput) {
+        self.watch_area(&output);
         self.publish(None);
         self.rebuild_grab();
     }
@@ -352,6 +369,7 @@ impl OutputHandler for State {
         _: &QueueHandle<Self>,
         output: wl_output::WlOutput,
     ) {
+        self.areas.forget(&output);
         self.publish(Some(&output));
         self.rebuild_grab();
     }
@@ -430,6 +448,7 @@ fn connect(
     let surfaces = surfaces::Surfaces::new(&globals, &qh, &shm)?;
     let mut windows = WindowList::default();
     windows.bind(&globals, &qh);
+    let areas = area::Areas::new(&globals, &qh);
     let mut state = State {
         registry: RegistryState::new(&globals),
         outputs: OutputState::new(&globals, &qh),
@@ -448,6 +467,8 @@ fn connect(
         surfaces,
         input: input::Input::default(),
         presses: Presses::default(),
+        mouse: pointer::Mouse::default(),
+        areas,
         signal: Some(event_loop.get_signal()),
         stopping: false,
     };
@@ -455,6 +476,15 @@ fn connect(
     let _ = globals.bind::<KdeOutputOrderV1, _, _>(&qh, 1..=1, ());
     // The first round trip brings the outputs, the second what xdg-output says about them.
     for _ in 0..2 {
+        queue
+            .roundtrip(&mut state)
+            .map_err(|e| failed("Wayland connection", &e))?;
+    }
+    // The free areas take two more: the watching layers, then what they ask for.
+    for _ in 0..3 {
+        if !state.areas.waiting() {
+            break;
+        }
         queue
             .roundtrip(&mut state)
             .map_err(|e| failed("Wayland connection", &e))?;

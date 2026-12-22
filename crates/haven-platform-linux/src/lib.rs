@@ -22,6 +22,7 @@ mod keys;
 mod launcher;
 mod mouse;
 mod overlay;
+mod panel;
 mod pinned;
 mod platform;
 mod pointer;

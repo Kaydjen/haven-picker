@@ -2,19 +2,19 @@
 //! Wayland thread only puts it on the screen. Drawing goes into canvases of haven's own, so it
 //! never waits for the compositor.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, MutexGuard, PoisonError};
 
 use haven_api::{
     Overlay, PixelBuffer, Placement, PlatformError, PlatformResult, Point, Rect, RequestId, Sink,
     Surface,
 };
 
+use crate::panel::HitRegion;
 use crate::scene::{LEVELS, PANEL, Scene};
 use crate::wayland::{Command, WaylandThread};
 
 pub struct LinuxOverlay {
     wayland: Arc<WaylandThread>,
-    scene: Mutex<Scene>,
 }
 
 fn slot_of(surface: Surface) -> PlatformResult<usize> {
@@ -27,14 +27,11 @@ fn slot_of(surface: Surface) -> PlatformResult<usize> {
 
 impl LinuxOverlay {
     pub(crate) fn new(wayland: Arc<WaylandThread>) -> Self {
-        Self {
-            wayland,
-            scene: Mutex::new(Scene::default()),
-        }
+        Self { wayland }
     }
 
     fn scene(&self) -> MutexGuard<'_, Scene> {
-        self.scene.lock().unwrap_or_else(PoisonError::into_inner)
+        self.wayland.shared.scene()
     }
 
     fn send(&self, scene: &Scene, commit: Option<(usize, Option<Rect>, u8)>) {
@@ -76,6 +73,7 @@ impl Overlay for LinuxOverlay {
     }
 
     fn hide(&self) {
+        self.wayland.send(Command::Regions(Vec::new()));
         let mut scene = self.scene();
         scene.hide();
         self.send(&scene, None);
@@ -142,6 +140,15 @@ impl Overlay for LinuxOverlay {
         self.send(&scene, None);
     }
 
-    /// The panel stays click-through until it handles the mouse.
-    fn set_card_regions(&self, _: RequestId, _: &[(String, Rect)]) {}
+    fn set_card_regions(&self, card: RequestId, buttons: &[(String, Rect)]) {
+        let regions = buttons
+            .iter()
+            .map(|(button, rect)| HitRegion {
+                rect: *rect,
+                card,
+                button: button.clone(),
+            })
+            .collect();
+        self.wayland.send(Command::Regions(regions));
+    }
 }
