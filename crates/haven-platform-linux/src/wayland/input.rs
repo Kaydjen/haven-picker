@@ -86,7 +86,8 @@ impl State {
             claims.provisional = false;
         }
         let wanted = claims.wants_grab();
-        if wanted && self.surfaces.grab.is_empty() {
+        // While the keyboard is lent the grab has to wait.
+        if wanted && self.surfaces.grab.is_empty() && !self.lending.is_lent() {
             // Before the window in front learns that it lost the focus.
             self.shared
                 .front
@@ -103,6 +104,7 @@ impl State {
     fn drop_grab(&mut self) {
         self.flush_movement();
         self.surfaces.grab.clear();
+        self.lending.returned = true;
         self.input.focused = false;
         self.input.keys.leave();
         self.input.mods = Mods::default();
@@ -113,6 +115,7 @@ impl State {
             .unwrap_or_else(PoisonError::into_inner)
             .release(Instant::now());
         self.update_panel_input();
+        self.lend();
     }
 
     /// The monitors changed: the grab has to cover the new ones.

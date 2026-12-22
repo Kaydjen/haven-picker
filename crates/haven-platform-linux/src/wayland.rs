@@ -5,6 +5,7 @@
 
 mod area;
 mod input;
+mod lease;
 mod pointer;
 mod surfaces;
 
@@ -33,6 +34,8 @@ use smithay_client_toolkit::{delegate_output, delegate_registry, registry_handle
 use wayland_protocols_plasma::output_order::v1::client::kde_output_order_v1::{
     self, KdeOutputOrderV1,
 };
+
+pub(crate) use lease::Lease;
 
 use crate::canvas::Canvas;
 use crate::claims::{MouseMode, Presses};
@@ -87,6 +90,8 @@ pub(crate) enum Command {
     Regions(Vec<HitRegion>),
     CursorHidden(bool),
     Query(mpsc::Sender<Option<Point>>),
+    Borrow(u64, lease::Answer),
+    GiveBack(u64),
 }
 
 /// Where the mouse is, as far as haven's own surfaces have seen it.
@@ -245,6 +250,7 @@ pub(crate) struct State {
     shm: Shm,
     surfaces: surfaces::Surfaces,
     input: input::Input,
+    lending: lease::Lending,
     presses: Presses,
     mouse: pointer::Mouse,
     areas: area::Areas,
@@ -300,6 +306,8 @@ impl State {
             Command::Regions(regions) => self.regions(regions),
             Command::CursorHidden(hidden) => self.hide_cursor(hidden),
             Command::Query(answer) => self.query(answer),
+            Command::Borrow(number, answer) => self.borrow(number, answer),
+            Command::GiveBack(number) => self.give_back(number),
         }
     }
 
@@ -466,6 +474,7 @@ fn connect(
         shm,
         surfaces,
         input: input::Input::default(),
+        lending: lease::Lending::default(),
         presses: Presses::default(),
         mouse: pointer::Mouse::default(),
         areas,

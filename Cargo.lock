@@ -1542,7 +1542,12 @@ dependencies = [
  "smithay-client-toolkit",
  "tempfile",
  "tracing",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
  "wayland-protocols-plasma",
+ "wayland-scanner",
+ "xkbcommon 0.8.0",
  "zbus",
 ]
 

@@ -4,14 +4,14 @@ use std::sync::Arc;
 
 use haven_api::{Capabilities, Clock, KeyCaptureMode, PlatformInfo, PlatformResult};
 
-use crate::clipboard::{LinuxClipboard, LinuxSelection};
+use crate::clipboard::{DataControl, LinuxClipboard};
 use crate::clock::MonotonicClock;
 use crate::cursor::LinuxCursor;
 use crate::displays::LinuxDisplays;
 use crate::env::LinuxEnvWatch;
 use crate::events::Events;
 use crate::finder::LinuxExeFinder;
-use crate::kde::{KdeForeground, KdeHotkeys, KdeInjector};
+use crate::kde::{Desk, KdeForeground, KdeHotkeys, KdeInjector, LinuxSelection};
 use crate::keyboard::LinuxKeyCapture;
 use crate::launcher::LinuxLauncher;
 use crate::mouse::LinuxMouseHook;
@@ -88,6 +88,10 @@ impl LinuxPlatform {
                 "monitor"
             );
         }
+        let clipboard = DataControl::start(Arc::clone(&wayland.shared))
+            .inspect_err(|e| tracing::warn!("{e}"))
+            .ok();
+        let desk = Arc::new(Desk::new(Arc::clone(&wayland), clipboard.clone()));
         Ok(Self {
             info: Arc::new(LinuxInfo { clock }),
             hotkeys: Arc::new(KdeHotkeys::new(events, Arc::clone(&wayland))),
@@ -98,9 +102,9 @@ impl LinuxPlatform {
             pinned: Arc::new(LinuxPinned),
             displays: Arc::new(LinuxDisplays::new(Arc::clone(&wayland))),
             foreground: Arc::new(KdeForeground::new(Arc::clone(&wayland))),
-            selection: Arc::new(LinuxSelection),
-            clipboard: Arc::new(LinuxClipboard),
-            injector: Arc::new(KdeInjector),
+            selection: Arc::new(LinuxSelection::new(Arc::clone(&desk))),
+            clipboard: Arc::new(LinuxClipboard::new(clipboard)),
+            injector: Arc::new(KdeInjector::new(desk)),
             launcher: Arc::new(LinuxLauncher),
             tray: Arc::new(LinuxTray),
             env: Arc::new(LinuxEnvWatch),

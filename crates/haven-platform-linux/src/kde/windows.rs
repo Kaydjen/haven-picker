@@ -25,6 +25,8 @@ const SETTLE: Duration = Duration::from_millis(300);
 pub(crate) struct Window {
     /// Stable while the window lives, never zero.
     pub id: u64,
+    /// `KWin`'s own name of the window.
+    pub uuid: String,
     pub pid: u32,
     pub title: String,
     pub app_id: String,
@@ -114,6 +116,7 @@ impl Dispatch<OrgKdePlasmaWindowManagement, ()> for State {
             let id = list.next;
             let window = Window {
                 id,
+                uuid: uuid.clone(),
                 ..Window::default()
             };
             list.windows.insert(id, (window, false));
