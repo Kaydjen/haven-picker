@@ -746,6 +746,7 @@ impl State {
         self.cancel_timer(&TimerKind::MaxOpen);
         self.search_reset();
         self.disarm_input();
+        self.let_go_of_focus();
         let flash = if self.config.tuning.reduce_motion {
             0
         } else {
@@ -893,6 +894,14 @@ impl State {
         if self.m.mouse != MouseHookCmd::Disarm {
             self.m.mouse = MouseHookCmd::Disarm;
             self.emit(Effect::MouseHook(MouseHookCmd::Disarm));
+        }
+    }
+
+    /// Where haven takes the focus to read input, a choice gives it back before the action
+    /// runs, not after the flash.
+    pub(crate) fn let_go_of_focus(&mut self) {
+        if self.caps.key_capture == haven_api::KeyCaptureMode::TakesFocus && self.m.pointer_on {
+            self.emit(Effect::Pointer(PointerCmd::Stop));
         }
     }
 

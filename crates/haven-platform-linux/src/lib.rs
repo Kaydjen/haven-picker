@@ -8,6 +8,8 @@
 pub mod kde;
 pub mod layout;
 
+mod canvas;
+mod claims;
 mod clipboard;
 mod clock;
 mod cursor;
@@ -16,12 +18,14 @@ mod env;
 mod events;
 mod finder;
 mod keyboard;
+mod keys;
 mod launcher;
 mod mouse;
 mod overlay;
 mod pinned;
 mod platform;
 mod pointer;
+mod scene;
 mod tray;
 mod vsync;
 mod wayland;

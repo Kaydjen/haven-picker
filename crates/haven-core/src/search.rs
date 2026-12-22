@@ -618,6 +618,7 @@ impl State {
             self.cancel_timer(&TimerKind::MaxOpen);
             self.search_reset();
             self.disarm_input();
+            self.let_go_of_focus();
             // The text has done its job: the next opening starts empty (Ctrl+Z brings it
             // back). The field goes now, so it is not seen empty while the menu closes.
             self.fields.menu.push_entry("");

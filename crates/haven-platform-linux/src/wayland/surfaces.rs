@@ -1,0 +1,541 @@
+//! What is on the screen, all on the overlay layer:
+//!
+//! - the grab: a transparent cover per monitor that has the keyboard and the mouse;
+//! - the picture: a cover that takes nothing, with a subsurface per wheel level and one for the
+//!   panel;
+//! - the probe: a short-lived cover that only looks where the mouse is.
+
+use std::sync::PoisonError;
+use std::time::{Duration, Instant};
+
+use haven_api::{MonitorId, PlatformError, PlatformResult, Rect};
+use smithay_client_toolkit::compositor::{CompositorHandler, Region};
+use smithay_client_toolkit::reexports::client::globals::GlobalList;
+use smithay_client_toolkit::reexports::client::protocol::wl_output::{self, WlOutput};
+use smithay_client_toolkit::reexports::client::protocol::wl_shm::Format;
+use smithay_client_toolkit::reexports::client::protocol::wl_subcompositor::WlSubcompositor;
+use smithay_client_toolkit::reexports::client::protocol::wl_subsurface::WlSubsurface;
+use smithay_client_toolkit::reexports::client::protocol::wl_surface::WlSurface;
+use smithay_client_toolkit::reexports::client::{Connection, QueueHandle};
+use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewport::WpViewport;
+use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
+use smithay_client_toolkit::shell::WaylandSurface;
+use smithay_client_toolkit::shell::wlr_layer::{
+    Anchor, KeyboardInteractivity, Layer, LayerShellHandler, LayerSurface, LayerSurfaceConfigure,
+};
+use smithay_client_toolkit::shm::slot::{Buffer, SlotPool};
+use smithay_client_toolkit::shm::{Shm, ShmHandler};
+use smithay_client_toolkit::{delegate_compositor, delegate_layer, delegate_shm, delegate_simple};
+
+use super::State;
+use crate::canvas::{Area, copy_area, union};
+use crate::scene::{PANEL, SLOTS, Scene};
+
+/// Buffers one surface may have in flight.
+const BUFFERS: usize = 3;
+/// When to try again after all of them were held by the compositor.
+const RETRY: Duration = Duration::from_millis(4);
+
+struct ShmBuffer {
+    buffer: Buffer,
+    width: i32,
+    height: i32,
+    /// Where it is behind the canvas.
+    stale: Option<Area>,
+}
+
+/// What a slot has to show, kept while there is no surface for it.
+#[derive(Default, Clone, Copy)]
+struct Content {
+    /// Committed since it became visible.
+    committed: bool,
+    alpha: u8,
+    /// Changed and not yet on the screen.
+    damage: Option<Area>,
+}
+
+/// A surface on a whole monitor that shows nothing of its own.
+pub(super) struct Cover {
+    pub layer: LayerSurface,
+    viewport: WpViewport,
+    pub monitor: MonitorId,
+    pub configured: bool,
+}
+
+impl Drop for Cover {
+    fn drop(&mut self) {
+        // Before the surface, which the layer takes with it.
+        self.viewport.destroy();
+    }
+}
+
+struct Child {
+    surface: WlSurface,
+    subsurface: WlSubsurface,
+    viewport: WpViewport,
+    buffers: Vec<ShmBuffer>,
+    mapped: bool,
+}
+
+impl Drop for Child {
+    fn drop(&mut self) {
+        self.viewport.destroy();
+        self.subsurface.destroy();
+        self.surface.destroy();
+    }
+}
+
+struct Picture {
+    // Dropped before the cover they are part of.
+    children: Vec<Child>,
+    cover: Cover,
+}
+
+pub(super) struct Surfaces {
+    subcompositor: WlSubcompositor,
+    viewporter: WpViewporter,
+    pool: SlotPool,
+    /// One transparent pixel, stretched over every cover.
+    blank: Buffer,
+    pub scene: Scene,
+    content: [Content; SLOTS],
+    picture: Option<Picture>,
+    pub grab: Vec<Cover>,
+    pub probe: Vec<Cover>,
+    retrying: bool,
+    /// Set on a press, to log when the first frame of its menu was shown.
+    pressed: Option<Instant>,
+    awaiting_frame: Option<WlSurface>,
+}
+
+fn failed(what: &str, e: &dyn std::fmt::Display) -> PlatformError {
+    PlatformError::new("os_error", format!("{what}: {e}"))
+}
+
+impl Surfaces {
+    pub fn new(globals: &GlobalList, qh: &QueueHandle<State>, shm: &Shm) -> PlatformResult<Self> {
+        let subcompositor = globals
+            .bind(qh, 1..=1, ())
+            .map_err(|e| failed("subsurfaces", &e))?;
+        let viewporter = globals
+            .bind(qh, 1..=1, ())
+            .map_err(|e| failed("surface scaling", &e))?;
+        let mut pool = SlotPool::new(4096, shm).map_err(|e| failed("shared memory", &e))?;
+        let (blank, pixel) = pool
+            .create_buffer(1, 1, 4, Format::Argb8888)
+            .map_err(|e| failed("shared memory", &e))?;
+        pixel.fill(0);
+        Ok(Self {
+            subcompositor,
+            viewporter,
+            pool,
+            blank,
+            scene: Scene::default(),
+            content: [Content::default(); SLOTS],
+            picture: None,
+            grab: Vec::new(),
+            probe: Vec::new(),
+            retrying: false,
+            pressed: None,
+            awaiting_frame: None,
+        })
+    }
+}
+
+impl Surfaces {
+    /// A hotkey was pressed just now: the next first frame of a wheel is timed.
+    pub fn expect_frame(&mut self) {
+        self.pressed = Some(Instant::now());
+        self.awaiting_frame = None;
+    }
+}
+
+impl State {
+    fn cover(
+        &self,
+        output: &WlOutput,
+        monitor: MonitorId,
+        keyboard: KeyboardInteractivity,
+        takes_mouse: bool,
+    ) -> Cover {
+        let surface = self.compositor.create_surface(&self.qh);
+        let layer = self.layers.create_layer_surface(
+            &self.qh,
+            surface,
+            Layer::Overlay,
+            Some("haven"),
+            Some(output),
+        );
+        layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+        layer.set_exclusive_zone(-1);
+        layer.set_keyboard_interactivity(keyboard);
+        if !takes_mouse {
+            self.click_through(layer.wl_surface());
+        }
+        let viewport = self
+            .surfaces
+            .viewporter
+            .get_viewport(layer.wl_surface(), &self.qh, ());
+        layer.commit();
+        Cover {
+            layer,
+            viewport,
+            monitor,
+            configured: false,
+        }
+    }
+
+    fn click_through(&self, surface: &WlSurface) {
+        match Region::new(&self.compositor) {
+            Ok(empty) => surface.set_input_region(Some(empty.wl_region())),
+            Err(e) => tracing::error!("cannot make an input region: {e}"),
+        }
+    }
+
+    fn monitor_outputs(&self) -> Vec<(MonitorId, WlOutput)> {
+        self.outputs
+            .outputs()
+            .filter_map(|o| {
+                let id = self.outputs.info(&o)?.id;
+                Some((MonitorId(u64::from(id)), o))
+            })
+            .collect()
+    }
+
+    /// A cover on every monitor, so the mouse is seen wherever it is.
+    pub(super) fn covers(&self, keyboard: KeyboardInteractivity) -> Vec<Cover> {
+        self.monitor_outputs()
+            .iter()
+            .map(|(monitor, output)| self.cover(output, *monitor, keyboard, true))
+            .collect()
+    }
+
+    pub(super) fn scene(&mut self, scene: Scene, commit: Option<(usize, Option<Rect>, u8)>) {
+        self.surfaces.scene = scene;
+        for (slot, content) in self.surfaces.content.iter_mut().enumerate() {
+            if !self.surfaces.scene.slots[slot].visible {
+                *content = Content::default();
+            }
+        }
+        if let Some((slot, dirty, alpha)) = commit {
+            self.take_damage(slot, dirty, alpha);
+        }
+        self.draw();
+    }
+
+    fn take_damage(&mut self, slot: usize, dirty: Option<Rect>, alpha: u8) {
+        let (w, h) = {
+            let canvas = self.shared.canvases[slot]
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            (canvas.width, canvas.height)
+        };
+        let content = &mut self.surfaces.content[slot];
+        let area = match dirty {
+            Some(dirty) if content.committed && content.alpha == alpha => {
+                Area::covering(dirty, w, h)
+            }
+            _ => Some(Area::full(w, h)),
+        };
+        content.committed = true;
+        content.alpha = alpha;
+        content.damage = union(content.damage, area);
+        if let Some(picture) = &mut self.surfaces.picture {
+            for buffer in &mut picture.children[slot].buffers {
+                buffer.stale = union(buffer.stale, area);
+            }
+        }
+    }
+
+    fn new_picture(&self, monitor: MonitorId) -> Option<Picture> {
+        let (_, output) = self
+            .monitor_outputs()
+            .into_iter()
+            .find(|(id, _)| *id == monitor)?;
+        let cover = self.cover(&output, monitor, KeyboardInteractivity::None, false);
+        // Made in slot order: later ones are on top.
+        let children = (0..SLOTS)
+            .map(|_| {
+                let surface = self.compositor.create_surface(&self.qh);
+                self.click_through(&surface);
+                let subsurface = self.surfaces.subcompositor.get_subsurface(
+                    &surface,
+                    cover.layer.wl_surface(),
+                    &self.qh,
+                    (),
+                );
+                let viewport = self
+                    .surfaces
+                    .viewporter
+                    .get_viewport(&surface, &self.qh, ());
+                Child {
+                    surface,
+                    subsurface,
+                    viewport,
+                    buffers: Vec::new(),
+                    mapped: false,
+                }
+            })
+            .collect();
+        Some(Picture { children, cover })
+    }
+
+    /// Brings the screen in step with the scene.
+    pub(super) fn draw(&mut self) {
+        let scene = &self.surfaces.scene;
+        if !scene.any_visible() {
+            self.surfaces.picture = None;
+            return;
+        }
+        let layout = self.shared.layout();
+        let panel = scene.slots[PANEL];
+        let monitor = scene.monitor.or_else(|| {
+            let corner = haven_api::Point::new(panel.x as f32, panel.y as f32);
+            layout.to_local(corner).map(|(id, ..)| id)
+        });
+        let Some(info) = monitor.and_then(|id| layout.monitors().into_iter().find(|m| m.id == id))
+        else {
+            return;
+        };
+        if self
+            .surfaces
+            .picture
+            .as_ref()
+            .is_none_or(|p| p.cover.monitor != info.id)
+        {
+            self.surfaces.picture = None;
+            self.surfaces.picture = self.new_picture(info.id);
+        }
+        let State {
+            surfaces,
+            shared,
+            qh,
+            ..
+        } = self;
+        let Some(picture) = surfaces.picture.as_mut().filter(|p| p.cover.configured) else {
+            return;
+        };
+        let scale = info.dpi_scale.0;
+        let logical = |v: f32| (v / scale).round() as i32;
+        let mut busy = false;
+        for (slot, child) in picture.children.iter_mut().enumerate() {
+            let at = surfaces.scene.slots[slot];
+            let content = &mut surfaces.content[slot];
+            if !at.visible || !content.committed {
+                if child.mapped {
+                    child.surface.attach(None, 0, 0);
+                    child.surface.commit();
+                    child.mapped = false;
+                }
+                continue;
+            }
+            let position = (
+                logical(at.x as f32 - info.rect.x),
+                logical(at.y as f32 - info.rect.y),
+            );
+            if content.damage.is_none() && child.mapped {
+                // A wheel moves at once; the panel moves with its next picture.
+                if slot != PANEL {
+                    child.subsurface.set_position(position.0, position.1);
+                }
+                continue;
+            }
+            let canvas = shared.canvases[slot]
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let (w, h) = (canvas.width, canvas.height);
+            if w == 0 || h == 0 {
+                continue;
+            }
+            child.buffers.retain(|b| (b.width, b.height) == (w, h));
+            let pool = &mut surfaces.pool;
+            let free = child
+                .buffers
+                .iter()
+                .position(|b| b.buffer.canvas(pool).is_some());
+            let fresh = free.is_none();
+            let index = match free {
+                Some(index) => index,
+                None if child.buffers.len() < BUFFERS => {
+                    match pool.create_buffer(w, h, w * 4, Format::Argb8888) {
+                        Ok((buffer, _)) => {
+                            child.buffers.push(ShmBuffer {
+                                buffer,
+                                width: w,
+                                height: h,
+                                stale: Some(Area::full(w, h)),
+                            });
+                            child.buffers.len() - 1
+                        }
+                        Err(e) => {
+                            tracing::error!("cannot make a buffer: {e}");
+                            continue;
+                        }
+                    }
+                }
+                None => {
+                    busy = true;
+                    continue;
+                }
+            };
+            let target = &mut child.buffers[index];
+            let Some(pixels) = target.buffer.canvas(pool) else {
+                busy = true;
+                continue;
+            };
+            if let Some(stale) = target.stale.take() {
+                copy_area(&canvas.data, pixels, w, stale, content.alpha);
+            }
+            if let Err(e) = target.buffer.attach_to(&child.surface) {
+                tracing::error!("cannot attach a buffer: {e}");
+                continue;
+            }
+            // A new size has no earlier picture to add damage to.
+            let damage = match content.damage.take() {
+                Some(area) if child.mapped && !fresh => area,
+                _ => Area::full(w, h),
+            };
+            child
+                .surface
+                .damage_buffer(damage.x, damage.y, damage.w, damage.h);
+            child
+                .viewport
+                .set_destination(logical(w as f32).max(1), logical(h as f32).max(1));
+            child.subsurface.set_position(position.0, position.1);
+            if slot == 0 && surfaces.pressed.is_some() && surfaces.awaiting_frame.is_none() {
+                child.surface.frame(qh, child.surface.clone());
+                surfaces.awaiting_frame = Some(child.surface.clone());
+            }
+            child.surface.commit();
+            child.mapped = true;
+        }
+        picture.cover.layer.commit();
+        if busy && !surfaces.retrying {
+            surfaces.retrying = true;
+            self.after(RETRY, |state| {
+                state.surfaces.retrying = false;
+                state.draw();
+            });
+        }
+    }
+
+    pub(super) fn drop_picture(&mut self) {
+        self.surfaces.picture = None;
+    }
+}
+
+impl LayerShellHandler for State {
+    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
+        if self.surfaces.grab.iter().any(|c| c.layer == *layer) {
+            self.grab_closed();
+        } else if self
+            .surfaces
+            .picture
+            .as_ref()
+            .is_some_and(|p| p.cover.layer == *layer)
+        {
+            self.drop_picture();
+        }
+        self.surfaces.probe.retain(|c| c.layer != *layer);
+    }
+
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        layer: &LayerSurface,
+        configure: LayerSurfaceConfigure,
+        _: u32,
+    ) {
+        let (width, height) = configure.new_size;
+        let surfaces = &mut self.surfaces;
+        let picture = surfaces.picture.as_mut().map(|p| &mut p.cover);
+        let is_picture = picture.as_ref().is_some_and(|c| c.layer == *layer);
+        let Some(cover) = surfaces
+            .grab
+            .iter_mut()
+            .chain(surfaces.probe.iter_mut())
+            .chain(picture)
+            .find(|c| c.layer == *layer)
+        else {
+            return;
+        };
+        let side = |v: u32| i32::try_from(v).unwrap_or(i32::MAX).max(1);
+        cover.viewport.set_destination(side(width), side(height));
+        if !cover.configured {
+            cover.configured = true;
+            let surface = cover.layer.wl_surface();
+            surface.attach(Some(surfaces.blank.wl_buffer()), 0, 0);
+            surface.damage_buffer(0, 0, 1, 1);
+        }
+        cover.layer.commit();
+        if is_picture {
+            self.draw();
+        }
+    }
+}
+
+impl CompositorHandler for State {
+    fn scale_factor_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlSurface,
+        _: i32,
+    ) {
+    }
+
+    fn transform_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlSurface,
+        _: wl_output::Transform,
+    ) {
+    }
+
+    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &WlSurface, _: u32) {
+        if self.surfaces.awaiting_frame.as_ref() == Some(surface) {
+            self.surfaces.awaiting_frame = None;
+            if let Some(pressed) = self.surfaces.pressed.take() {
+                tracing::info!(
+                    target: "latency",
+                    press_to_shown_us = pressed.elapsed().as_micros() as u64,
+                    "first frame"
+                );
+            }
+        }
+    }
+
+    fn surface_enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlSurface,
+        _: &WlOutput,
+    ) {
+    }
+
+    fn surface_leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlSurface,
+        _: &WlOutput,
+    ) {
+    }
+}
+
+impl ShmHandler for State {
+    fn shm_state(&mut self) -> &mut Shm {
+        &mut self.shm
+    }
+}
+
+delegate_compositor!(State);
+delegate_layer!(State);
+delegate_shm!(State);
+delegate_simple!(State, WlSubcompositor, 1);
+delegate_simple!(State, WpViewporter, 1);
+smithay_client_toolkit::reexports::client::delegate_noop!(State: ignore WlSubsurface);
+smithay_client_toolkit::reexports::client::delegate_noop!(State: ignore WpViewport);

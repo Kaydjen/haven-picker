@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use haven_api::{Clock, PlatformEvent, Sink};
+use haven_api::{Clock, PlatformEvent, Sink, Stamp};
 
 struct Inner {
     sink: Option<Arc<dyn Sink>>,
@@ -32,6 +32,23 @@ impl Events {
             sink.post(event);
         }
         inner.sink = Some(sink);
+    }
+
+    pub(crate) fn now(&self) -> Stamp {
+        self.clock.now()
+    }
+
+    /// Posts to the sink, outside of the lock: the sink may call back into an adapter.
+    pub(crate) fn post(&self, event: PlatformEvent) {
+        let sink = self
+            .inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .sink
+            .clone();
+        if let Some(sink) = sink {
+            sink.post(event);
+        }
     }
 
     pub(crate) fn thread_died(&self, name: &str) {

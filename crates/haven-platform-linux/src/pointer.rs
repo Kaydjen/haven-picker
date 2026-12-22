@@ -1,21 +1,37 @@
-//! `PointerFeed`: not there yet.
+//! `PointerFeed` from the pointer events of haven's grab, in physical pixels.
 
 use std::sync::Arc;
 
-use haven_api::{PlatformError, PlatformResult, Point, PointerFeed, PointerMode, Sink};
+use haven_api::{PlatformResult, Point, PointerFeed, PointerMode, Sink};
 
-pub struct LinuxPointer;
+use crate::wayland::{Command, WaylandThread};
+
+pub struct LinuxPointer {
+    wayland: Arc<WaylandThread>,
+}
+
+impl LinuxPointer {
+    pub(crate) fn new(wayland: Arc<WaylandThread>) -> Self {
+        Self { wayland }
+    }
+}
 
 impl PointerFeed for LinuxPointer {
-    fn attach(&self, _: Arc<dyn Sink>) {}
-
-    fn start(&self, _: PointerMode) -> PlatformResult<()> {
-        Err(PlatformError::unsupported("pointer"))
+    fn attach(&self, sink: Arc<dyn Sink>) {
+        self.wayland.attach(sink);
     }
 
-    fn stop(&self) {}
+    /// There is no raw input here: every mode follows the desktop's cursor.
+    fn start(&self, _: PointerMode) -> PlatformResult<()> {
+        self.wayland.send(Command::Pointer(true));
+        Ok(())
+    }
+
+    fn stop(&self) {
+        self.wayland.send(Command::Pointer(false));
+    }
 
     fn cursor_position(&self) -> Option<Point> {
-        None
+        self.wayland.cursor_position()
     }
 }

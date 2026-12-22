@@ -1,19 +1,36 @@
-//! `KeyCapture`: not there yet.
+//! `KeyCapture` on the keyboard of haven's grab (see `keys` for what a press becomes).
 
 use std::sync::Arc;
 
-use haven_api::{FilterMode, KeyCapture, KeyFilter, PlatformError, PlatformResult, Sink};
+use haven_api::{FilterMode, KeyCapture, KeyFilter, PlatformResult, Sink};
 
-pub struct LinuxKeyCapture;
+use crate::wayland::{Command, WaylandThread};
+
+pub struct LinuxKeyCapture {
+    wayland: Arc<WaylandThread>,
+}
+
+impl LinuxKeyCapture {
+    pub(crate) fn new(wayland: Arc<WaylandThread>) -> Self {
+        Self { wayland }
+    }
+}
 
 impl KeyCapture for LinuxKeyCapture {
-    fn attach(&self, _: Arc<dyn Sink>) {}
-
-    fn arm(&self, _: KeyFilter, _: FilterMode) -> PlatformResult<()> {
-        Err(PlatformError::unsupported("key capture"))
+    fn attach(&self, sink: Arc<dyn Sink>) {
+        self.wayland.attach(sink);
     }
 
-    fn set_mode(&self, _: FilterMode) {}
+    fn arm(&self, filter: KeyFilter, mode: FilterMode) -> PlatformResult<()> {
+        self.wayland.send(Command::Arm(filter, mode));
+        Ok(())
+    }
 
-    fn disarm(&self) {}
+    fn set_mode(&self, mode: FilterMode) {
+        self.wayland.send(Command::SetMode(mode));
+    }
+
+    fn disarm(&self) {
+        self.wayland.send(Command::Disarm);
+    }
 }

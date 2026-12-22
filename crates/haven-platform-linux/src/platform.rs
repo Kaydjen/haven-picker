@@ -76,7 +76,7 @@ impl LinuxPlatform {
     pub fn new() -> PlatformResult<Self> {
         let clock = Arc::new(MonotonicClock);
         let events = Arc::new(Events::new(clock.clone()));
-        let wayland = Arc::new(WaylandThread::start(events)?);
+        let wayland = Arc::new(WaylandThread::start(Arc::clone(&events))?);
         for m in wayland.layout().monitors() {
             tracing::debug!(
                 target: "displays",
@@ -90,21 +90,21 @@ impl LinuxPlatform {
         }
         Ok(Self {
             info: Arc::new(LinuxInfo { clock }),
-            hotkeys: Arc::new(KdeHotkeys),
-            keys: Arc::new(LinuxKeyCapture),
-            mouse: Arc::new(LinuxMouseHook),
-            pointer: Arc::new(LinuxPointer),
+            hotkeys: Arc::new(KdeHotkeys::new(events, Arc::clone(&wayland))),
+            keys: Arc::new(LinuxKeyCapture::new(Arc::clone(&wayland))),
+            mouse: Arc::new(LinuxMouseHook::new(Arc::clone(&wayland))),
+            pointer: Arc::new(LinuxPointer::new(Arc::clone(&wayland))),
             overlay: Arc::new(LinuxOverlay::new(Arc::clone(&wayland))),
             pinned: Arc::new(LinuxPinned),
             displays: Arc::new(LinuxDisplays::new(Arc::clone(&wayland))),
-            foreground: Arc::new(KdeForeground),
+            foreground: Arc::new(KdeForeground::new(Arc::clone(&wayland))),
             selection: Arc::new(LinuxSelection),
             clipboard: Arc::new(LinuxClipboard),
             injector: Arc::new(KdeInjector),
             launcher: Arc::new(LinuxLauncher),
             tray: Arc::new(LinuxTray),
             env: Arc::new(LinuxEnvWatch),
-            cursor: Arc::new(LinuxCursor),
+            cursor: Arc::new(LinuxCursor::new(Arc::clone(&wayland))),
             finder: Arc::new(LinuxExeFinder),
             vsync: Arc::new(LinuxVsync::new(wayland)),
         })

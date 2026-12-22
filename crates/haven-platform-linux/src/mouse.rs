@@ -1,21 +1,38 @@
-//! `MouseHook`: not there yet.
+//! `MouseHook` on the mouse of haven's grab.
 
 use std::sync::Arc;
 
-use haven_api::{MouseHook, PlatformError, PlatformResult, Sink};
+use haven_api::{MouseHook, PlatformResult, Sink};
 
-pub struct LinuxMouseHook;
+use crate::claims::MouseMode;
+use crate::wayland::{Command, WaylandThread};
+
+pub struct LinuxMouseHook {
+    wayland: Arc<WaylandThread>,
+}
+
+impl LinuxMouseHook {
+    pub(crate) fn new(wayland: Arc<WaylandThread>) -> Self {
+        Self { wayland }
+    }
+}
 
 impl MouseHook for LinuxMouseHook {
-    fn attach(&self, _: Arc<dyn Sink>) {}
+    fn attach(&self, sink: Arc<dyn Sink>) {
+        self.wayland.attach(sink);
+    }
 
     fn arm(&self) -> PlatformResult<()> {
-        Err(PlatformError::unsupported("mouse hook"))
+        self.wayland.send(Command::Mouse(MouseMode::Armed));
+        Ok(())
     }
 
     fn observe_outside(&self) -> PlatformResult<()> {
-        Err(PlatformError::unsupported("mouse hook"))
+        self.wayland.send(Command::Mouse(MouseMode::Observe));
+        Ok(())
     }
 
-    fn disarm(&self) {}
+    fn disarm(&self) {
+        self.wayland.send(Command::Mouse(MouseMode::Off));
+    }
 }
