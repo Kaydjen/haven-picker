@@ -437,13 +437,23 @@
 #   The keys that open this menu: modifiers (Ctrl, Alt, Shift, Win) and one key,
 #   joined with "+". Keys: A to Z, 0 to 9, F1 to F24, Space, Enter, Tab, Esc,
 #   Backspace, Delete, Insert, Home, End, PageUp, PageDown, Up, Down, Left, Right,
-#   Menu, or one punctuation sign such as ` - = [ ] ; ' , . / \
+#   Menu, CapsLock (caps), PrintScreen (prtsc/snapshot), ScrollLock (scrlk),
+#   Pause (break), NumLock, Numpad0 to Numpad9 (num0 to num9), NumpadAdd (numadd),
+#   NumpadSub (numsub), NumpadMul (nummul), NumpadDiv (numdiv),
+#   NumpadDecimal (numdec), or one punctuation sign such as ` - = [ ] ; ' , . / \
 #   Default: none. Without a hotkey the menu opens only with "haven open <name>"
 #   typed in a console.
-#   Two menus cannot share one hotkey. A single key with no modifier (for example
-#   "F13") works but then that key no longer types in any program. Be careful with
-#   "`": on a Russian layout it is the letter "ё", and many games use it to open
-#   their console.
+#   Two menus cannot share one hotkey. Free combinations are registered directly
+#   with Windows (no background keyboard hook). Combinations already reserved by
+#   Windows (such as Win+D, Win+E, Win+Space, Alt+Space) or by another program
+#   are intercepted automatically by a lightweight keyboard hook — turn off any
+#   other remapper (like PowerToys) for the same key so they do not compete.
+#   Ctrl+Alt+Delete and Win+L are protected by Windows and cannot be overridden.
+#   Binding CapsLock or NumLock catches the key press without toggling the
+#   Caps Lock or Num Lock light.
+#   A single key with no modifier (for example "F13") works but then that key
+#   no longer types in any program. Be careful with "`": on a Russian layout it
+#   is the letter "ё", and many games use it to open their console.
 
 # position = "cursor"
 #   Where the wheel appears:
@@ -657,8 +667,11 @@
 #   closes the wheel there.
 
 # hook_hotkeys = "on"
-#   Whether fallback hotkey interception (keyboard hook) runs while this program is
-#   in front: "on" or "off". Default: on. Set "off" for anti-cheat games.
+#   Whether the background keyboard hook for reserved/taken hotkeys (such as
+#   Win+D) stays active while this program is in front: "on" or "off".
+#   Default: "on". Set "off" if a strict anti-cheat game blocks keyboard hooks
+#   or if you want zero background hooks while playing; normal free hotkeys
+#   (like "`" or Ctrl+Alt+Space) keep working either way.
 
 # --------------------------------------------------------------------------------------
 #  [plugins]  Add-on programs
@@ -729,7 +742,9 @@
 
 # direct_hotkey = "Win+`"
 #   Opens the field alone, without the wheel, on the screen where the pointer is.
-#   Written like the "hotkey" of a menu. Empty text turns it off.
+#   Written like the "hotkey" of a menu (reserved shortcuts like "Win+D" work
+#   automatically; turn off any PowerToys remap for the same key). Empty text
+#   turns it off.
 
 # direct_position = "top"
 #   Where that field opens: "top" = the middle of the top third of the screen,
