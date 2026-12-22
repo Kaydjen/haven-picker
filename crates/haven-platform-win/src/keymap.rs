@@ -19,6 +19,8 @@ pub const VK_LMENU: u32 = 0xA4;
 pub const VK_RMENU: u32 = 0xA5;
 pub const VK_LWIN: u32 = 0x5B;
 pub const VK_RWIN: u32 = 0x5C;
+/// Unassigned virtual key injected to mask Start / Alt menu activation after swallowing a Win/Alt shortcut.
+pub const VK_MENU_MASK: u32 = 0xE8;
 
 /// Which modifiers a chord needs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -85,10 +87,26 @@ pub fn hotkey_vk(key: &str) -> Option<u32> {
         "Left" => 0x25,
         "Right" => 0x27,
         "Menu" => 0x5D,
+        "CapsLock" => 0x14,
+        "PrintScreen" => 0x2C,
+        "ScrollLock" => 0x91,
+        "Pause" => 0x13,
+        "NumLock" => 0x90,
+        "NumpadMul" => 0x6A,
+        "NumpadAdd" => 0x6B,
+        "NumpadSub" => 0x6D,
+        "NumpadDecimal" => 0x6E,
+        "NumpadDiv" => 0x6F,
         _ => 0,
     };
     if named != 0 {
         return Some(named);
+    }
+    if let Some(d) = key.strip_prefix("Numpad") {
+        if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() {
+            return Some(0x60 + u32::from(d.as_bytes()[0] - b'0'));
+        }
+        return None;
     }
     let mut chars = key.chars();
     let (Some(c), None) = (chars.next(), chars.next()) else {
@@ -148,6 +166,12 @@ pub fn is_extended_vk(vk: u32) -> bool {
         vk,
         0x21..=0x28 | 0x2D | 0x2E | 0x5B..=0x5D | VK_RCONTROL | VK_RMENU | 0x6F | 0x90
     )
+}
+
+/// Chords reserved by Windows that cannot be intercepted safely (`Win+L`, `Ctrl+Alt+Delete`).
+pub fn is_os_protected_chord(c: Chord) -> bool {
+    (c.key == 0x4C && c.mods.win && !c.mods.ctrl && !c.mods.alt && !c.mods.shift)
+        || (c.key == 0x2E && c.mods.ctrl && c.mods.alt && !c.mods.shift && !c.mods.win)
 }
 
 /// What the key filter needs to know about a virtual key.
@@ -241,5 +265,38 @@ mod tests {
         assert!(is_extended_vk(0x25));
         assert!(is_extended_vk(VK_RWIN));
         assert!(!is_extended_vk(0x41));
+    }
+
+    #[test]
+    fn lock_system_and_numpad_vks() {
+        assert_eq!(hotkey_vk("CapsLock"), Some(0x14));
+        assert_eq!(hotkey_vk("PrintScreen"), Some(0x2C));
+        assert_eq!(hotkey_vk("ScrollLock"), Some(0x91));
+        assert_eq!(hotkey_vk("Pause"), Some(0x13));
+        assert_eq!(hotkey_vk("NumLock"), Some(0x90));
+        for d in 0..=9 {
+            assert_eq!(hotkey_vk(&format!("Numpad{d}")), Some(0x60 + d));
+        }
+        assert_eq!(hotkey_vk("NumpadMul"), Some(0x6A));
+        assert_eq!(hotkey_vk("NumpadAdd"), Some(0x6B));
+        assert_eq!(hotkey_vk("NumpadSub"), Some(0x6D));
+        assert_eq!(hotkey_vk("NumpadDecimal"), Some(0x6E));
+        assert_eq!(hotkey_vk("NumpadDiv"), Some(0x6F));
+        assert_eq!(hotkey_vk("Numpad10"), None);
+        assert_eq!(hotkey_vk("NumpadFoo"), None);
+    }
+
+    #[test]
+    fn os_protected_chords() {
+        assert!(is_os_protected_chord(chord("Win+L")));
+        assert!(is_os_protected_chord(chord("Ctrl+Alt+Delete")));
+
+        assert!(!is_os_protected_chord(chord("Ctrl+Win+L")));
+        assert!(!is_os_protected_chord(chord("Alt+Win+L")));
+        assert!(!is_os_protected_chord(chord("Shift+Win+L")));
+        assert!(!is_os_protected_chord(chord("Ctrl+Alt+Shift+Delete")));
+        assert!(!is_os_protected_chord(chord("Ctrl+Alt+Win+Delete")));
+        assert!(!is_os_protected_chord(chord("Win+D")));
+        assert!(!is_os_protected_chord(chord("Ctrl+Delete")));
     }
 }

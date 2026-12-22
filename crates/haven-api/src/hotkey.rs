@@ -27,7 +27,7 @@ pub struct Hotkey {
     pub key: String,
 }
 
-const NAMED_KEYS: [&str; 16] = [
+const NAMED_KEYS: [&str; 36] = [
     "Space",
     "Enter",
     "Tab",
@@ -44,6 +44,26 @@ const NAMED_KEYS: [&str; 16] = [
     "Left",
     "Right",
     "Menu",
+    "CapsLock",
+    "PrintScreen",
+    "ScrollLock",
+    "Pause",
+    "NumLock",
+    "Numpad0",
+    "Numpad1",
+    "Numpad2",
+    "Numpad3",
+    "Numpad4",
+    "Numpad5",
+    "Numpad6",
+    "Numpad7",
+    "Numpad8",
+    "Numpad9",
+    "NumpadAdd",
+    "NumpadSub",
+    "NumpadMul",
+    "NumpadDiv",
+    "NumpadDecimal",
 ];
 
 fn canonical_key(token: &str) -> Result<String, HotkeyParseError> {
@@ -58,6 +78,15 @@ fn canonical_key(token: &str) -> Result<String, HotkeyParseError> {
         "ins" => return Ok("Insert".to_owned()),
         "pgup" => return Ok("PageUp".to_owned()),
         "pgdn" | "pagedn" => return Ok("PageDown".to_owned()),
+        "caps" => return Ok("CapsLock".to_owned()),
+        "prtsc" | "prtscr" | "snapshot" => return Ok("PrintScreen".to_owned()),
+        "scrlk" => return Ok("ScrollLock".to_owned()),
+        "break" => return Ok("Pause".to_owned()),
+        "numadd" => return Ok("NumpadAdd".to_owned()),
+        "numsub" => return Ok("NumpadSub".to_owned()),
+        "nummul" => return Ok("NumpadMul".to_owned()),
+        "numdiv" => return Ok("NumpadDiv".to_owned()),
+        "numdec" => return Ok("NumpadDecimal".to_owned()),
         "backquote" | "grave" | "oemtilde" | "tilde" => return Ok("`".to_owned()),
         "minus" | "oemminus" => return Ok("-".to_owned()),
         "equal" | "equals" | "oemplus" => return Ok("=".to_owned()),
@@ -70,6 +99,11 @@ fn canonical_key(token: &str) -> Result<String, HotkeyParseError> {
         "slash" | "oemquestion" => return Ok("/".to_owned()),
         "backslash" | "oempipe" => return Ok("\\".to_owned()),
         _ => {}
+    }
+    if let Some(d) = lower.strip_prefix("num") {
+        if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() {
+            return Ok(format!("Numpad{d}"));
+        }
     }
     if let Some(n) = lower.strip_prefix('f').and_then(|d| d.parse::<u8>().ok()) {
         if (1..=24).contains(&n) {
@@ -189,6 +223,51 @@ mod tests {
         assert_eq!("Ctrl+Semicolon".parse::<Hotkey>().unwrap().to_string(), "Ctrl+;");
         assert_eq!("oemperiod".parse::<Hotkey>().unwrap().key, ".");
         assert_eq!("Backslash".parse::<Hotkey>().unwrap().key, "\\");
+    }
+
+    #[test]
+    fn lock_system_and_numpad_keys_and_aliases() {
+        for (input, canonical) in [
+            ("CapsLock", "CapsLock"),
+            ("caps", "CapsLock"),
+            ("PrintScreen", "PrintScreen"),
+            ("prtsc", "PrintScreen"),
+            ("prtscr", "PrintScreen"),
+            ("snapshot", "PrintScreen"),
+            ("ScrollLock", "ScrollLock"),
+            ("scrlk", "ScrollLock"),
+            ("Pause", "Pause"),
+            ("break", "Pause"),
+            ("NumLock", "NumLock"),
+            ("NumpadAdd", "NumpadAdd"),
+            ("numadd", "NumpadAdd"),
+            ("NumpadSub", "NumpadSub"),
+            ("numsub", "NumpadSub"),
+            ("NumpadMul", "NumpadMul"),
+            ("nummul", "NumpadMul"),
+            ("NumpadDiv", "NumpadDiv"),
+            ("numdiv", "NumpadDiv"),
+            ("NumpadDecimal", "NumpadDecimal"),
+            ("numdec", "NumpadDecimal"),
+        ] {
+            let hk: Hotkey = input.parse().unwrap_or_else(|e| panic!("{input}: {e}"));
+            assert_eq!(hk.key, canonical, "{input}");
+            assert_eq!(hk.to_string(), canonical, "{input}");
+            let with_mod: Hotkey = format!("Ctrl+{input}")
+                .parse()
+                .unwrap_or_else(|e| panic!("Ctrl+{input}: {e}"));
+            assert_eq!(with_mod.to_string(), format!("Ctrl+{canonical}"), "{input}");
+        }
+
+        for d in 0..=9 {
+            let canonical = format!("Numpad{d}");
+            let alias = format!("num{d}");
+            for input in [canonical.as_str(), alias.as_str(), &canonical.to_lowercase()] {
+                let hk: Hotkey = input.parse().unwrap_or_else(|e| panic!("{input}: {e}"));
+                assert_eq!(hk.key, canonical, "{input}");
+                assert_eq!(hk.to_string(), canonical, "{input}");
+            }
+        }
     }
 
     #[test]
