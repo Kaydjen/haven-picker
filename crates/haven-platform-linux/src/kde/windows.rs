@@ -19,7 +19,7 @@ const ACTIVE: u32 = 0x1;
 const FULLSCREEN: u32 = 0x8;
 
 /// Long enough for `KWin` to say which window is active again after the grab is gone.
-const SETTLE: Duration = Duration::from_millis(300);
+pub(crate) const SETTLE: Duration = Duration::from_millis(300);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Window {
@@ -180,6 +180,7 @@ impl Dispatch<OrgKdePlasmaWindow, u64> for State {
             }
         }
         state.windows.publish(&state.shared.front);
+        state.front_moved();
     }
 }
 

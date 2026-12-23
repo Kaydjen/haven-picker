@@ -4,6 +4,7 @@
 //! the mouse, and `area` finds the part of each monitor that panels leave free.
 
 mod area;
+mod env;
 mod input;
 mod lease;
 mod pins;
@@ -95,6 +96,8 @@ pub(crate) enum Command {
     Borrow(u64, lease::Answer),
     GiveBack(u64),
     Pins(PinCommand),
+    /// Report the front window and the monitors, or stop.
+    Watch(bool),
 }
 
 /// Where the mouse is, as far as haven's own surfaces have seen it.
@@ -189,6 +192,10 @@ impl WaylandThread {
         self.events.attach(sink);
     }
 
+    pub(crate) fn events(&self) -> Arc<Events> {
+        Arc::clone(&self.events)
+    }
+
     pub(crate) fn send(&self, command: Command) {
         let _ = self.commands.send(command);
     }
@@ -276,6 +283,8 @@ pub(crate) struct State {
     mouse: pointer::Mouse,
     areas: area::Areas,
     pins: pins::Panes,
+    /// While the environment is watched.
+    env: Option<env::Seen>,
     signal: Option<LoopSignal>,
     stopping: bool,
 }
@@ -331,6 +340,7 @@ impl State {
             Command::Borrow(number, answer) => self.borrow(number, answer),
             Command::GiveBack(number) => self.give_back(number),
             Command::Pins(command) => self.pin_command(command),
+            Command::Watch(on) => self.watch_env(on),
         }
     }
 
@@ -340,8 +350,9 @@ impl State {
             signal.stop();
         }
     }
+
     /// Publishes the monitors; `gone` is an output that is about to be removed.
-    fn publish(&self, gone: Option<&WlOutput>) {
+    fn publish(&mut self, gone: Option<&WlOutput>) {
         let outputs: Vec<Output> = self
             .outputs
             .outputs()
@@ -376,6 +387,7 @@ impl State {
             .layout
             .write()
             .unwrap_or_else(PoisonError::into_inner) = Layout::new(&outputs, &self.order);
+        self.monitors_moved();
     }
 }
 
@@ -505,6 +517,7 @@ fn connect(
         mouse: pointer::Mouse::default(),
         areas,
         pins: pins::Panes::default(),
+        env: None,
         signal: Some(event_loop.get_signal()),
         stopping: false,
     };

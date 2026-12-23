@@ -24,7 +24,7 @@ use crate::wayland::WaylandThread;
 
 /// The desktop's wish for animations.
 pub fn system_animations() -> bool {
-    true
+    crate::kde::animations()
 }
 
 /// What the backend can do and its clock.
@@ -94,7 +94,7 @@ impl LinuxPlatform {
         let desk = Arc::new(Desk::new(Arc::clone(&wayland), clipboard.clone()));
         Ok(Self {
             info: Arc::new(LinuxInfo { clock }),
-            hotkeys: Arc::new(KdeHotkeys::new(events, Arc::clone(&wayland))),
+            hotkeys: Arc::new(KdeHotkeys::new(Arc::clone(&events), Arc::clone(&wayland))),
             keys: Arc::new(LinuxKeyCapture::new(Arc::clone(&wayland))),
             mouse: Arc::new(LinuxMouseHook::new(Arc::clone(&wayland))),
             pointer: Arc::new(LinuxPointer::new(Arc::clone(&wayland))),
@@ -106,8 +106,8 @@ impl LinuxPlatform {
             clipboard: Arc::new(LinuxClipboard::new(clipboard)),
             injector: Arc::new(KdeInjector::new(desk)),
             launcher: Arc::new(LinuxLauncher),
-            tray: Arc::new(LinuxTray),
-            env: Arc::new(LinuxEnvWatch),
+            tray: Arc::new(LinuxTray::new(events)),
+            env: Arc::new(LinuxEnvWatch::new(Arc::clone(&wayland))),
             cursor: Arc::new(LinuxCursor::new(Arc::clone(&wayland))),
             finder: Arc::new(LinuxExeFinder),
             vsync: Arc::new(LinuxVsync::new(wayland)),

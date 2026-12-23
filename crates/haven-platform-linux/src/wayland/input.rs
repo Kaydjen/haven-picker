@@ -87,7 +87,12 @@ impl State {
         }
         let wanted = claims.wants_grab();
         // While the keyboard is lent the grab has to wait.
-        if wanted && self.surfaces.grab.is_empty() && !self.lending.is_lent() {
+        if wanted
+            && self.surfaces.grab.is_empty()
+            && !self.lending.is_lent()
+            // With every monitor asleep there is nothing to cover.
+            && !self.shared.layout().monitors().is_empty()
+        {
             // Before the window in front learns that it lost the focus.
             self.shared
                 .front
@@ -118,13 +123,18 @@ impl State {
         self.update_panel_input();
         self.lend();
         self.pins_after_grab();
+        self.front_let_go();
     }
 
     /// The monitors changed: the grab has to cover the new ones.
     pub(super) fn rebuild_grab(&mut self) {
         self.drop_picture();
         if !self.surfaces.grab.is_empty() {
-            self.surfaces.grab = self.covers(KeyboardInteractivity::Exclusive);
+            if self.shared.layout().monitors().is_empty() {
+                self.drop_grab();
+            } else {
+                self.surfaces.grab = self.covers(KeyboardInteractivity::Exclusive);
+            }
         }
         self.draw();
     }

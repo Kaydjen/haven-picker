@@ -28,6 +28,18 @@ pub struct Output {
     pub work: Option<Rect>,
 }
 
+/// The id of the monitor on connector `name`, the same across restarts and replugs: FNV-1a,
+/// 64 bit. An output without a name is known by its `wl_output` global `global` only.
+pub(crate) fn monitor_id(name: &str, global: u32) -> MonitorId {
+    if name.is_empty() {
+        return MonitorId(u64::from(global));
+    }
+    let hash = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    MonitorId(hash)
+}
+
 /// `work` in the pixels of a monitor at `rect`; the whole of it while nothing is known.
 fn work_area(rect: Rect, scale: f32, work: Option<Rect>) -> Rect {
     let Some(work) = work else { return rect };
@@ -99,7 +111,7 @@ impl Layout {
                         o.logical_size.1 as f32,
                     ),
                     info: MonitorInfo {
-                        id: MonitorId(u64::from(o.id)),
+                        id: monitor_id(&o.name, o.id),
                         rect,
                         work_area: work_area(rect, scale, o.work),
                         dpi_scale: DpiScale(scale),
@@ -302,6 +314,20 @@ mod tests {
     }
 
     #[test]
+    fn a_monitor_is_known_by_its_connector() {
+        // The published FNV-1a test values.
+        assert_eq!(monitor_id("a", 7), MonitorId(0xaf63_dc4c_8601_ec8c));
+        assert_eq!(monitor_id("foobar", 7), MonitorId(0x8594_4171_f739_67e8));
+        assert_eq!(monitor_id("", 7), MonitorId(7));
+        let id = |global| {
+            let mut o = output(global, (0, 0), (1920, 1080), (1920, 1080));
+            o.name = "DP-1".into();
+            Layout::new(&[o], &[]).monitors()[0].id
+        };
+        assert_eq!(id(3), id(40));
+    }
+
+    #[test]
     fn a_turned_monitor_swaps_its_mode() {
         let mut o = output(1, (0, 0), (1080, 1920), (1920, 1080));
         o.rotated = true;
@@ -318,12 +344,13 @@ mod tests {
         ];
         let order = ["gone".to_owned(), "DP-2".to_owned(), "DP-1".to_owned()];
         let m = Layout::new(&outputs, &order).monitors();
-        assert_eq!(m.iter().map(|m| m.id.0).collect::<Vec<_>>(), [2, 1]);
+        let [first, second] = ["DP-1", "DP-2"].map(|name| monitor_id(name, 0));
+        assert_eq!(m.iter().map(|m| m.id).collect::<Vec<_>>(), [second, first]);
         assert_eq!(
             m.iter().map(|m| m.primary).collect::<Vec<_>>(),
             [true, false]
         );
-        assert_eq!(Layout::new(&outputs, &[]).monitors()[0].id.0, 1);
+        assert_eq!(Layout::new(&outputs, &[]).monitors()[0].id, first);
         assert_eq!(Layout::new(&[], &order).monitors(), []);
     }
 }

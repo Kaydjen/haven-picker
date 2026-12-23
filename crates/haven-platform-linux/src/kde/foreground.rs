@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use haven_api::{Foreground, ForegroundInfo, FullscreenKind};
 
+use super::windows::Window;
 use crate::wayland::WaylandThread;
 
 pub struct KdeForeground {
@@ -35,25 +36,28 @@ fn exe_of(pid: u32) -> Option<String> {
     Some(comm.trim_end().to_owned())
 }
 
+pub(crate) fn front_info(window: Window) -> ForegroundInfo {
+    ForegroundInfo {
+        exe: exe_of(window.pid).unwrap_or(window.app_id),
+        title: window.title,
+        window: window.id,
+        fullscreen: if window.fullscreen {
+            FullscreenKind::Borderless
+        } else {
+            FullscreenKind::None
+        },
+        elevated: false,
+    }
+}
+
 impl Foreground for KdeForeground {
     fn current(&self) -> Option<ForegroundInfo> {
-        let window = self
-            .wayland
+        self.wayland
             .shared
             .front
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .current(Instant::now())?;
-        Some(ForegroundInfo {
-            exe: exe_of(window.pid).unwrap_or(window.app_id),
-            title: window.title,
-            window: window.id,
-            fullscreen: if window.fullscreen {
-                FullscreenKind::Borderless
-            } else {
-                FullscreenKind::None
-            },
-            elevated: false,
-        })
+            .current(Instant::now())
+            .map(front_info)
     }
 }

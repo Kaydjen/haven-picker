@@ -407,6 +407,7 @@ impl State {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .unhold(Instant::now());
+        self.front_let_go();
         if self.lending.is_wanted() {
             self.lending.returned = true;
             self.lend();

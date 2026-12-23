@@ -30,6 +30,7 @@ use smithay_client_toolkit::{delegate_compositor, delegate_layer, delegate_shm, 
 
 use super::State;
 use crate::canvas::{Area, Canvas, copy_area, union};
+use crate::layout::monitor_id;
 use crate::scene::{PANEL, SLOTS, Scene};
 
 /// Buffers one surface may have in flight.
@@ -306,8 +307,9 @@ impl State {
         self.outputs
             .outputs()
             .filter_map(|o| {
-                let id = self.outputs.info(&o)?.id;
-                Some((MonitorId(u64::from(id)), o))
+                let info = self.outputs.info(&o)?;
+                let name = info.name.as_deref().unwrap_or_default();
+                Some((monitor_id(name, info.id), o))
             })
             .collect()
     }
