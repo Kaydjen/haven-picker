@@ -128,6 +128,8 @@ mod imp {
         }
     }
 
+    // The same signatures as on Windows, where these calls can fail.
+    #[allow(clippy::unnecessary_wraps)]
     impl Job {
         pub fn new() -> io::Result<Job> {
             Ok(Job::default())

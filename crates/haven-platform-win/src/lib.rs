@@ -14,6 +14,8 @@
 pub mod cmdline;
 pub mod fullscreen;
 pub mod hookcore;
+// Used only by the Windows hooks; elsewhere just its tests run.
+#[cfg_attr(not(windows), allow(dead_code))]
 mod hotkeyhook;
 pub mod keymap;
 

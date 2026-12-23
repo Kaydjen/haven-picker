@@ -4,7 +4,9 @@
 //! Tests build their own from the fake platform of `haven-testkit`.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+#[cfg(windows)]
+use std::sync::Mutex;
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use haven_api::{
