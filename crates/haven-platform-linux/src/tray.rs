@@ -457,6 +457,13 @@ fn notify(bus: &Connection, kind: ToastKind, text: &str) -> zbus::Result<()> {
     Ok(())
 }
 
+/// One error notification, for a process without a tray (the guard).
+pub fn notify_user(text: &str) -> Result<(), String> {
+    Connection::session()
+        .and_then(|bus| notify(&bus, ToastKind::Error, text))
+        .map_err(|e| e.to_string())
+}
+
 pub struct LinuxTray {
     events: Arc<Events>,
     model: Shared,

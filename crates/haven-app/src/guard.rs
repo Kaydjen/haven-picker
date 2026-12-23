@@ -1,8 +1,8 @@
 //! The guard: a tiny second process that restarts haven after a crash or a hang.
 //!
 //! This file holds the rules and the loop that applies them; every call into the system goes
-//! through [`GuardOs`], so the whole thing runs on a fake clock in tests. The Windows side is
-//! in `guard_win.rs`.
+//! through [`GuardOs`], so the whole thing runs on a fake clock in tests. The system sides are
+//! in `guard_win.rs` and `guard_linux.rs`; where the latter differs is said there.
 //!
 //! A normal end (tray Quit, `haven quit`, a second instance that finds the first one running)
 //! exits with code 0 and is never restarted, nor is an end from outside (exit code 1: Task
@@ -15,7 +15,8 @@
 //! process dies. So whenever haven ends in any way but a normal quit (also an end from outside,
 //! which is not restarted), the guard reloads the cursor scheme before it does anything else.
 
-use std::time::Duration;
+use std::io::Write;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Exit code of a haven that ended normally.
 pub const CLEAN_EXIT: u32 = 0;
@@ -69,6 +70,14 @@ pub enum Exit {
 /// `main` that returned an error: the user meant it, or a restart would fail the same way.
 pub const ENDED_EXIT: u32 = 1;
 
+/// Linux: a process ended by signal `n` counts as exit code `SIGNAL_EXIT + n`.
+#[cfg(unix)]
+pub const SIGNAL_EXIT: u32 = 0x100;
+
+/// Linux: it ended without saying how (the guard is not its parent).
+#[cfg(unix)]
+pub const GONE_EXIT: u32 = u32::MAX;
+
 impl Exit {
     /// A normal quit and an end from outside are left alone; a panic (101), an abort or an
     /// access violation (NTSTATUS codes) and a hang are restarted.
@@ -84,6 +93,10 @@ impl Exit {
 
     fn describe(self) -> String {
         match self {
+            #[cfg(unix)]
+            Self::Code(GONE_EXIT) => "ended without quitting".to_owned(),
+            #[cfg(unix)]
+            Self::Code(c @ 0x101..=0x140) => format!("was ended by signal {}", c - SIGNAL_EXIT),
             Self::Code(c) => format!("crashed (exit code {c:#x})"),
             Self::Hung => "stopped answering and was ended".to_owned(),
         }
@@ -162,7 +175,7 @@ pub trait GuardOs {
     /// Starts haven again as at boot; its process id.
     fn spawn(&mut self) -> Result<u32, String>;
     fn sleep(&mut self, d: Duration);
-    /// Windows is logging off or shutting down.
+    /// The session is ending: there is nothing to start haven into.
     fn session_ending(&mut self) -> bool;
     /// One line for the haven log.
     fn log(&mut self, line: &str);
@@ -183,8 +196,12 @@ pub enum End {
     GaveUp,
 }
 
+#[cfg(not(target_os = "linux"))]
 pub const GIVE_UP_TEXT: &str = "haven stopped several times in a minute and was not started again. \
 Start it from the Start menu or the shortcut; see the log file in the haven folder for the cause.";
+#[cfg(target_os = "linux")]
+pub const GIVE_UP_TEXT: &str = "haven stopped several times in a minute and was not started again. \
+Start it again; see the log file in the haven folder for the cause.";
 
 /// Watches haven (process `pid`) and restarts it as the rules say, until it quits normally or
 /// the guard gives up.
@@ -257,6 +274,15 @@ fn watch_run(os: &mut dyn GuardOs, pid: u32, t: &Timings) -> Exit {
             return Exit::Hung;
         }
     }
+}
+
+/// Writes one line of the guard into haven's log, in the form of haven's own lines.
+pub fn append_log(file: &mut dyn Write, line: &str) {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let text = format!("{}  WARN haven::guard: {line}\n", utc_stamp(secs));
+    let _ = file.write_all(text.as_bytes());
 }
 
 /// `2026-12-04T09:30:15Z` from seconds since 1970 (UTC), as the log writes times.
@@ -415,6 +441,15 @@ mod tests {
         assert!(Exit::Code(101).needs_restart());
         assert!(Exit::Code(0xC000_0005).needs_restart());
         assert!(Exit::Hung.needs_restart());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_log_says_how_a_linux_process_ended() {
+        assert_eq!(Exit::Code(SIGNAL_EXIT + 9).describe(), "was ended by signal 9");
+        assert_eq!(Exit::Code(GONE_EXIT).describe(), "ended without quitting");
+        assert!(Exit::Code(101).describe().contains("0x65"));
+        assert!(Exit::Code(GONE_EXIT).needs_restart());
     }
 
     #[test]

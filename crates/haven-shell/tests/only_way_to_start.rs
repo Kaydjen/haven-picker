@@ -8,9 +8,10 @@ use std::path::Path;
 const STARTS: [&str; 4] = ["Command::new", "CreateProcess", "ShellExecute", "WinExec"];
 
 /// Files that may start processes, and what they start.
-const ALLOWED: [&str; 4] = [
+const ALLOWED: [&str; 5] = [
     "crates/haven-host/src/process.rs",  // haven's plugins (they end with haven)
     "crates/haven-app/src/guard_win.rs", // haven's guard and haven itself
+    "crates/haven-app/src/guard_linux.rs", // the same on Linux
     "plugins/launcher/src/icons.rs",     // the launcher's own icon helper
     "crates/haven-testkit/src/fake_plugin.rs", // test build of a fake plugin
 ];

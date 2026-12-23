@@ -104,10 +104,18 @@ fn start(cli: &Cli, id: InstanceId) -> ExitCode {
     let mut options = RunOptions::new(config_dir, id);
     options.trace_latency = cli.trace_latency;
     options.fault = cli.fault.as_deref().and_then(parse_fault);
+    options.stop_on_signals = true;
     #[cfg(windows)]
     if !cli.headless || cli.supervised {
         options.supervision = Some(std::sync::Arc::new(
             haven_app::guard_win::WinSupervision::new(restart_args(cli)),
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    if !cli.headless || cli.supervised {
+        options.supervision = Some(haven_app::guard_linux::LinuxSupervision::new(
+            restart_args(cli),
+            options.instance.clone(),
         ));
     }
     let result = if cli.headless {
@@ -193,9 +201,12 @@ fn restart_args(cli: &Cli) -> Vec<OsString> {
 }
 
 /// `haven --guard <pid>`: restarts haven after a crash or a hang. Nothing else is started here.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn guard(cli: &Cli, id: InstanceId, pid: u32) -> ExitCode {
     use haven_app::guard::Timings;
+    #[cfg(target_os = "linux")]
+    use haven_app::guard_linux::{Launch, run};
+    #[cfg(windows)]
     use haven_app::guard_win::{Launch, run};
 
     let Ok(config_dir) = resolve_config_dir(
@@ -215,12 +226,14 @@ fn guard(cli: &Cli, id: InstanceId, pid: u32) -> ExitCode {
         log_file: ConfigDirs::new(&config_dir).log_file(),
         instance: id,
         timings,
+        #[cfg(target_os = "linux")]
+        headless: cli.headless,
     };
     run(pid, &launch);
     ExitCode::SUCCESS
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn guard(_cli: &Cli, _id: InstanceId, _pid: u32) -> ExitCode {
     ExitCode::SUCCESS
 }

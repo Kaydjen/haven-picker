@@ -2,16 +2,15 @@
 
 use std::ffi::OsString;
 use std::fs::OpenOptions;
-use std::io::Write;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use haven_platform_win::{NamedMutex, ProcessHandle, Vitals};
 
 use crate::app::Supervision;
-use crate::guard::{End, GuardOs, Timings, utc_stamp, watch};
+use crate::guard::{End, GuardOs, Timings, append_log, watch};
 use crate::instance::InstanceId;
 
 /// `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`: no console of its own, no Ctrl+C from ours.
@@ -151,16 +150,12 @@ impl GuardOs for WinGuardOs {
     }
 
     fn log(&mut self, line: &str) {
-        let secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        let text = format!("{}  WARN haven::guard: {line}\n", utc_stamp(secs));
         if let Ok(mut f) = OpenOptions::new()
             .create(true)
             .append(true)
             .open(&self.launch.log_file)
         {
-            let _ = f.write_all(text.as_bytes());
+            append_log(&mut f, line);
         }
     }
 

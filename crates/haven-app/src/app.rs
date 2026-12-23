@@ -36,6 +36,9 @@ pub struct RunOptions {
     pub supervision: Option<Arc<dyn Supervision>>,
     /// Makes this run fail on purpose after a delay (tests of the guard).
     pub fault: Option<(Fault, Duration)>,
+    /// Quit on SIGTERM, SIGINT and SIGHUP (Linux; only for a process that is haven and
+    /// nothing else).
+    pub stop_on_signals: bool,
 }
 
 /// What haven tells the guard process that watches it.
@@ -44,6 +47,8 @@ pub trait Supervision: Send + Sync + std::fmt::Debug {
     fn started(&self);
     /// "Still alive", once a second from the owner thread.
     fn beat(&self);
+    /// The end that is coming is a normal one.
+    fn quitting(&self) {}
 }
 
 /// A failure made on purpose, to test what happens after it.
@@ -68,6 +73,7 @@ impl RunOptions {
             cursor_refresh: Duration::from_secs(1),
             supervision: None,
             fault: None,
+            stop_on_signals: false,
         }
     }
 }
@@ -154,6 +160,12 @@ fn serve(options: &RunOptions, backend: Backend) -> Result<RunOutcome, AppError>
     })
     .map_err(AppError::Start)?;
     let server = IpcServer::start(&options.instance, inbox.clone())?;
+    #[cfg(target_os = "linux")]
+    if options.stop_on_signals
+        && let Err(e) = crate::signals::watch(inbox.clone(), options.supervision.clone())
+    {
+        tracing::warn!("signals will end haven without a proper quit: {e}");
+    }
     if let Some(s) = &options.supervision {
         s.started();
     }
@@ -193,5 +205,8 @@ fn serve(options: &RunOptions, backend: Backend) -> Result<RunOutcome, AppError>
 
     owner.run();
     server.shutdown();
+    if let Some(s) = &options.supervision {
+        s.quitting();
+    }
     Ok(RunOutcome::Quit)
 }

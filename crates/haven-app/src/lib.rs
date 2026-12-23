@@ -7,6 +7,8 @@ mod editor;
 pub mod error;
 pub mod fieldstore;
 pub mod guard;
+#[cfg(target_os = "linux")]
+pub mod guard_linux;
 #[cfg(windows)]
 pub mod guard_win;
 pub mod inbox;
@@ -17,5 +19,9 @@ pub mod owner;
 pub mod plugins;
 pub mod render;
 pub mod scheduler;
+#[cfg(target_os = "linux")]
+mod signals;
 pub mod state;
+#[cfg(target_os = "linux")]
+pub mod vitals;
 pub mod workers;

@@ -34,9 +34,10 @@ haven-platform-win.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 haven-platform-linux.workspace = true
+signal-hook = "0.4.6"
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1.6", features = ["fs"] }
+rustix = { version = "1.1.6", features = ["event", "fs", "process"] }
 
 [dev-dependencies]
 haven-testkit.workspace = true
