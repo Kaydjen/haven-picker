@@ -569,8 +569,14 @@ fn the_tray_config_items_open_the_files() {
 }
 
 #[test]
-fn a_config_file_nothing_opens_goes_to_notepad() {
-    let h = Harness::start(&plain());
+fn a_config_file_nothing_opens_goes_to_an_editor() {
+    // Notepad on Windows, which has it always; elsewhere the editor that is installed.
+    let editor = if cfg!(windows) { "notepad.exe" } else { "kate" };
+    let h = Harness::start_with(&plain(), |f| {
+        if !cfg!(windows) {
+            f.set_missing_programs(&["code"]);
+        }
+    });
     h.fake.set_launch_fails(true);
     h.fake.post(haven_api::PlatformEvent::Tray {
         command: haven_api::TrayCommand::ConfigReference,
@@ -578,7 +584,7 @@ fn a_config_file_nothing_opens_goes_to_notepad() {
     });
     assert!(h.fake.wait(WAIT, |c| c.iter().any(|c| matches!(
         c,
-        Call::Run(r) if r.exe == "notepad.exe"
+        Call::Run(r) if r.exe == editor
             && r.args.iter().any(|a| a.ends_with("config-reference.toml"))
     ))));
     h.quit();
@@ -627,8 +633,9 @@ fn clicking_the_message_opens_the_details_with_log_and_edit_buttons() {
 }
 
 #[test]
-fn edit_slot_opens_the_config_in_notepad_or_at_the_line_in_code() {
-    for (code, want_exe) in [(false, "notepad.exe"), (true, "code")] {
+fn edit_slot_opens_the_config_at_the_line_in_code_or_in_another_editor() {
+    let other = if cfg!(windows) { "notepad.exe" } else { "kate" };
+    for (code, want_exe) in [(false, other), (true, "code")] {
         let h = Harness::start_with(&plain(), |f| {
             f.set_missing_programs(if code { &[] } else { &["code"] });
         });
@@ -662,8 +669,11 @@ fn edit_slot_opens_the_config_in_notepad_or_at_the_line_in_code() {
             let (file, line) = run.args[1].rsplit_once(':').unwrap();
             assert_eq!(file, path);
             assert!(line.parse::<u32>().unwrap() >= 3, "{line}");
-        } else {
+        } else if cfg!(windows) {
             assert_eq!(run.args, [path]);
+        } else {
+            assert_eq!([&run.args[0], &run.args[2]], ["-l", path.as_str()]);
+            assert!(run.args[1].parse::<u32>().unwrap() >= 3, "{}", run.args[1]);
         }
         h.quit();
     }

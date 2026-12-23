@@ -3,6 +3,7 @@
 
 pub mod app;
 pub mod backend;
+mod editor;
 pub mod error;
 pub mod fieldstore;
 pub mod guard;

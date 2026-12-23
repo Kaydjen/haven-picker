@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 
 use crate::app::{Fault, Supervision};
 use crate::backend::{Backend, SharedBackend};
+use crate::editor;
 use crate::inbox::{AppSink, AppTimer, ContextSource, Inbound, Inbox, Trace};
 use crate::ipc::{Request, Response};
 use crate::plugins::{Bridge, CallOut, Out, api_id, host_id, ok};
@@ -1068,30 +1069,16 @@ impl Owner {
         self.workers.submit(Job::OpenFile(target.display().to_string()));
     }
 
-    /// `config.toml` at the line of the slot: in VS Code when `code` is found, else Notepad.
+    /// `config.toml` at the line of the slot, in the editor `editor::at_slot` chooses.
     fn edit_slot(&mut self, origin: Option<&Origin>) {
         let file = self.dirs.config_file().display().to_string();
         let line = origin.and_then(|o| o.line);
-        let have_code = self.backend.get().finder.exists("code");
-        let (exe, args, shell) = if have_code {
-            let target = line.map_or_else(|| file.clone(), |l| format!("{file}:{l}"));
-            ("code", vec!["-g".to_owned(), target], Some(haven_api::ShellKind::Cmd))
-        } else {
-            ("notepad.exe", vec![file], None)
+        let finder = self.backend.get().finder;
+        let job = match editor::at_slot(cfg!(windows), &file, line, |name| finder.exists(name)) {
+            Some(action) => Job::Run(action),
+            None => Job::OpenFile(file),
         };
-        self.workers.submit(Job::Run(haven_api::RunAction {
-            exe: exe.to_owned(),
-            args,
-            cwd: None,
-            env: std::collections::BTreeMap::new(),
-            window: have_code.then_some(haven_api::WindowMode::Hidden),
-            elevate: false,
-            if_running: None,
-            wait: false,
-            detach: true,
-            shell,
-            stdout: None,
-        }));
+        self.workers.submit(job);
     }
 
     fn app_toast(&mut self, kind: ToastKind, text: String) {
