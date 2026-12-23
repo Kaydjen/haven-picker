@@ -51,6 +51,29 @@
 #   the menu or item is shown dimmed and cannot be used, with a message.
 #   A colour that is written wrongly is ignored (the default stays).
 #   Unknown setting names are ignored and haven tells you about them.
+#
+# ON LINUX (KDE Plasma with Wayland)
+#   Where a setting works differently on Linux, its explanation below says so. Also:
+#   Files         config.toml, this file and the log (state/haven.log) are in
+#                 ~/.config/haven.
+#   Start         "haven autostart on" in a console starts haven at every sign-in, "off"
+#                 stops that, "status" shows which it is. It cannot be turned on while
+#                 the path of the haven program contains "=", "%" or "\".
+#   Stop          "haven quit" or Quit in the tray menu. Ending haven with "kill", Ctrl+C
+#                 or by closing its console is a normal stop too. After a crash, a freeze
+#                 or "kill -9" haven starts again by itself and is no longer tied to the
+#                 console; pausing it with Ctrl+Z counts as a freeze.
+#   Tray icon     A left click opens its menu too. If the connection to the desktop (the
+#                 D-Bus session bus) is lost, the icon is gone and locking the screen no
+#                 longer closes an open menu, until haven is started again.
+#   Search field  A click outside closes it, but does not reach the program below.
+#   Message       With buttons: a click beside it does not close it when it is the only
+#                 thing haven shows. Use its buttons.
+#   Shift, Ctrl   With a click on a panel they work only while haven has the keyboard.
+#   Pinned field  It belongs to the socket its monitor is plugged into. With the cable in
+#                 another socket the field moves to the main monitor.
+#   Clipboard     What haven copies is not kept in the clipboard history (the same on
+#                 Windows) and is gone when haven quits.
 # ======================================================================================
 
 # version = 1
@@ -112,6 +135,7 @@
 #     "cursor" Always the mouse pointer on screen.
 #     "raw"    Always the raw movement of the mouse, as the hardware reports it.
 #   Change it only if the menu does not follow the mouse in some program.
+#   On Linux haven always uses the mouse pointer on screen, whatever is set here.
 
 # raw_scale = 1.0
 #   Only used when the raw movement of the mouse is read (see pointer_source): how many
@@ -130,11 +154,12 @@
 #   false = normal animations.
 
 # animations = "auto"
-#   What haven does when the animations of Windows are turned off
-#   (Settings > Accessibility > Visual effects > Animation effects):
+#   What haven does when the animations of the system are turned off (Windows: Settings >
+#   Accessibility > Visual effects > Animation effects; KDE: the animation speed in System
+#   Settings set to "Instant"):
 #     "auto" calms down as with reduce_motion = true.
 #     "on"   animates as usual anyway.
-#   Read when haven starts and whenever this file is saved.
+#   Read when haven starts and whenever config.toml is saved or reloaded.
 
 # same_hotkey = "close"
 #   What pressing the hotkey does while that menu is already open as a quick press:
@@ -338,7 +363,7 @@
 
 # family = "Segoe UI"
 #   Name of the typeface of the search field and the result lines. It has to be
-#   installed on the computer.
+#   installed on the computer. On Linux "Noto Sans" is used in place of "Segoe UI".
 
 # size = 13
 #   Size of the letters of the search field and the result lines, relative to the
@@ -449,6 +474,9 @@
 #   are intercepted automatically by a lightweight keyboard hook — turn off any
 #   other remapper (like PowerToys) for the same key so they do not compete.
 #   Ctrl+Alt+Delete and Win+L are protected by Windows and cannot be overridden.
+#   On Linux KDE gives out the hotkeys. A combination that KDE or another program
+#   already uses is not taken over: haven names who has it, and you choose another one
+#   or free it in KDE's shortcut settings.
 #   Binding CapsLock or NumLock catches the key press without toggling the
 #   Caps Lock or Num Lock light.
 #   A single key with no modifier (for example "F13") works but then that key
@@ -545,12 +573,17 @@
 #   args       List of words given to the program, e.g. ["--new-window", "page.html"].
 #              A word "{selection}" is replaced by the text that was selected in the
 #              window you came from. Default: none.
+#              On Linux a console gives the text last selected in it with the mouse,
+#              and some editors (Kate, for one) give the whole line when nothing is
+#              selected.
 #   cwd        Folder the program starts in. Default: the folder haven was started in.
 #   env        Extra environment variables, e.g. env = { MODE = "dark" }. Default: none.
 #   window     How the program's window opens: "normal", "minimized", "maximized" or
 #              "hidden" (no window). Default: "normal".
+#              No effect on Linux.
 #   elevate    true = run as administrator (Windows asks for permission).
 #              Default: false = the same rights as programs opened from the desktop.
+#              Not supported on Linux: the program is not started and a message says so.
 #   if_running "focus", "new" or "ignore": what to do when the program already runs.
 #              Has no effect yet; a new copy is always started.
 #   wait       true = haven waits until the program ends before it starts anything
@@ -563,6 +596,7 @@
 #   shell      "cmd", "sh" or "pwsh": exe and args are joined into one command and
 #              handed to that shell. Needed for commands that exist only inside a
 #              shell, such as "dir" or "echo". Default: none.
+#              "cmd" exists on Windows only.
 #   stdout     "nothing", "copy", "paste" or "toast": what to do with the text the
 #              program prints. Has no effect yet; the output is not collected.
 
@@ -578,12 +612,17 @@
 # id = "reopen"
 # action = { type = "keys", keys = "Ctrl+Shift+T" }
 #   keys       Written like a hotkey (see "hotkey" above). Required.
+#              On Linux the keys are pressed where they are on a US keyboard, so letters
+#              can come out wrong on layouts such as AZERTY or Dvorak. A combination that
+#              opens one of your haven menus is refused.
 
 # "text": type some text into the window you came from.
 # [[menus.example.slots]]
 # id = "thanks"
 # action = { type = "text", text = "Best regards" }
 #   text       The text to type. Required, not empty.
+# Chosen while you type in a pinned field, "keys" and "text" go into that field on
+# Windows, and to the program you used before it on Linux.
 
 # "chain": do several actions one after another.
 # [[menus.example.slots]]
@@ -643,7 +682,8 @@
 #  [apps."<program.exe>"]  Special treatment for one program
 #
 #  Use the file name of the program that is in front when you open the menu. Upper and
-#  lower case do not matter. Everything here is off by default.
+#  lower case do not matter. On Linux it has no ".exe": [apps."konsole"]. Everything here
+#  is off by default.
 # --------------------------------------------------------------------------------------
 
 # [apps."game.exe"]
@@ -654,11 +694,13 @@
 #     "blind" the wheel is not drawn at all. You use it by feel with the hold method
 #             and let go over an item. This is the default for such programs.
 #     "show"  draw the wheel anyway (the program may leave full screen).
+#   No effect on Linux: the wheel can always be drawn over a full-screen program there.
 
 # pointer = "raw"
 #   Where to read the mouse movement for this program, "cursor" or "raw" (see
 #   pointer_source in [tuning]). Only used while pointer_source is "auto".
 #   Default: not set, haven decides by itself.
+#   No effect on Linux.
 
 # typing = "off"
 #   Whether typing in the menu (the search field) works in front of
@@ -672,6 +714,7 @@
 #   Default: "on". Set "off" if a strict anti-cheat game blocks keyboard hooks
 #   or if you want zero background hooks while playing; normal free hotkeys
 #   (like "`" or Ctrl+Alt+Space) keep working either way.
+#   No effect on Linux, where haven uses no such hook.
 
 # --------------------------------------------------------------------------------------
 #  [plugins]  Add-on programs
@@ -715,13 +758,20 @@
 #   shortcuts (.lnk) in each folder and in the folders inside it (two levels down).
 #   New files show up in the search by themselves. Default: empty, no extra folders.
 #   You can also write a list: folders = ["D:\\PortableApps", "D:\\Tools"].
+#   On Linux write whole paths, such as "/home/me/apps" ("~" does not work).
+#   There the launcher looks at executable files (AppImages too) and .desktop files.
 
 # data_dir = "D:\\haven-launcher"
 #   The folder where the launcher keeps what it learned: the list of programs, their
 #   pictures and what you started most often. Default: empty, which means
 #   %APPDATA%\haven\state\launcher (the "haven" folder is the one with config.toml).
 #   Deleting that folder is safe: the launcher builds it again. The value shown is
-#   only an example.
+#   only an example. On Linux the default is ~/.local/state/haven/launcher.
+#
+#   On Linux the launcher finds the programs of the application menu (Flatpak ones too)
+#   and the Trash in place of the Recycle Bin. "Run as administrator" is not supported,
+#   pictures in the old XPM format are not shown, and after you change the icon theme the
+#   new pictures come when the launcher next looks for programs.
 
 # --------------------------------------------------------------------------------------
 #  [search]  -  the search field and its list of results

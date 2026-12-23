@@ -174,7 +174,8 @@ action = { type = "plugin", plugin = "hello", action = "hello" }
 Put the folder in a plugin directory: `<plugin dir>\hello\plugin.toml` and the executable beside
 it (or give a path in `exe`). haven scans, in this priority order: the directory set by
 `[plugins] dir = "..."` in `config.toml` (use an absolute path), `plugins\` in the config directory
-(`%APPDATA%\haven` on Windows), and `plugins\` next to `haven.exe`.
+(`%APPDATA%\haven` on Windows, `~/.config/haven` on Linux), and `plugins\` next to `haven.exe`.
+On Linux the same names apply with `/` and without `.exe`.
 
 Two plugins are bundled and start with haven: the app launcher (`plugins/launcher`, executable
 `launcher-plugin.exe`) and the calculator (`plugins/calc`, executable `calc-plugin.exe`). In an
@@ -188,11 +189,13 @@ own folder. When `target` is somewhere else, copy `plugins\launcher` and `plugin
 The launcher has two settings, written in `config.toml` under `[plugins.launcher]` (see
 `config-reference.toml`): `folders` (your own folders with portable programs, separated by `;`)
 and `data_dir` (where it keeps its list of programs, icons and history; by default
-`%APPDATA%\haven\state\launcher`). It also finds packaged apps (MSIX) and the Recycle
-Bin.
+`%APPDATA%\haven\state\launcher`, on Linux `~/.local/state/haven/launcher`). It also finds packaged
+apps (MSIX) and the Recycle Bin; on Linux the programs of the application menu, Flatpak ones too,
+and the Trash.
 
 Typing "bin", "trash" or "корзина" shows two rows: "Recycle Bin" opens it, "Empty Recycle Bin"
-deletes everything in it through the usual Windows dialog.
+deletes everything in it through the usual Windows dialog. On Linux the rows are about the Trash,
+and a KDE window asks before it is emptied.
 
 Rules of the scan (`haven_host::discover`):
 
@@ -472,7 +475,8 @@ Row keys: Enter runs `action` (variant `"default"`), Ctrl+Shift+Enter asks for `
 Shift+Enter for `"folder"`. A plugin may give its own action spec for a variant in the optional
 `actions` object of the item, e.g. `"actions":{"admin":{...},"folder":{...}}`. Without one the
 host derives it from `action`: `admin` runs a `run` action elevated, `folder` opens the folder of
-the program or file. Plugins that know nothing of `actions` keep working.
+the program or file. Plugins that know nothing of `actions` keep working. On Linux nothing runs
+elevated: an action with `elevate = true` fails with "not supported".
 
 The built-in launcher uses both: `new` marks programs installed in the last days, and `actions`
 carries its "run as administrator" and "show in folder" variants.
@@ -547,8 +551,8 @@ your plugin process ends that way. A program your plugin starts by itself is sti
 your plugin and still inside the job haven itself may run in (for example when the Task
 Scheduler starts haven), so it can end together with haven. To start a program for the user,
 ask haven to do it: `host.open`, `host.perform` with a `run` action, or an `action` on a search
-row. haven hands every such program to Windows Explorer, so it keeps running whatever happens
-to haven or to your plugin.
+row. haven hands every such program to Windows Explorer (on Linux to systemd, as a unit of its
+own), so it keeps running whatever happens to haven or to your plugin.
 
 If your stdout closes while the process keeps running, haven waits 300 ms and kills it.
 
@@ -654,6 +658,23 @@ Notes:
 - `host.perform` and a row's `action` use the same action spec as `config.toml`, as JSON.
 - A `host.*` method that does not exist gets `-32601`.
 
+On Linux (KDE Plasma with Wayland):
+
+- `host.selection.get`: a terminal gives the text last selected in it with the mouse, which may be
+  an old selection. A terminal inside an editor is sent Ctrl+C, which can interrupt what runs in
+  it. Some editors (Kate, for one) give the whole line when nothing is selected.
+- `host.clipboard.set`: the text is not kept in KDE's clipboard history (nor in the Windows one) and
+  is gone when haven quits.
+- `host.paste` and the `keys` and `text` actions go to the program that was in front, also when a
+  pinned field has the keyboard; on Windows they go into that field. `keys` are pressed where they
+  are on a US keyboard, and a combination that opens a haven menu is refused.
+- A card that is the only thing haven shows is not closed by a click beside it. It still answers its
+  buttons, its keys while haven has the keyboard, and the 30 s limit.
+- In a `run` action `window`, `if_running` and `stdout` have no effect, `elevate = true` and
+  `shell = "cmd"` fail with "not supported".
+- Icons in the XPM format are not supported.
+- `foreground` in the context is the file name of the program without `.exe`, e.g. `konsole`.
+
 ### 5.4 Foreground rights
 
 Windows only lets a process take the foreground in narrow cases. Right before every
@@ -667,7 +688,7 @@ window. Rules:
 - If your popup is a no-activate always-on-top window (like a tooltip), you do not need the right
   at all, and keeping the user's original window focused is often what you want.
 - Do not try tricks (synthetic Alt presses, minimising others). They break the user's focus.
-- On Linux the call is a no-op for now.
+- On Linux the call does nothing: the compositor decides which window comes to the front.
 
 ---
 
@@ -866,7 +887,7 @@ closes).
 Logs:
 
 - `haven.log`, `haven.log.1` in `state\` of the config directory (`%APPDATA%\haven\state` by
-  default; `--config-dir <dir>` or `HAVEN_CONFIG` change it).
+  default, `~/.config/haven/state` on Linux; `--config-dir <dir>` or `HAVEN_CONFIG` change it).
 - Plugin stderr: `state\plugins\<id>.log`, capped at 1 MiB and rotated once (`.1`). The host also
   keeps the last 8 KiB in memory for diagnostics.
 - A plugin that logs through `host.log` (capability `log`) also lands in the haven log.
