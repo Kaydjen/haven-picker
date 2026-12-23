@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use haven_api::Os;
 use haven_app::app::{Fault, RunOptions, RunOutcome, run, run_with};
 use haven_app::backend::Backend;
@@ -58,6 +58,15 @@ enum Command {
     Reload,
     /// Stop the running instance
     Quit,
+    /// Start haven at sign-in, or no longer (Linux)
+    Autostart { action: Autostart },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Autostart {
+    On,
+    Off,
+    Status,
 }
 
 fn main() -> ExitCode {
@@ -80,6 +89,7 @@ fn main() -> ExitCode {
         Some(Command::State) => command(&id, &Request::State),
         Some(Command::Reload) => command(&id, &Request::Reload),
         Some(Command::Quit) => command(&id, &Request::Quit),
+        Some(Command::Autostart { action }) => autostart(&cli, action),
     }
 }
 
@@ -236,4 +246,40 @@ fn guard(cli: &Cli, id: InstanceId, pid: u32) -> ExitCode {
 #[cfg(not(any(windows, target_os = "linux")))]
 fn guard(_cli: &Cli, _id: InstanceId, _pid: u32) -> ExitCode {
     ExitCode::SUCCESS
+}
+
+/// `haven autostart on|off|status`.
+#[cfg(target_os = "linux")]
+fn autostart(cli: &Cli, action: Autostart) -> ExitCode {
+    use haven_app::autostart::{Entry, dir, status, turn_off, turn_on};
+
+    let instance = cli.instance.as_deref();
+    let done = dir().and_then(|dir| match action {
+        Autostart::On => {
+            let entry = Entry::of_this_process(instance, cli.config_dir.as_deref())?;
+            let path = turn_on(&dir, &entry)?;
+            Ok(format!("on: {}", path.display()))
+        }
+        Autostart::Off => {
+            turn_off(&dir, instance)?;
+            Ok("off".to_owned())
+        }
+        Autostart::Status => Ok(status(&dir, instance).to_string()),
+    });
+    match done {
+        Ok(text) => {
+            println!("{text}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("haven: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn autostart(_cli: &Cli, _action: Autostart) -> ExitCode {
+    eprintln!("haven: autostart is not supported on this system");
+    ExitCode::FAILURE
 }

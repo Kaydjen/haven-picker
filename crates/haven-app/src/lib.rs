@@ -2,6 +2,8 @@
 //! the platform adapters, the renderers and the plugin host together.
 
 pub mod app;
+#[cfg(target_os = "linux")]
+pub mod autostart;
 pub mod backend;
 mod editor;
 pub mod error;
