@@ -3,7 +3,8 @@
 //! - the grab: a transparent cover per monitor that has the keyboard and the mouse;
 //! - the picture: a cover with a subsurface per wheel level and one for the panel; it takes the
 //!   mouse only on the panel, and only while there is no grab;
-//! - the probe: a short-lived cover that only looks where the mouse is.
+//! - the probe: a short-lived cover that only looks where the mouse is;
+//! - a cover with one subsurface for each pinned field (`pins`).
 
 use std::sync::PoisonError;
 use std::time::{Duration, Instant};
@@ -28,7 +29,7 @@ use smithay_client_toolkit::shm::{Shm, ShmHandler};
 use smithay_client_toolkit::{delegate_compositor, delegate_layer, delegate_shm, delegate_simple};
 
 use super::State;
-use crate::canvas::{Area, copy_area, union};
+use crate::canvas::{Area, Canvas, copy_area, union};
 use crate::scene::{PANEL, SLOTS, Scene};
 
 /// Buffers one surface may have in flight.
@@ -62,6 +63,21 @@ pub(super) struct Cover {
     pub configured: bool,
 }
 
+impl Cover {
+    /// Fills the cover with nothing, at the size the compositor asks for.
+    pub fn configure(&mut self, (width, height): (u32, u32), blank: &Buffer) {
+        let side = |v: u32| i32::try_from(v).unwrap_or(i32::MAX).max(1);
+        self.viewport.set_destination(side(width), side(height));
+        if !self.configured {
+            self.configured = true;
+            let surface = self.layer.wl_surface();
+            surface.attach(Some(blank.wl_buffer()), 0, 0);
+            surface.damage_buffer(0, 0, 1, 1);
+        }
+        self.layer.commit();
+    }
+}
+
 impl Drop for Cover {
     fn drop(&mut self) {
         // Before the surface, which the layer takes with it.
@@ -69,12 +85,98 @@ impl Drop for Cover {
     }
 }
 
-struct Child {
-    surface: WlSurface,
-    subsurface: WlSubsurface,
+/// A subsurface that shows a canvas.
+pub(super) struct Child {
+    pub surface: WlSurface,
+    pub subsurface: WlSubsurface,
     viewport: WpViewport,
     buffers: Vec<ShmBuffer>,
-    mapped: bool,
+    pub mapped: bool,
+}
+
+/// What became of a picture handed to a subsurface.
+pub(super) enum Shown {
+    /// Attached; a commit of the surface and of its parent puts it on the screen.
+    Attached,
+    /// The compositor still holds every buffer.
+    Busy,
+    Failed,
+}
+
+impl Child {
+    pub fn unmap(&mut self) {
+        if self.mapped {
+            self.surface.attach(None, 0, 0);
+            self.surface.commit();
+            self.mapped = false;
+        }
+    }
+
+    /// The canvas changed in `area`.
+    pub fn outdate(&mut self, area: Option<Area>) {
+        for buffer in &mut self.buffers {
+            buffer.stale = union(buffer.stale, area);
+        }
+    }
+
+    /// Attaches the canvas, shown `size` large in logical units, and takes `damage`.
+    pub fn attach(
+        &mut self,
+        pool: &mut SlotPool,
+        canvas: &Canvas,
+        alpha: u8,
+        damage: &mut Option<Area>,
+        size: (i32, i32),
+    ) -> Shown {
+        let (w, h) = (canvas.width, canvas.height);
+        self.buffers.retain(|b| (b.width, b.height) == (w, h));
+        let free = self
+            .buffers
+            .iter()
+            .position(|b| b.buffer.canvas(pool).is_some());
+        let fresh = free.is_none();
+        let index = match free {
+            Some(index) => index,
+            None if self.buffers.len() < BUFFERS => {
+                match pool.create_buffer(w, h, w * 4, Format::Argb8888) {
+                    Ok((buffer, _)) => {
+                        self.buffers.push(ShmBuffer {
+                            buffer,
+                            width: w,
+                            height: h,
+                            stale: Some(Area::full(w, h)),
+                        });
+                        self.buffers.len() - 1
+                    }
+                    Err(e) => {
+                        tracing::error!("cannot make a buffer: {e}");
+                        return Shown::Failed;
+                    }
+                }
+            }
+            None => return Shown::Busy,
+        };
+        let target = &mut self.buffers[index];
+        let Some(pixels) = target.buffer.canvas(pool) else {
+            return Shown::Busy;
+        };
+        if let Some(stale) = target.stale.take() {
+            copy_area(&canvas.data, pixels, w, stale, alpha);
+        }
+        if let Err(e) = target.buffer.attach_to(&self.surface) {
+            tracing::error!("cannot attach a buffer: {e}");
+            return Shown::Failed;
+        }
+        // A new size has no earlier picture to add damage to.
+        let damage = match damage.take() {
+            Some(area) if self.mapped && !fresh => area,
+            _ => Area::full(w, h),
+        };
+        self.surface
+            .damage_buffer(damage.x, damage.y, damage.w, damage.h);
+        self.viewport.set_destination(size.0.max(1), size.1.max(1));
+        Shown::Attached
+    }
 }
 
 impl Drop for Child {
@@ -98,9 +200,9 @@ struct Picture {
 pub(super) struct Surfaces {
     subcompositor: WlSubcompositor,
     viewporter: WpViewporter,
-    pool: SlotPool,
+    pub pool: SlotPool,
     /// One transparent pixel, stretched over every cover.
-    blank: Buffer,
+    pub blank: Buffer,
     pub scene: Scene,
     content: [Content; SLOTS],
     picture: Option<Picture>,
@@ -159,7 +261,7 @@ impl Surfaces {
 }
 
 impl State {
-    fn cover(
+    pub(super) fn cover(
         &self,
         output: &WlOutput,
         monitor: MonitorId,
@@ -193,14 +295,14 @@ impl State {
         }
     }
 
-    fn click_through(&self, surface: &WlSurface) {
+    pub(super) fn click_through(&self, surface: &WlSurface) {
         match Region::new(&self.compositor) {
             Ok(empty) => surface.set_input_region(Some(empty.wl_region())),
             Err(e) => tracing::error!("cannot make an input region: {e}"),
         }
     }
 
-    fn monitor_outputs(&self) -> Vec<(MonitorId, WlOutput)> {
+    pub(super) fn monitor_outputs(&self) -> Vec<(MonitorId, WlOutput)> {
         self.outputs
             .outputs()
             .filter_map(|o| {
@@ -258,9 +360,30 @@ impl State {
         content.alpha = alpha;
         content.damage = union(content.damage, area);
         if let Some(picture) = &mut self.surfaces.picture {
-            for buffer in &mut picture.children[slot].buffers {
-                buffer.stale = union(buffer.stale, area);
-            }
+            picture.children[slot].outdate(area);
+        }
+    }
+
+    /// A click-through subsurface of a cover.
+    pub(super) fn child(&self, cover: &Cover) -> Child {
+        let surface = self.compositor.create_surface(&self.qh);
+        self.click_through(&surface);
+        let subsurface = self.surfaces.subcompositor.get_subsurface(
+            &surface,
+            cover.layer.wl_surface(),
+            &self.qh,
+            (),
+        );
+        let viewport = self
+            .surfaces
+            .viewporter
+            .get_viewport(&surface, &self.qh, ());
+        Child {
+            surface,
+            subsurface,
+            viewport,
+            buffers: Vec::new(),
+            mapped: false,
         }
     }
 
@@ -271,29 +394,7 @@ impl State {
             .find(|(id, _)| *id == monitor)?;
         let cover = self.cover(&output, monitor, KeyboardInteractivity::None, false);
         // Made in slot order: later ones are on top.
-        let children = (0..SLOTS)
-            .map(|_| {
-                let surface = self.compositor.create_surface(&self.qh);
-                self.click_through(&surface);
-                let subsurface = self.surfaces.subcompositor.get_subsurface(
-                    &surface,
-                    cover.layer.wl_surface(),
-                    &self.qh,
-                    (),
-                );
-                let viewport = self
-                    .surfaces
-                    .viewporter
-                    .get_viewport(&surface, &self.qh, ());
-                Child {
-                    surface,
-                    subsurface,
-                    viewport,
-                    buffers: Vec::new(),
-                    mapped: false,
-                }
-            })
-            .collect();
+        let children = (0..SLOTS).map(|_| self.child(&cover)).collect();
         Some(Picture {
             children,
             cover,
@@ -344,11 +445,7 @@ impl State {
             let at = surfaces.scene.slots[slot];
             let content = &mut surfaces.content[slot];
             if !at.visible || !content.committed {
-                if child.mapped {
-                    child.surface.attach(None, 0, 0);
-                    child.surface.commit();
-                    child.mapped = false;
-                }
+                child.unmap();
                 continue;
             }
             let position = (
@@ -369,60 +466,21 @@ impl State {
             if w == 0 || h == 0 {
                 continue;
             }
-            child.buffers.retain(|b| (b.width, b.height) == (w, h));
-            let pool = &mut surfaces.pool;
-            let free = child
-                .buffers
-                .iter()
-                .position(|b| b.buffer.canvas(pool).is_some());
-            let fresh = free.is_none();
-            let index = match free {
-                Some(index) => index,
-                None if child.buffers.len() < BUFFERS => {
-                    match pool.create_buffer(w, h, w * 4, Format::Argb8888) {
-                        Ok((buffer, _)) => {
-                            child.buffers.push(ShmBuffer {
-                                buffer,
-                                width: w,
-                                height: h,
-                                stale: Some(Area::full(w, h)),
-                            });
-                            child.buffers.len() - 1
-                        }
-                        Err(e) => {
-                            tracing::error!("cannot make a buffer: {e}");
-                            continue;
-                        }
-                    }
-                }
-                None => {
+            let size = (logical(w as f32), logical(h as f32));
+            match child.attach(
+                &mut surfaces.pool,
+                &canvas,
+                content.alpha,
+                &mut content.damage,
+                size,
+            ) {
+                Shown::Attached => {}
+                Shown::Busy => {
                     busy = true;
                     continue;
                 }
-            };
-            let target = &mut child.buffers[index];
-            let Some(pixels) = target.buffer.canvas(pool) else {
-                busy = true;
-                continue;
-            };
-            if let Some(stale) = target.stale.take() {
-                copy_area(&canvas.data, pixels, w, stale, content.alpha);
+                Shown::Failed => continue,
             }
-            if let Err(e) = target.buffer.attach_to(&child.surface) {
-                tracing::error!("cannot attach a buffer: {e}");
-                continue;
-            }
-            // A new size has no earlier picture to add damage to.
-            let damage = match content.damage.take() {
-                Some(area) if child.mapped && !fresh => area,
-                _ => Area::full(w, h),
-            };
-            child
-                .surface
-                .damage_buffer(damage.x, damage.y, damage.w, damage.h);
-            child
-                .viewport
-                .set_destination(logical(w as f32).max(1), logical(h as f32).max(1));
             child.subsurface.set_position(position.0, position.1);
             if slot == PANEL {
                 picture.panel_at = (position.0, position.1, logical(w as f32), logical(h as f32));
@@ -519,6 +577,7 @@ impl LayerShellHandler for State {
             self.drop_picture();
         }
         self.surfaces.probe.retain(|c| c.layer != *layer);
+        self.pin_closed(layer);
     }
 
     fn configure(
@@ -529,10 +588,9 @@ impl LayerShellHandler for State {
         configure: LayerSurfaceConfigure,
         _: u32,
     ) {
-        if self.area_configured(layer) {
+        if self.area_configured(layer) || self.pin_configured(layer, configure.new_size) {
             return;
         }
-        let (width, height) = configure.new_size;
         let surfaces = &mut self.surfaces;
         let picture = surfaces.picture.as_mut().map(|p| &mut p.cover);
         let is_picture = picture.as_ref().is_some_and(|c| c.layer == *layer);
@@ -545,15 +603,7 @@ impl LayerShellHandler for State {
         else {
             return;
         };
-        let side = |v: u32| i32::try_from(v).unwrap_or(i32::MAX).max(1);
-        cover.viewport.set_destination(side(width), side(height));
-        if !cover.configured {
-            cover.configured = true;
-            let surface = cover.layer.wl_surface();
-            surface.attach(Some(surfaces.blank.wl_buffer()), 0, 0);
-            surface.damage_buffer(0, 0, 1, 1);
-        }
-        cover.layer.commit();
+        cover.configure(configure.new_size, &surfaces.blank);
         if is_picture {
             self.draw();
         }

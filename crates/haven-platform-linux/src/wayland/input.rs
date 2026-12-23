@@ -94,6 +94,7 @@ impl State {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .grab();
+            self.pins_under_menu(true);
             self.surfaces.grab = self.covers(KeyboardInteractivity::Exclusive);
             self.update_panel_input();
         } else if !wanted && !self.surfaces.grab.is_empty() {
@@ -116,6 +117,7 @@ impl State {
             .release(Instant::now());
         self.update_panel_input();
         self.lend();
+        self.pins_after_grab();
     }
 
     /// The monitors changed: the grab has to cover the new ones.
@@ -261,6 +263,7 @@ impl State {
 
     fn key_down(&mut self, event: &XkbKey) {
         if !self.input.focused {
+            self.pin_key(event);
             return;
         }
         let key = self.input.keys.down(&Press {
@@ -350,6 +353,8 @@ impl KeyboardHandler for State {
         if self.is_grab(surface) {
             self.input.focused = true;
             self.input.keys.enter(raw);
+        } else {
+            self.pin_keyboard_enter(surface);
         }
     }
 
@@ -363,6 +368,7 @@ impl KeyboardHandler for State {
     ) {
         // A surface haven has destroyed is in no list any more: that loss is its own doing.
         if !self.is_grab(surface) {
+            self.pin_keyboard_leave(surface);
             return;
         }
         self.input.focused = false;
@@ -408,6 +414,8 @@ impl KeyboardHandler for State {
         if self.input.focused {
             let key = self.input.keys.up(event.raw_code, event.keysym);
             self.post_key(key);
+        } else {
+            self.pin_key_up(event.raw_code);
         }
     }
 

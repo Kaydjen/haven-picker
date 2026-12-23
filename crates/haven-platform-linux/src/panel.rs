@@ -6,11 +6,11 @@ use std::time::{Duration, Instant};
 use haven_api::{OPEN_BUTTON, PinnedMouse, Point, Rect, RequestId, RowAction, UiEvent};
 
 /// Movement that turns a press on the panel's rim into a drag.
-const DRAG_PX: f32 = 4.0;
+pub(crate) const DRAG_PX: f32 = 4.0;
 /// Presses this close in time and place count as one multi-click (KDE's default time).
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// How far apart the presses of a multi-click may be, in logical pixels.
-const DOUBLE_CLICK_PX: f32 = 4.0;
+pub(crate) const DOUBLE_CLICK_PX: f32 = 4.0;
 /// How often a text selection held outside the field scrolls it on.
 pub(crate) const EDGE_SCROLL: Duration = Duration::from_millis(30);
 /// One wheel notch in the high resolution unit.
@@ -87,14 +87,14 @@ pub(crate) struct Modifiers {
 }
 
 #[derive(Debug, Default)]
-struct Clicks {
+pub(crate) struct Clicks {
     last: Option<(Instant, Point)>,
     count: u8,
 }
 
 impl Clicks {
     /// 1, 2, 3 and over again.
-    fn click(&mut self, at: Point, now: Instant, reach: f32) -> u8 {
+    pub fn click(&mut self, at: Point, now: Instant, reach: f32) -> u8 {
         let again = self.last.is_some_and(|(then, p)| {
             now.saturating_duration_since(then) <= DOUBLE_CLICK
                 && (at.x - p.x).abs() <= reach

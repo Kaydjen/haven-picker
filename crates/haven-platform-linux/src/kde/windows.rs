@@ -40,6 +40,8 @@ pub(crate) struct Front {
     active: Option<Window>,
     remembered: Option<Window>,
     grabbed: bool,
+    /// A pinned field of haven's has, or is getting, the keyboard.
+    pinned: bool,
     released: Option<Instant>,
 }
 
@@ -59,6 +61,18 @@ impl Front {
         self.released = Some(now);
     }
 
+    /// A pinned field takes the focus away from the window in front.
+    pub fn hold(&mut self) {
+        self.remembered = self.current(Instant::now());
+        self.pinned = true;
+    }
+
+    pub fn unhold(&mut self, now: Instant) {
+        if std::mem::take(&mut self.pinned) {
+            self.released = Some(now);
+        }
+    }
+
     pub fn current(&self, now: Instant) -> Option<Window> {
         if self.grabbed {
             return self.remembered.clone();
@@ -68,7 +82,7 @@ impl Front {
             .is_some_and(|at| now.saturating_duration_since(at) < SETTLE);
         self.active
             .clone()
-            .or_else(|| self.remembered.clone().filter(|_| settling))
+            .or_else(|| self.remembered.clone().filter(|_| settling || self.pinned))
     }
 }
 
@@ -77,6 +91,7 @@ impl Front {
 pub(crate) struct WindowList {
     management: Option<OrgKdePlasmaWindowManagement>,
     windows: HashMap<u64, (Window, bool)>,
+    handles: HashMap<u64, OrgKdePlasmaWindow>,
     next: u64,
 }
 
@@ -86,6 +101,15 @@ impl WindowList {
         if self.management.is_none() {
             tracing::warn!("no KDE window list: the front application stays unknown");
         }
+    }
+
+    /// Brings a window to the front; `false` if there is no such one.
+    pub fn activate(&self, id: u64) -> bool {
+        let Some(handle) = self.handles.get(&id) else {
+            return false;
+        };
+        handle.set_state(ACTIVE, ACTIVE);
+        true
     }
 
     fn publish(&self, front: &Mutex<Front>) {
@@ -120,7 +144,8 @@ impl Dispatch<OrgKdePlasmaWindowManagement, ()> for State {
                 ..Window::default()
             };
             list.windows.insert(id, (window, false));
-            management.get_window_by_uuid(uuid, qh, id);
+            let handle = management.get_window_by_uuid(uuid, qh, id);
+            list.handles.insert(id, handle);
         }
     }
 }
@@ -138,6 +163,7 @@ impl Dispatch<OrgKdePlasmaWindow, u64> for State {
         let list = &mut state.windows;
         if matches!(event, Event::Unmapped) {
             list.windows.remove(id);
+            list.handles.remove(id);
             if proxy.version() >= 4 {
                 proxy.destroy();
             }
@@ -181,6 +207,22 @@ mod tests {
         assert_eq!(front.current(now + SETTLE), None);
         front.set_active(Some(window(2)));
         assert_eq!(front.current(now), Some(window(2)));
+    }
+
+    #[test]
+    fn the_window_stays_the_front_one_while_a_pinned_field_has_the_keyboard() {
+        let mut front = Front::default();
+        let now = Instant::now();
+        front.set_active(Some(window(1)));
+        front.hold();
+        front.set_active(None);
+        assert_eq!(front.current(now + SETTLE), Some(window(1)));
+        // The menu over it.
+        front.grab();
+        front.release(now);
+        assert_eq!(front.current(now + SETTLE), Some(window(1)));
+        front.unhold(now);
+        assert_eq!(front.current(now + SETTLE), None);
     }
 
     #[test]

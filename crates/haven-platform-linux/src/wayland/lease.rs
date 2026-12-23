@@ -1,5 +1,6 @@
 //! Lending the keyboard: whoever wants to send keys waits here until haven's grab is gone and
-//! the compositor has seen it go, and no new grab is made before the keys are through.
+//! the compositor has seen it go, and no new grab is made before the keys are through. A pinned
+//! field that has the keyboard gives it up first.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -43,6 +44,11 @@ pub(super) struct Lending {
 impl Lending {
     pub fn is_lent(&self) -> bool {
         self.lent.is_some()
+    }
+
+    /// Someone waits to borrow.
+    pub fn is_wanted(&self) -> bool {
+        !self.waiting.is_empty()
     }
 }
 
@@ -89,11 +95,12 @@ impl State {
     pub(super) fn borrow(&mut self, number: u64, answer: Answer) {
         self.lending.waiting.push((number, answer));
         self.lend();
+        self.pins_let_go();
     }
 
-    /// Answers the borrower once the grab is gone.
+    /// Answers the borrower once the grab and the pinned fields have let go.
     pub(super) fn lend(&mut self) {
-        if !self.surfaces.grab.is_empty() || self.lending.lent.is_some() {
+        if !self.surfaces.grab.is_empty() || self.lending.lent.is_some() || self.pins_hold() {
             return;
         }
         let Some((number, answer)) = self.lending.waiting.pop() else {
@@ -110,6 +117,7 @@ impl State {
         if self.lending.lent == Some(number) {
             self.lending.lent = None;
             self.reconcile();
+            self.apply_pin_keyboard();
         }
     }
 }

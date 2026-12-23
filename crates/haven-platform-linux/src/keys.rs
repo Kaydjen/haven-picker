@@ -156,6 +156,36 @@ pub(crate) struct Press<'a> {
     pub mods: Mods,
 }
 
+/// What a key means to a pinned field, which has the keyboard as any window does: the rules of
+/// the Windows pinned windows.
+pub(crate) fn window_key(p: &Press<'_>, repeat: bool) -> Option<Key> {
+    let (mut name, vk) = classify(p.code, p.keysym);
+    if matches!(name, KeyName::Modifier | KeyName::Other) {
+        return None;
+    }
+    if name == KeyName::Printable {
+        match latin_letter(p.code, p.keysym) {
+            Some(c) if p.mods.ctrl && !p.mods.alt => name = KeyName::Letter(c),
+            _ => {
+                if p.mods.win || (p.mods.alt && !p.mods.ctrl) {
+                    return None;
+                }
+                return p
+                    .text
+                    .filter(|t| !t.is_empty() && !t.chars().any(char::is_control))
+                    .map(|t| Key::Text(t.to_owned()));
+            }
+        }
+    }
+    Some(Key::Code(KeyCode {
+        name,
+        vk,
+        scan: p.code,
+        mods: p.mods,
+        repeat,
+    }))
+}
+
 #[derive(Default)]
 pub(crate) struct Keyboard {
     armed: Option<(KeyFilter, FilterMode)>,
@@ -360,6 +390,24 @@ mod tests {
             );
             k.up(1, keysym);
         }
+    }
+
+    #[test]
+    fn a_pinned_field_reads_keys_as_a_window_does() {
+        let text = press(33, Keysym::Cyrillic_a, Some("\u{430}"), Mods::default());
+        assert_eq!(window_key(&text, false), Some(Key::Text("\u{430}".into())));
+        let paste = press(47, Keysym::Cyrillic_em, Some("\u{16}"), CTRL);
+        assert!(matches!(
+            window_key(&paste, false),
+            Some(Key::Code(c)) if c.name == KeyName::Letter('v')
+        ));
+        let tab = bare(15, Keysym::Tab);
+        assert!(matches!(
+            window_key(&tab, true),
+            Some(Key::Code(c)) if c.name == KeyName::Tab && c.repeat
+        ));
+        assert_eq!(window_key(&bare(29, Keysym::Control_L), false), None);
+        assert_eq!(window_key(&bare(104, Keysym::Page_Up), false), None);
     }
 
     #[test]

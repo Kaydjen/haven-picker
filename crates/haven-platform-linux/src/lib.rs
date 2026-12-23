@@ -23,6 +23,7 @@ mod launcher;
 mod mouse;
 mod overlay;
 mod panel;
+mod pin_input;
 mod pinned;
 mod platform;
 mod pointer;

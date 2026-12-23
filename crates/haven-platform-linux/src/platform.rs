@@ -99,7 +99,7 @@ impl LinuxPlatform {
             mouse: Arc::new(LinuxMouseHook::new(Arc::clone(&wayland))),
             pointer: Arc::new(LinuxPointer::new(Arc::clone(&wayland))),
             overlay: Arc::new(LinuxOverlay::new(Arc::clone(&wayland))),
-            pinned: Arc::new(LinuxPinned),
+            pinned: Arc::new(LinuxPinned::new(Arc::clone(&wayland))),
             displays: Arc::new(LinuxDisplays::new(Arc::clone(&wayland))),
             foreground: Arc::new(KdeForeground::new(Arc::clone(&wayland))),
             selection: Arc::new(LinuxSelection::new(Arc::clone(&desk))),

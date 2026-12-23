@@ -150,6 +150,20 @@ impl Layout {
         ))
     }
 
+    /// Like `to_physical`, for a point that may lie beyond monitor `id`: it then counts for
+    /// the monitor it is on.
+    pub fn from_logical(&self, id: MonitorId, x: f64, y: f64) -> Option<Point> {
+        let origin = self.logical_rect(id)?;
+        let (gx, gy) = (origin.x + x as f32, origin.y + y as f32);
+        let on = self
+            .screens
+            .iter()
+            .find(|s| s.logical.contains(Point::new(gx, gy)))
+            .map_or(id, |s| s.info.id);
+        let there = self.logical_rect(on)?;
+        self.to_physical(on, f64::from(gx - there.x), f64::from(gy - there.y))
+    }
+
     /// The reverse of `to_physical`: the monitor of `p` and the logical offset from its top-left
     /// corner. A point on no monitor counts for the nearest one.
     pub fn to_local(&self, p: Point) -> Option<(MonitorId, f32, f32)> {

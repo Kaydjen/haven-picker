@@ -6,6 +6,7 @@
 mod area;
 mod input;
 mod lease;
+mod pins;
 mod pointer;
 mod surfaces;
 
@@ -43,6 +44,7 @@ use crate::events::Events;
 use crate::kde::windows::{Front, WindowList};
 use crate::layout::{Layout, Output};
 use crate::panel::HitRegion;
+use crate::pinned::{PinCommand, Pins};
 use crate::scene::{SLOTS, Scene};
 
 /// The name `ThreadDied` carries.
@@ -92,6 +94,7 @@ pub(crate) enum Command {
     Query(mpsc::Sender<Option<Point>>),
     Borrow(u64, lease::Answer),
     GiveBack(u64),
+    Pins(PinCommand),
 }
 
 /// Where the mouse is, as far as haven's own surfaces have seen it.
@@ -114,6 +117,7 @@ pub(crate) struct Shared {
     pub scene: Mutex<Scene>,
     pub pointer: Mutex<PointerState>,
     pub front: Mutex<Front>,
+    pub pins: Mutex<Pins>,
 }
 
 impl Shared {
@@ -126,6 +130,10 @@ impl Shared {
 
     pub fn scene(&self) -> std::sync::MutexGuard<'_, Scene> {
         self.scene.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn pins(&self) -> std::sync::MutexGuard<'_, Pins> {
+        self.pins.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn pointer(&self) -> std::sync::MutexGuard<'_, PointerState> {
@@ -162,6 +170,19 @@ impl WaylandThread {
             events,
             join: Mutex::new(Some(join)),
         })
+    }
+
+    /// A handle with no thread behind it: the commands pile up in the returned end.
+    #[cfg(test)]
+    pub(crate) fn detached() -> (Self, Channel<Command>) {
+        let (commands, sent) = channel();
+        let handle = Self {
+            commands,
+            shared: Arc::default(),
+            events: Arc::new(Events::new(Arc::new(crate::clock::MonotonicClock))),
+            join: Mutex::new(None),
+        };
+        (handle, sent)
     }
 
     pub(crate) fn attach(&self, sink: Arc<dyn Sink>) {
@@ -254,6 +275,7 @@ pub(crate) struct State {
     presses: Presses,
     mouse: pointer::Mouse,
     areas: area::Areas,
+    pins: pins::Panes,
     signal: Option<LoopSignal>,
     stopping: bool,
 }
@@ -308,6 +330,7 @@ impl State {
             Command::Query(answer) => self.query(answer),
             Command::Borrow(number, answer) => self.borrow(number, answer),
             Command::GiveBack(number) => self.give_back(number),
+            Command::Pins(command) => self.pin_command(command),
         }
     }
 
@@ -364,11 +387,13 @@ impl OutputHandler for State {
     fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, output: WlOutput) {
         self.watch_area(&output);
         self.publish(None);
+        self.rebuild_pins();
         self.rebuild_grab();
     }
 
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {
         self.publish(None);
+        self.sync_pins();
     }
 
     fn output_destroyed(
@@ -379,6 +404,7 @@ impl OutputHandler for State {
     ) {
         self.areas.forget(&output);
         self.publish(Some(&output));
+        self.rebuild_pins();
         self.rebuild_grab();
     }
 }
@@ -478,6 +504,7 @@ fn connect(
         presses: Presses::default(),
         mouse: pointer::Mouse::default(),
         areas,
+        pins: pins::Panes::default(),
         signal: Some(event_loop.get_signal()),
         stopping: false,
     };

@@ -26,7 +26,7 @@ const RIGHT: u32 = 0x111;
 pub(super) struct Mouse {
     pub panel: Panel,
     /// The cursor last asked for; unknown after the pointer enters a surface.
-    shape: Option<Shape>,
+    pub shape: Option<Shape>,
     /// The scrolling of a held text selection is running.
     scrolling: bool,
 }
@@ -60,7 +60,7 @@ impl State {
 
     /// Only works while the pointer is over a surface of haven's, which is the only time it
     /// matters; the compositor forgets it with the surface.
-    fn apply_cursor(&mut self, shape: Shape) {
+    pub(super) fn apply_cursor(&mut self, shape: Shape) {
         let Some(pointer) = &self.input.pointer else {
             return;
         };
@@ -247,6 +247,9 @@ impl PointerHandler for State {
         events: &[PointerEvent],
     ) {
         for event in events {
+            if self.pin_pointer(event) {
+                continue;
+            }
             let Some((monitor, role)) = self.role(&event.surface) else {
                 continue;
             };
