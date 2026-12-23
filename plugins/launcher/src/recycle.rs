@@ -7,7 +7,28 @@ use crate::stats::Stats;
 
 pub const OPEN_KEY: &str = "builtin:recycle-bin";
 pub const EMPTY_KEY: &str = "builtin:empty-recycle-bin";
+#[cfg(not(target_os = "linux"))]
 pub const LOCATION: &str = "shell:RecycleBinFolder";
+#[cfg(target_os = "linux")]
+pub const LOCATION: &str = "trash:/";
+
+/// Names of the rows and the other words that find them.
+#[cfg(not(target_os = "linux"))]
+mod names {
+    pub const OPEN: &str = "Recycle Bin";
+    pub const EMPTY: &str = "Empty Recycle Bin";
+    pub const OPEN_ALIASES: &[&str] = &["Bin", "Trash", "Корзина"];
+    pub const EMPTY_ALIASES: &[&str] =
+        &["Empty Bin", "Empty Trash", "Clear Recycle Bin", "Clear Bin", "Clear Trash", "Очистить корзину"];
+}
+#[cfg(target_os = "linux")]
+mod names {
+    pub const OPEN: &str = "Trash";
+    pub const EMPTY: &str = "Empty Trash";
+    pub const OPEN_ALIASES: &[&str] = &["Recycle Bin", "Bin", "Корзина"];
+    pub const EMPTY_ALIASES: &[&str] =
+        &["Empty Recycle Bin", "Empty Bin", "Clear Recycle Bin", "Clear Bin", "Clear Trash", "Очистить корзину"];
+}
 /// First argument of the helper process that empties the bin.
 pub const HELPER_FLAG: &str = "--empty-recycle-bin";
 
@@ -72,12 +93,8 @@ fn entry(key: &str, name: &str, aliases: &[&str]) -> [Entry; 1] {
 impl Default for RecycleBin {
     fn default() -> Self {
         Self {
-            open: entry(OPEN_KEY, "Recycle Bin", &["Bin", "Trash", "Корзина"]),
-            empty: entry(
-                EMPTY_KEY,
-                "Empty Recycle Bin",
-                &["Empty Bin", "Empty Trash", "Clear Recycle Bin", "Clear Bin", "Clear Trash", "Очистить корзину"],
-            ),
+            open: entry(OPEN_KEY, names::OPEN, names::OPEN_ALIASES),
+            empty: entry(EMPTY_KEY, names::EMPTY, names::EMPTY_ALIASES),
         }
     }
 }
@@ -109,12 +126,12 @@ impl RecycleBin {
         let mut rows = Vec::new();
         let open_score = open.map(|s| s + bonus);
         if let Some(score) = open_score {
-            rows.push(BinRow { key: OPEN_KEY, name: "Recycle Bin", score });
+            rows.push(BinRow { key: OPEN_KEY, name: names::OPEN, score });
         }
         // Always right below the open row, so that a quick Enter never lands on it.
         let score = open_score
             .map_or_else(|| empty.unwrap_or_default() - EMPTY_ONLY_PENALTY, |s| s - 0.001);
-        rows.push(BinRow { key: EMPTY_KEY, name: "Empty Recycle Bin", score });
+        rows.push(BinRow { key: EMPTY_KEY, name: names::EMPTY, score });
         rows
     }
 }
@@ -143,6 +160,8 @@ fn size(bytes: u64) -> String {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub use crate::linux::trash::{contents, empty, helper_main};
 #[cfg(windows)]
 pub use win::{contents, empty, helper_main};
 

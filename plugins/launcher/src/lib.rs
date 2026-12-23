@@ -4,6 +4,8 @@ pub mod bincount;
 pub mod cache;
 pub mod engine;
 pub mod index;
+#[cfg(target_os = "linux")]
+pub mod linux;
 pub mod matching;
 pub mod model;
 pub mod recycle;

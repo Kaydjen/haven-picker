@@ -35,7 +35,8 @@ pub struct Config {
     pub system_sources: bool,
     /// Quiet time needed after a change signal before a scan starts.
     pub debounce: Duration,
-    /// The program started with `--extract-icons`; `None` turns icons off.
+    /// The program started with `--extract-icons`; `None` turns icons off. Linux draws them
+    /// itself and starts nothing.
     pub helper_exe: Option<PathBuf>,
 }
 
@@ -69,6 +70,7 @@ struct Shared {
     stats: Mutex<Stats>,
     last_scan: Mutex<Option<Instant>>,
     scans: Mutex<u64>,
+    #[cfg_attr(not(windows), allow(dead_code))]
     icons_tried: Mutex<HashSet<String>>,
     bin: RecycleBin,
     /// `None`: no Recycle Bin rows in the search.
@@ -89,6 +91,8 @@ pub struct Engine {
     scanner: Option<JoinHandle<()>>,
     #[cfg(windows)]
     watcher: Mutex<Option<crate::watch::Watcher>>,
+    #[cfg(target_os = "linux")]
+    watcher: Mutex<Option<crate::linux::watch::Watcher>>,
     #[cfg(windows)]
     packages: Option<crate::watch::PackageEvents>,
 }
@@ -130,7 +134,7 @@ impl Engine {
         let engine = Self {
             shared: Arc::clone(&shared),
             scanner,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             watcher: Mutex::new(None),
             #[cfg(windows)]
             packages: lock(&shared.cfg).system_sources.then(|| crate::watch::PackageEvents::start(tx)),
@@ -148,7 +152,17 @@ impl Engine {
         *lock(&self.watcher) = w;
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    fn restart_watcher(&self) {
+        let cfg = lock(&self.shared.cfg).clone();
+        let dirs = crate::linux::watch::watch_dirs(&cfg, &crate::linux::Dirs::from_env());
+        // The old watcher stops first: two on one folder are not needed.
+        let mut watcher = lock(&self.watcher);
+        watcher.take();
+        *watcher = crate::linux::watch::Watcher::start(dirs, self.shared.tx.clone());
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
     fn restart_watcher(&self) {}
 
     /// Applies new settings: a changed folder list restarts the watches and rescans.
@@ -250,9 +264,7 @@ impl Engine {
                 Row {
                     key: e.key.clone(),
                     name: e.name.clone(),
-                    subtitle: e.target.clone().unwrap_or_else(|| {
-                        if e.store { "Packaged app".to_owned() } else { e.launch.clone() }
-                    }),
+                    subtitle: second_line(e),
                     icon: e.icon.as_ref().map(|n| icons.join(n)),
                     score: h.score,
                     is_new: e.first_seen != 0 && now.saturating_sub(e.first_seen) < NEW_FOR_SECS,
@@ -339,6 +351,8 @@ impl Drop for Engine {
             drop(lock(&self.watcher).take());
             drop(self.packages.take());
         }
+        #[cfg(target_os = "linux")]
+        drop(lock(&self.watcher).take());
         if let Some(t) = self.scanner.take() {
             let _ = t.join();
         }
@@ -394,7 +408,7 @@ fn collect(cfg: &Config) -> Vec<RawItem> {
     crate::platform::collect(cfg)
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn collect(_cfg: &Config) -> Vec<RawItem> {
     Vec::new()
 }
@@ -404,7 +418,12 @@ fn bin_contents() -> Option<recycle::Contents> {
     recycle::contents()
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn bin_contents() -> Option<recycle::Contents> {
+    recycle::contents()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn bin_contents() -> Option<recycle::Contents> {
     None
 }
@@ -424,7 +443,10 @@ fn alias_fn(_raw: &RawItem) -> Vec<String> {
 fn scan(shared: &Arc<Shared>) {
     let started = Instant::now();
     let cfg = lock(&shared.cfg).clone();
+    #[cfg(not(target_os = "linux"))]
     let raw = collect(&cfg);
+    #[cfg(target_os = "linux")]
+    let (raw, extras) = crate::linux::apps::collect(&cfg);
     let old = Arc::clone(&lock(&shared.index));
     let first_build = !*lock(&shared.ready);
     let icons = cache::icons_dir(&cfg.data_dir);
@@ -434,16 +456,45 @@ fn scan(shared: &Arc<Shared>) {
         first_build,
         icons_dir: cfg.helper_exe.is_some().then_some(icons.as_path()),
     };
+    #[cfg(not(target_os = "linux"))]
     let entries = index::assemble(raw, &ctx, &alias_fn);
+    #[cfg(target_os = "linux")]
+    let entries = {
+        let mut entries = index::assemble(raw, &ctx, &alias_fn);
+        crate::linux::apps::apply(&mut entries, &extras, &icons);
+        entries
+    };
     let count = entries.len();
     publish(shared, entries.clone(), &cfg.data_dir);
     crate::log_info(&format!("scan finished: {count} entries in {} ms", started.elapsed().as_millis()));
     *lock(&shared.last_scan) = Some(Instant::now());
     *lock(&shared.scans) += 1;
 
+    #[cfg(not(target_os = "linux"))]
     if let Some(exe) = &cfg.helper_exe {
         extract_missing_icons(shared, exe, &cfg, entries);
     }
+    // Drawn here: no helper process is needed on Linux.
+    #[cfg(target_os = "linux")]
+    if cfg.helper_exe.is_some() && crate::linux::apps::draw_icons(&extras, &icons) {
+        let mut entries = entries;
+        crate::linux::apps::apply(&mut entries, &extras, &icons);
+        publish(shared, entries, &cfg.data_dir);
+    }
+}
+
+/// What a program's row says under its name.
+#[cfg(not(target_os = "linux"))]
+fn second_line(e: &Entry) -> String {
+    e.target.clone().unwrap_or_else(|| {
+        if e.store { "Packaged app".to_owned() } else { e.launch.clone() }
+    })
+}
+
+/// The path of a desktop file tells the user nothing.
+#[cfg(target_os = "linux")]
+fn second_line(e: &Entry) -> String {
+    e.summary.clone().unwrap_or_default()
 }
 
 fn publish(shared: &Shared, entries: Vec<Entry>, data: &Path) {
@@ -507,7 +558,7 @@ fn extract_missing_icons(shared: &Shared, exe: &Path, cfg: &Config, mut entries:
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn extract_missing_icons(_: &Shared, _: &Path, _: &Config, _: Vec<Entry>) {}
 
 #[cfg(test)]

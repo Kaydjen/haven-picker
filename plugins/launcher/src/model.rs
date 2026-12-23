@@ -4,6 +4,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::text::{has_cyrillic, is_sep, norm, translit};
 
+/// Keywords rank below every name.
+const KEYWORD_PENALTY: f64 = 200.0;
+/// ... and word starts score above this.
+pub const KEYWORD_SCORE: f64 = 700.0;
+
 /// One launchable program. The serialised part is what the disk cache keeps.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Entry {
@@ -14,6 +19,9 @@ pub struct Entry {
     /// Other names: English description, file stem, package name, Russian system name.
     #[serde(default)]
     pub aliases: Vec<String>,
+    /// Words that find the entry when typed from their start (desktop entries).
+    #[serde(default)]
+    pub keywords: Vec<String>,
     /// What to hand to the shell: `shell:AppsFolder\<parsing name>` or a file path.
     pub launch: String,
     /// The program file when known (not for packaged apps).
@@ -21,6 +29,9 @@ pub struct Entry {
     pub target: Option<String>,
     #[serde(default)]
     pub store: bool,
+    /// What the program is, in its own words (desktop entries).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
     /// Unix seconds of the first sighting; 0 for entries of the very first index build.
     #[serde(default)]
     pub first_seen: u64,
@@ -42,6 +53,8 @@ pub struct Cand {
     pub initials: String,
     /// Subtracted from the score (file stems and transliterations rank lower than real names).
     pub penalty: f64,
+    /// A keyword: only a match at the start of a word counts.
+    pub keyword: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -67,6 +80,7 @@ impl Cand {
             words,
             initials,
             penalty,
+            keyword: false,
         })
     }
 }
@@ -102,6 +116,11 @@ impl Entry {
             .collect();
         for t in &ru {
             add(t, 70.0);
+        }
+        for k in &self.keywords {
+            if let Some(c) = Cand::new(k, KEYWORD_PENALTY) {
+                cands.push(Cand { keyword: true, ..c });
+            }
         }
         self.prep = Prepared { cands };
     }

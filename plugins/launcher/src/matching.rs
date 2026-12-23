@@ -2,7 +2,7 @@
 //! matches, word starts, word initials, letters in order, one typo (queries of 4+ letters), plus
 //! the wrong-layout fix and transliteration for Russian input.
 
-use crate::model::{Cand, Entry};
+use crate::model::{Cand, Entry, KEYWORD_SCORE};
 use crate::stats::Stats;
 use crate::text::{en_to_ru_layout, has_cyrillic, near1, norm, ru_to_en_layout, translit};
 
@@ -93,7 +93,7 @@ fn score_entry(e: &Entry, vars: &[Variant]) -> f64 {
     for v in vars {
         for c in &e.prep.cands {
             let s = score_name(c, v);
-            if s > 0.0 {
+            if s > 0.0 && (!c.keyword || s >= KEYWORD_SCORE) {
                 best = best.max(s - c.penalty - v.penalty);
             }
         }

@@ -11,6 +11,8 @@ use crate::text::norm;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Source {
     AppsFolder,
+    /// A `.desktop` file of the applications folders (Linux).
+    DesktopFile,
     Desktop,
     UserFolder,
 }
@@ -83,7 +85,8 @@ pub fn assemble(
     ctx: &AssembleCtx<'_>,
     extra_aliases: &dyn Fn(&RawItem) -> Vec<String>,
 ) -> Vec<Entry> {
-    raw.retain(|r| !is_hidden(&r.name, r.target.as_deref()));
+    // A desktop entry says itself whether it belongs in a menu.
+    raw.retain(|r| r.source == Source::DesktopFile || !is_hidden(&r.name, r.target.as_deref()));
     raw.sort_by_key(|r| r.source);
 
     let mut keys: HashSet<String> = HashSet::new();
@@ -103,7 +106,8 @@ pub fn assemble(
             {
                 continue;
             }
-        } else if let Some(t) = &target_l
+        } else if r.source != Source::DesktopFile
+            && let Some(t) = &target_l
             && (app_targets.contains(t) || targets.contains(t))
         {
             continue;
@@ -127,7 +131,10 @@ fn make_entry(
 ) -> Entry {
     let known = ctx.old.iter().find(|e| e.key == r.key);
     let mut e = match known {
-        Some(old) if old.name == r.name && old.target == r.target => {
+        // A desktop file is read whole at every scan, so nothing of it is taken over.
+        Some(old)
+            if r.source != Source::DesktopFile && old.name == r.name && old.target == r.target =>
+        {
             let mut e = old.clone();
             e.launch = r.launch;
             e
@@ -143,9 +150,11 @@ fn make_entry(
                 key: r.key,
                 name: r.name,
                 aliases,
+                keywords: Vec::new(),
                 launch: r.launch,
                 target: r.target,
                 store: r.store,
+                summary: None,
                 first_seen: known.map_or_else(
                     || if ctx.first_build { 0 } else { ctx.now },
                     |old| old.first_seen,

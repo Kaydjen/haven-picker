@@ -18,6 +18,17 @@ struct IndexFile {
     entries: Vec<Entry>,
 }
 
+#[cfg(target_os = "linux")]
+pub fn default_dir() -> PathBuf {
+    let absolute = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
+    let state = absolute("XDG_STATE_HOME")
+        .or_else(|| absolute("HOME").map(|h| h.join(".local/state")))
+        // Without a home: beside the plugin, which is its working folder.
+        .unwrap_or_else(|| PathBuf::from("state"));
+    state.join("haven").join("launcher")
+}
+
+#[cfg(not(target_os = "linux"))]
 pub fn default_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA").map_or_else(std::env::temp_dir, PathBuf::from);
     base.join("haven").join("state").join("launcher")

@@ -1,4 +1,5 @@
-# Bundled app launcher: searches the Start menu, desktop shortcuts and the user's own folders.
+# Bundled app launcher: searches the Start menu and desktop shortcuts (Linux: the
+# applications menu) and the user's own folders.
 id = "launcher"
 name = "Launcher"
 version = "0.1.0"
@@ -22,10 +23,10 @@ search_ms = 12000
 key = "folders"
 type = "string"
 default = ""
-label = "Extra folders with programs, separated by semicolons (exe and lnk files, two levels deep)"
+label = "Extra folders with programs, separated by semicolons (exe and lnk files; on Linux programs and .desktop files; two levels deep)"
 
 [[settings]]
 key = "data_dir"
 type = "string"
 default = ""
-label = "Folder for the index cache (empty: %APPDATA%\\haven\\state\\launcher)"
+label = "Folder for the index cache (empty: %APPDATA%\\haven\\state\\launcher; Linux: ~/.local/state/haven/launcher)"

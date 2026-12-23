@@ -75,12 +75,16 @@ fn action_of(key: &str, q: &str) -> Value {
     }
 }
 
+/// Running as administrator is something only Windows has.
+const VARIANTS: &[&str] =
+    if cfg!(target_os = "linux") { &["folder"] } else { &["admin", "folder"] };
+
 /// The administrator and "show in folder" variants; the Recycle Bin has none.
 fn variants_of(key: &str, q: &str) -> BTreeMap<String, Value> {
     if [recycle::OPEN_KEY, recycle::EMPTY_KEY].contains(&key) {
         return BTreeMap::new();
     }
-    ["admin", "folder"].into_iter().map(|v| (v.to_owned(), launch_spec(key, q, v))).collect()
+    VARIANTS.iter().map(|&v| (v.to_owned(), launch_spec(key, q, v))).collect()
 }
 
 #[allow(clippy::unnecessary_wraps)]
@@ -105,7 +109,7 @@ fn item_of(r: Row, q: &str) -> SearchItem {
         actions: variants_of(&r.key, q),
         id: r.key,
         title: r.name,
-        subtitle: Some(r.subtitle),
+        subtitle: Some(r.subtitle).filter(|s| !s.is_empty()),
         icon: r.icon.map(|p| p.to_string_lossy().into_owned()),
         score: r.score,
         new: r.is_new,
@@ -120,7 +124,15 @@ fn run(entry: &launcher::model::Entry, mode: launcher::platform::LaunchMode) -> 
     launcher::platform::launch(entry, mode)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn run(
+    entry: &launcher::model::Entry,
+    mode: launcher::linux::launch::LaunchMode,
+) -> Result<(), String> {
+    launcher::linux::launch::launch(entry, mode)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn run(_: &launcher::model::Entry, _: ()) -> Result<(), String> {
     Err("launching is only supported on Windows".to_owned())
 }
@@ -130,24 +142,34 @@ fn parse_mode(s: &str) -> Option<launcher::platform::LaunchMode> {
     launcher::platform::LaunchMode::parse(s)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn parse_mode(s: &str) -> Option<launcher::linux::launch::LaunchMode> {
+    launcher::linux::launch::LaunchMode::parse(s)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn parse_mode(_: &str) -> Option<()> {
     Some(())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn empty_bin() -> Result<(), String> {
     recycle::empty()
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn empty_bin() -> Result<(), String> {
     Err("the Recycle Bin is only supported on Windows".to_owned())
 }
 
+#[cfg(not(target_os = "linux"))]
+const ALREADY_EMPTY: &str = "The Recycle Bin is already empty";
+#[cfg(target_os = "linux")]
+const ALREADY_EMPTY: &str = "The Trash is already empty";
+
 fn invoke(ctx: &Ctx, req: ActionInvokeParams, _cancel: &CancelToken) -> Result<Value, RpcError> {
     if req.action == "empty_bin" {
-        // Windows asks the user first, which can take any time: answer now, report later.
+        // The system asks the user first, which can take any time: answer now, report later.
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let done = match ENGINE.get() {
@@ -156,7 +178,7 @@ fn invoke(ctx: &Ctx, req: ActionInvokeParams, _cancel: &CancelToken) -> Result<V
             };
             match done {
                 Ok(true) => {}
-                Ok(false) => ctx.toast_nowait("The Recycle Bin is already empty"),
+                Ok(false) => ctx.toast_nowait(ALREADY_EMPTY),
                 Err(msg) => ctx.toast_kind_nowait(&msg, haven_plugin_sdk::protocol::ToastKind::Error),
             }
         });
@@ -196,6 +218,10 @@ fn invoke(ctx: &Ctx, req: ActionInvokeParams, _cancel: &CancelToken) -> Result<V
 fn main() {
     #[cfg(windows)]
     if let Some(code) = haven_shell::helper_main().or_else(recycle::helper_main) {
+        std::process::exit(code);
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(code) = recycle::helper_main() {
         std::process::exit(code);
     }
     let args: Vec<String> = std::env::args().collect();
