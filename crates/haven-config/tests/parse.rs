@@ -40,7 +40,7 @@ fn default_file_is_clean_on_every_os() {
         let p = parse(STARTER_CONFIG_TOML, os).expect("default config parses");
         assert!(p.issues.is_empty(), "{os:?}: {:?}", p.issues);
         let main = &p.config.menus["main"];
-        assert_eq!(main.slots.len(), 6);
+        assert_eq!(main.slots.len(), 5);
         assert!(main.disabled.is_none());
         assert!(main.slots.iter().all(|s| s.disabled.is_none()));
     }

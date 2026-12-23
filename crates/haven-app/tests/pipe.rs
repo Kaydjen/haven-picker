@@ -117,7 +117,7 @@ fn state_open_toggle_and_quit_round_trip() {
     assert_eq!(state["config_source"], "config_file");
     assert_eq!(state["open_menu"], Value::Null);
     assert_eq!(state["menus"][0]["id"], "main");
-    assert_eq!(state["menus"][0]["slots"], 6);
+    assert_eq!(state["menus"][0]["slots"], 5);
     assert_eq!(state["menus"][0]["hotkey"], "Ctrl+Alt+Space");
     assert_eq!(state["issues"].as_array().unwrap().len(), 0);
 

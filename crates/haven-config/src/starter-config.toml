@@ -48,8 +48,3 @@ action = { type = "builtin", name = "settings" }
 id = "reload"
 label = "Reload"
 action = { type = "builtin", name = "reload" }
-
-[[menus.main.slots]]
-id = "quit"
-label = "Quit"
-action = { type = "builtin", name = "quit" }
