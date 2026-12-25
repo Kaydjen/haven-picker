@@ -16,6 +16,7 @@ serde_path_to_error = "0.1.20"
 serde_spanned = "1.0"
 thiserror = "2.0.21"
 toml = "1.2.3"
+toml_edit = "0.25.21"
 
 [dev-dependencies]
 haven-api = { path = "../haven-api" }
