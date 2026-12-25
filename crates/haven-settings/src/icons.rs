@@ -140,6 +140,7 @@ fn row(item: &Item) -> &'static str {
         ("tuning", "move_threshold") => WAVE,
         ("tuning", "same_hotkey") => AGAIN,
         ("tuning", "hide_cursor") => HIDDEN,
+        ("tuning", "side_buttons") => MOUSE,
         ("tuning", "max_open_ms") | ("plugins", "keep_paused_min") => CLOCK,
         ("tuning", "flash_ms") => BLINK,
         ("tuning", "reduce_motion") => MOTION,

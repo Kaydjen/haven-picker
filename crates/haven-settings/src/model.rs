@@ -166,10 +166,14 @@ pub const BEHAVIOUR: &[Group] = &[
             set(
                 "same_hotkey",
                 "Second press",
-                "What the hotkey does when you press it again while its menu is open.",
+                "What the hotkey does when pressed again in an open menu. Next wheel shows your next menu; Space alone does the same, and Shift+Space goes back.",
                 Kind::Choice(
                     "close",
-                    &[("close", "Close menu"), ("ignore", "Do nothing")],
+                    &[
+                        ("close", "Close menu"),
+                        ("ignore", "Do nothing"),
+                        ("next", "Next wheel"),
+                    ],
                 ),
             ),
         ],
@@ -183,6 +187,12 @@ pub const BEHAVIOUR: &[Group] = &[
                 "hide_cursor",
                 "Hide the pointer",
                 "The mouse pointer disappears while a menu is open. A small dot shows the direction instead.",
+                Kind::Switch(true),
+            ),
+            set(
+                "side_buttons",
+                "Side mouse buttons",
+                "After a quick press of the hotkey, the mouse's side buttons go through your menus: forward to the next one, back to the previous one. Off: haven leaves them alone.",
                 Kind::Switch(true),
             ),
             number(
@@ -1051,7 +1061,6 @@ pub const WITHOUT_ROW: &[(&str, &str)] = &[
     ),
     ("theme.motion.hover_ms", "no longer used"),
     ("theme.motion.list_in_ms", "has no effect yet"),
-    ("tuning.side_buttons", "no row yet"),
     ("menus.*.theme", "the page Look, \"For <menu> only\""),
     (
         "menus.*.slots",

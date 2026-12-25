@@ -169,11 +169,19 @@
 #   What pressing the hotkey does while that menu is already open as a quick press:
 #     "close"  closes the menu.
 #     "ignore" nothing happens; close it with Esc or by choosing an item.
+#     "next"   shows your next menu in the same place. Space alone does the same, and
+#              Shift+Space shows the previous one. The menus come in the order they
+#              have in this file, and after the last one comes the first. While you
+#              search, Space is typed and the hotkey closes the menu. With only one
+#              menu, the hotkey does nothing and Space starts a search as usual. In a
+#              program where typing is turned off, only the hotkey works.
 
 # side_buttons = true
-#   true = while a menu is open as a quick press, the mouse's side buttons go through
-#   your menus: forward to the next one, back to the previous one. false = the side
-#   buttons stay with the program underneath.
+#   true = after a quick press of the hotkey, the mouse's two side (thumb) buttons go
+#   through your menus: forward to the next one, back to the previous one, in the
+#   order they have in this file. haven leaves the buttons alone while you hold the
+#   hotkey or search, when you have only one menu, and in a program where typing is
+#   turned off. false = haven never uses them.
 
 # hide_cursor = true
 #   true = the mouse pointer is hidden while a menu is open. A small dot in the middle
@@ -494,8 +502,9 @@
 #   Pause (break), NumLock, Numpad0 to Numpad9 (num0 to num9), NumpadAdd (numadd),
 #   NumpadSub (numsub), NumpadMul (nummul), NumpadDiv (numdiv),
 #   NumpadDecimal (numdec), or one punctuation sign such as ` - = [ ] ; ' , . / \
-#   Default: none. Without a hotkey the menu opens only with "haven open <name>"
-#   typed in a console.
+#   Default: none. Without a hotkey, you open the menu with "haven open <name>"
+#   typed in a console, or go to it from another open menu (see side_buttons and
+#   same_hotkey = "next" under [tuning]).
 #   Two menus cannot share one hotkey. Free combinations are registered directly
 #   with Windows (no background keyboard hook). Combinations already reserved by
 #   Windows (such as Win+D, Win+E, Win+Space, Alt+Space) or by another program
