@@ -175,6 +175,16 @@
 #   of the wheel shows the direction instead. false = the normal mouse pointer stays
 #   visible.
 
+# pause_in_fullscreen = false
+#   true = haven pauses while a full-screen program is in front. A paused haven lets go of
+#   all its hotkeys, so the keys reach that program, opens no menu and sends no keys or
+#   text. It goes on by itself when another window is in front. One program can be set
+#   differently with fullscreen in [apps] below. The tray icon can also pause haven by
+#   hand ("Pause haven"), whatever is written here.
+#   Pausing does not hide haven from a game: haven is still running, and a game's
+#   protection can see that. Keys and text that any program sends into a game can count
+#   as cheating there and can get the account banned.
+
 # --------------------------------------------------------------------------------------
 #  [theme]  How the menus look
 #
@@ -699,6 +709,16 @@
 #  Use the file name of the program that is in front when you open the menu. Upper and
 #  lower case do not matter. On Linux it has no ".exe": [apps."konsole"]. Everything here
 #  is off by default.
+#
+#  On Linux you can also use the window's "app id", the name the window gives itself.
+#  Games for Windows need it: they all share one file name there ("wine64-preloader"
+#  for every Proton game), so the file name cannot pick out one game. A Steam game run
+#  through Proton is [apps."steam_app_<number>"]; the number is the one in the game's
+#  Steam store address (store.steampowered.com/app/730/ is [apps."steam_app_730"]).
+#  To read the names off, bring the program to the front and look at "front_window" in
+#  what "haven state" prints (type "sleep 5; haven state" and switch to the program).
+#  If one window has an entry for each of its two names, the settings of the app id
+#  entry count, and the other entry fills in what that one does not set.
 # --------------------------------------------------------------------------------------
 
 # [apps."game.exe"]
@@ -730,6 +750,14 @@
 #   or if you want zero background hooks while playing; normal free hotkeys
 #   (like "`" or Ctrl+Alt+Space) keep working either way.
 #   No effect on Linux, where haven uses no such hook.
+
+# fullscreen = "pause"
+#   What haven does while this program is in front and full screen:
+#     "pause" lets go of all hotkeys, opens no menu and sends no keys or text.
+#     "work"  goes on as usual.
+#   Default: not set, pause_in_fullscreen in [tuning] decides.
+#   Pausing does not hide haven from a game, and keys or text sent into a game can count
+#   as cheating there.
 
 # --------------------------------------------------------------------------------------
 #  [plugins]  Add-on programs

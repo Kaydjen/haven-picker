@@ -54,6 +54,7 @@ fn toasts_with(fx: &[Effect], text: &str) -> usize {
 
 fn fullscreen(kind: FullscreenKind) -> ForegroundInfo {
     ForegroundInfo {
+        app_id: None,
         exe: "game.exe".into(),
         title: "g".into(),
         window: 7,

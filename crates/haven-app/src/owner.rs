@@ -13,7 +13,7 @@ use haven_api::{
     ActionSpec, Builtin, CardButton, CardView, Clock, CliCommand, Completion, Component, Config,
     Failure, ForegroundInfo, FullscreenKind, Inject, InjectRequest, Issue, LogLevel, Origin, Os,
     PlatformEvent, PluginId, RequestId, Severity, Sink, Stamp, ToastKind, ToastView, UiEvent, View,
-    TrayCommand, ViewMode, filter_key, CLOSE_BUTTON, OPEN_BUTTON,
+    TrayCommand, TrayLevel, TrayStatus, ViewMode, filter_key, CLOSE_BUTTON, OPEN_BUTTON,
 };
 use haven_config::io::{ConfigDirs, Loaded, Source, load_with};
 use haven_core::{
@@ -31,6 +31,7 @@ use crate::backend::{Backend, SharedBackend};
 use crate::editor;
 use crate::inbox::{AppSink, AppTimer, ContextSource, Inbound, Inbox, Trace};
 use crate::ipc::{Request, Response};
+use crate::pause::{Pause, SendGate, front_verdict, uses_setting};
 use crate::plugins::{Bridge, CallOut, Out, api_id, host_id, ok};
 use crate::render::{RenderCmd, RenderHandle};
 use crate::scheduler::Scheduler;
@@ -43,6 +44,8 @@ use crate::workers::{Job, Reply, Workers};
 const HEARTBEAT: Duration = Duration::from_secs(1);
 /// The longest one request may keep the hotkeys away.
 const LONGEST_PAUSE: Duration = Duration::from_secs(60);
+/// How long no window must be in front before a pause for a full-screen program ends.
+const NOBODY_IN_FRONT: Duration = Duration::from_millis(300);
 /// Fields are written this long after the last change.
 const FIELDS_SAVE_DELAY: Duration = Duration::from_millis(500);
 const CARD_MS: u64 = 30_000;
@@ -121,10 +124,19 @@ pub struct Owner {
     last_view: View,
     foreground: Option<ForegroundInfo>,
     hotkeys: Vec<haven_api::HotkeyBinding>,
-    /// The hotkeys are let go for a window that records one.
-    hotkeys_paused: bool,
-    /// Number of the latest pause; the end of an older one is ignored.
+    /// What the last registration was refused, with the hotkey it was about.
+    refused: Vec<(Option<haven_api::HotkeyBinding>, String)>,
+    /// Why haven is paused.
+    pause: Pause,
+    /// What the workers ask before they send keys.
+    gate: SendGate,
+    /// The hotkeys are not registered because of the pause.
+    keys_let_go: bool,
+    /// Number of the latest pause to record a hotkey; the end of an older one is ignored.
     pause_gen: u64,
+    /// The number of the running wait for a window to come in front.
+    front_wait: Option<u64>,
+    front_gen: u64,
     inbox: Inbox,
     window: Option<WindowCommand>,
     restarts: HashMap<String, u32>,
@@ -154,7 +166,10 @@ pub struct Owner {
     /// Number of the last hide; a refresh timer of an older one is ignored.
     cursor_gen: u64,
     stopping: bool,
-    last_tray: Option<haven_api::TrayStatus>,
+    /// The tray as the core sees it, without the pause.
+    core_tray: TrayStatus,
+    /// What the tray was last told.
+    last_tray: Option<TrayStatus>,
     /// The pinned windows are hidden because the foreground app is in exclusive fullscreen.
     pinned_hidden: bool,
     /// Fallback hotkey hook is suspended for the active foreground app (`hook_hotkeys = "off"`).
@@ -201,11 +216,13 @@ impl Owner {
                 .map_err(|e| format!("cannot start the plugin host: {e}"))?,
         );
         let scheduler = Scheduler::start(inbox.clone(), Arc::clone(&clock));
+        let gate = SendGate::default();
         let workers = Workers::start(
             shared.clone(),
             Arc::clone(&host),
             inbox.clone(),
             Arc::clone(&clock),
+            gate.clone(),
         );
         let render = RenderHandle::start(
             shared.clone(),
@@ -233,8 +250,13 @@ impl Owner {
             last_view: View::closed(),
             foreground: None,
             hotkeys: Vec::new(),
-            hotkeys_paused: false,
+            refused: Vec::new(),
+            pause: Pause::default(),
+            gate,
+            keys_let_go: false,
             pause_gen: 0,
+            front_wait: None,
+            front_gen: 0,
             inbox,
             window,
             restarts: HashMap::new(),
@@ -257,6 +279,12 @@ impl Owner {
             supervision,
             cursor_gen: 0,
             stopping: false,
+            core_tray: TrayStatus {
+                level: TrayLevel::Ok,
+                tooltip: String::new(),
+                restartable: Vec::new(),
+                paused_by_hand: false,
+            },
             last_tray: None,
             pinned_hidden: false,
             hook_suspended: false,
@@ -443,12 +471,27 @@ impl Owner {
                 for e in update(&mut self.state, Msg::Foreground(self.foreground.clone())) {
                     self.effect(e);
                 }
-                false
+                self.sync_fullscreen();
+                // A press that was already on its way when the pause began opens nothing.
+                self.pause.holds_sending()
+            }
+            Msg::Command {
+                command: CliCommand::Open { .. },
+                ..
+            } => self.pause.holds_sending(),
+            Msg::Platform(PlatformEvent::Tray {
+                command: command @ (TrayCommand::Pause | TrayCommand::Resume),
+                ..
+            }) => {
+                let hand = *command == TrayCommand::Pause;
+                self.update_pause(|p| p.hand = hand);
+                true
             }
             Msg::Context(c) => {
                 if c.foreground.is_some() {
                     self.foreground.clone_from(&c.foreground);
                     self.sync_hook_suspended();
+                    self.sync_fullscreen();
                 }
                 if c.monitors.is_some() {
                     // a display changed: other DPIs may be needed
@@ -473,6 +516,7 @@ impl Owner {
                 }
                 self.foreground = Some(info.clone());
                 self.sync_hook_suspended();
+                self.sync_fullscreen();
                 false
             }
             Msg::Platform(PlatformEvent::Env {
@@ -622,8 +666,8 @@ impl Owner {
                 }
             }
             Effect::Tray(s) => {
-                b.tray.set_status(&s);
-                self.last_tray = Some(s);
+                self.core_tray = s;
+                self.push_tray();
             }
             Effect::Log(entry) => match level(entry.level) {
                 tracing::Level::DEBUG => {
@@ -644,24 +688,41 @@ impl Owner {
     /// adapter does that) and is reported as a failure, which the core turns into a toast.
     fn set_hotkeys(&mut self, b: &Backend, set: Vec<haven_api::HotkeyBinding>) {
         self.hotkeys = set;
-        if !self.hotkeys_paused {
+        let uses = uses_setting(self.state.config());
+        b.env.watch_front_fullscreen(uses);
+        if uses {
+            self.foreground = b.foreground.current();
+        }
+        // A pause this configuration begins or ends takes care of the hotkeys itself.
+        let held = self.keys_let_go;
+        self.sync_fullscreen();
+        if !held && !self.keys_let_go {
+            self.refused.clear();
             self.register_hotkeys(b);
         }
         self.config_applied(b);
     }
 
+    /// Registers the hotkeys and reports what is refused, but not what was already reported
+    /// before a pause and has not changed since.
     fn register_hotkeys(&mut self, b: &Backend) {
-        match b.hotkeys.set(&self.hotkeys) {
-            Ok(failures) => {
-                for f in failures {
-                    self.effect_failed(
-                        Component::Hotkeys,
-                        "hotkey_registration",
-                        format!("{}: {}", f.menu, f.reason),
-                    );
-                }
+        let failures: Vec<(Option<haven_api::HotkeyBinding>, String)> = match b.hotkeys.set(&self.hotkeys) {
+            Ok(failures) => failures
+                .into_iter()
+                .map(|f| {
+                    let binding = self.hotkeys.iter().find(|h| h.menu == f.menu).cloned();
+                    (binding, format!("{}: {}", f.menu, f.reason))
+                })
+                .collect(),
+            Err(e) => vec![(None, e.to_string())],
+        };
+        let before = std::mem::replace(&mut self.refused, failures.clone());
+        for failure in failures {
+            if before.contains(&failure) {
+                tracing::debug!(target: "effect", "still refused: {}", failure.1);
+            } else {
+                self.effect_failed(Component::Hotkeys, "hotkey_registration", failure.1);
             }
-            Err(e) => self.effect_failed(Component::Hotkeys, "hotkey_registration", e),
         }
     }
 
@@ -669,27 +730,97 @@ impl Owner {
     /// [`LONGEST_PAUSE`], so a window that is gone cannot keep them.
     fn pause_hotkeys(&mut self, seconds: u64) {
         self.pause_gen += 1;
-        if seconds == 0 {
-            self.resume_hotkeys();
+        self.update_pause(|p| p.recorder = seconds != 0);
+        if seconds != 0 {
+            self.scheduler.after(
+                AppTimer::ResumeHotkeys(self.pause_gen),
+                Duration::from_secs(seconds).min(LONGEST_PAUSE),
+            );
+        }
+    }
+
+    // ---- the pause ----
+
+    /// Adds or removes a reason and does what follows from it.
+    fn update_pause(&mut self, change: impl FnOnce(&mut Pause)) {
+        let before = self.pause;
+        change(&mut self.pause);
+        let now = self.pause;
+        if before == now {
             return;
         }
-        if !self.hotkeys_paused {
-            self.hotkeys_paused = true;
+        self.gate.set(now);
+        if before.why() != now.why() {
+            tracing::info!("pause: {}", now.why().unwrap_or("ended"));
+        }
+        if now.holds_sending() && !before.holds_sending() && self.state.mode() != MenuMode::Closed {
+            // Before the hotkeys go: nothing of the menu is launched or sent.
+            let at = self.now();
+            let close = Msg::Command {
+                command: CliCommand::Close,
+                at,
+            };
+            for e in update(&mut self.state, close) {
+                self.effect(e);
+            }
+        }
+        if now.holds_sending() && !before.holds_sending() && self.card.is_some() {
+            // An unanswered card would stay over the program and take its keys.
+            self.resolve_card(None);
+        }
+        if now.any() && !self.keys_let_go {
+            self.keys_let_go = true;
             if let Err(e) = self.backend.get().hotkeys.set(&[]) {
                 tracing::warn!(target: "effect", "hotkeys not paused: {e}");
             }
-        }
-        self.scheduler.after(
-            AppTimer::ResumeHotkeys(self.pause_gen),
-            Duration::from_secs(seconds).min(LONGEST_PAUSE),
-        );
-    }
-
-    fn resume_hotkeys(&mut self) {
-        if std::mem::take(&mut self.hotkeys_paused) {
+        } else if !now.any() && self.keys_let_go {
+            self.keys_let_go = false;
             let backend = self.backend.get();
             self.register_hotkeys(&backend);
         }
+        if before.why() != now.why() {
+            self.push_tray();
+        }
+    }
+
+    /// Sets or lifts the full-screen reason from the window known to be in front.
+    fn sync_fullscreen(&mut self) {
+        match front_verdict(self.state.config(), self.foreground.as_ref()) {
+            Some(pauses) => {
+                self.front_wait = None;
+                self.update_pause(|p| p.fullscreen = pauses);
+            }
+            None if self.pause.fullscreen && self.front_wait.is_none() => {
+                self.front_gen += 1;
+                self.front_wait = Some(self.front_gen);
+                self.scheduler
+                    .after(AppTimer::LookAgain(self.front_gen), NOBODY_IN_FRONT);
+            }
+            None => {}
+        }
+    }
+
+    /// Asks which window is in front, for the places no event tells of it.
+    fn look_at_front(&mut self) {
+        self.foreground = self.backend.get().foreground.current();
+        self.sync_hook_suspended();
+        self.sync_fullscreen();
+    }
+
+    /// The tray as the core sees it, with the pause on top.
+    fn push_tray(&mut self) {
+        let mut status = self.core_tray.clone();
+        if let Some(why) = self.pause.why() {
+            let paused = format!("paused {why}");
+            status.tooltip = if status.tooltip.is_empty() {
+                paused
+            } else {
+                format!("{paused}; {}", status.tooltip)
+            };
+        }
+        status.paused_by_hand = self.pause.hand;
+        self.backend.get().tray.set_status(&status);
+        self.last_tray = Some(status);
     }
 
     /// Runs once for every applied configuration (the core emits `SetHotkeys` for each).
@@ -875,6 +1006,11 @@ impl Owner {
             timer,
             error: None,
         });
+        if self.pause.fullscreen {
+            // nothing is asked over a program haven is paused for: the plugin hears "dismissed"
+            self.resolve_card(None);
+            return;
+        }
         self.sync_card_hook();
         self.push_view();
     }
@@ -898,10 +1034,12 @@ impl Owner {
         self.resolve_card(chosen.as_deref());
     }
 
-    /// Arms the key hook in card mode while a card waits and no menu is open; releases it after.
+    /// Arms the key hook in card mode while a card waits, no menu is open and haven is not
+    /// paused; releases it after.
     fn sync_card_hook(&mut self) {
         let want = self.card.is_some()
             && self.state.mode() == MenuMode::Closed
+            && !self.pause.holds_sending()
             && !self.card.as_ref().is_some_and(|c| c.buttons.is_empty());
         if want == self.card_hook {
             return;
@@ -1026,8 +1164,9 @@ impl Owner {
             .foreground
             .as_ref()
             .is_some_and(|f| f.fullscreen == FullscreenKind::Exclusive);
-        if exclusive {
-            // a window would take the game out of exclusive full screen
+        if exclusive || self.pause.fullscreen {
+            // a window would take the game out of exclusive full screen, and nothing is drawn
+            // over a program haven is paused for
             self.backend.get().tray.balloon(kind, &text);
             return;
         }
@@ -1178,7 +1317,18 @@ impl Owner {
             }
             AppTimer::ResumeHotkeys(generation) => {
                 if generation == self.pause_gen {
-                    self.resume_hotkeys();
+                    self.update_pause(|p| p.recorder = false);
+                }
+            }
+            AppTimer::LookAgain(generation) => {
+                if self.front_wait == Some(generation) {
+                    self.front_wait = None;
+                    self.foreground = self.backend.get().foreground.current();
+                    self.sync_hook_suspended();
+                    // still nobody in front: the program haven paused for is gone
+                    let pauses = front_verdict(self.state.config(), self.foreground.as_ref())
+                        .unwrap_or(false);
+                    self.update_pause(|p| p.fullscreen = pauses);
                 }
             }
             AppTimer::Heartbeat => {
@@ -1547,8 +1697,7 @@ impl Owner {
     }
 
     fn sync_hook_suspended(&mut self) {
-        let exe = self.foreground.as_ref().map(|f| f.exe.as_str());
-        let want = should_suspend_hooks(self.state.config(), exe);
+        let want = should_suspend_hooks(self.state.config(), self.foreground.as_ref());
         if want != self.hook_suspended {
             self.hook_suspended = want;
             (self.backend.get().set_hook_suspended)(want);
@@ -1581,7 +1730,7 @@ impl Owner {
             Request::RestartPlugin { plugin } => self.restart_from_pipe(&plugin),
             Request::PauseHotkeys { seconds } => {
                 self.pause_hotkeys(seconds);
-                Response::ok(json!({ "paused": self.hotkeys_paused }))
+                Response::ok(json!({ "paused": self.pause.recorder }))
             }
         }
     }
@@ -1618,6 +1767,12 @@ impl Owner {
         if let Some(reason) = &found.disabled {
             return Response::err(format!("menu `{menu}` is disabled: {reason}"));
         }
+        if uses_setting(&config) {
+            self.look_at_front();
+        }
+        if let Some(why) = self.pause.why() {
+            return Response::err(format!("haven is paused {why}: menu `{menu}` was not opened"));
+        }
         let was_open = self.state.open_menu_id().is_some_and(|m| m.as_str() == menu);
         self.command(CliCommand::Open {
             menu: menu.into(),
@@ -1650,6 +1805,8 @@ impl Owner {
             open_menu: self.state.open_menu_id().map(haven_api::MenuId::as_str),
             reload_pending: self.state.reload_pending(),
             plugins,
+            pause_reasons: self.pause.reasons(),
+            front: self.backend.get().foreground.current(),
             capabilities: json!({
                 "hotkey_release": caps.hotkey_release,
                 "cursor_position": caps.cursor_position,
@@ -1691,15 +1848,20 @@ impl Owner {
                 match name {
                     "haven-hotkeys" | "haven-keys" => {
                         (new.set_hook_suspended)(self.hook_suspended);
-                        if !self.hotkeys_paused
+                        if !self.keys_let_go
                             && let Err(e) = new.hotkeys.set(&self.hotkeys)
                         {
                             tracing::warn!(target: "effect", "hotkeys not registered again: {e}");
                         }
                     }
                     "haven-env" => {
+                        let uses = uses_setting(self.state.config());
+                        new.env.watch_front_fullscreen(uses);
                         if let Err(e) = new.env.start() {
                             tracing::warn!(target: "effect", "environment watch not started again: {e}");
+                        }
+                        if uses {
+                            self.look_at_front();
                         }
                     }
                     "haven-tray" => {
@@ -1757,14 +1919,10 @@ fn follow_system_motion(cfg: &mut Config, b: &Backend) {
     }
 }
 
-fn should_suspend_hooks(cfg: &Config, exe: Option<&str>) -> bool {
-    let Some(exe) = exe else {
-        return false;
-    };
-    cfg.apps
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(exe))
-        .and_then(|(_, rule)| rule.hook_hotkeys)
+fn should_suspend_hooks(cfg: &Config, front: Option<&ForegroundInfo>) -> bool {
+    front
+        .and_then(|front| cfg.app_rule(front))
+        .and_then(|rule| rule.hook_hotkeys)
         == Some(haven_api::HookHotkeysMode::Off)
 }
 
@@ -1791,10 +1949,17 @@ mod tests {
             },
         );
 
+        let suspends = |exe: &str| {
+            let front = ForegroundInfo {
+                exe: exe.to_owned(),
+                ..ForegroundInfo::default()
+            };
+            should_suspend_hooks(&cfg, Some(&front))
+        };
         assert!(!should_suspend_hooks(&cfg, None));
-        assert!(should_suspend_hooks(&cfg, Some("valorant.exe")));
-        assert!(should_suspend_hooks(&cfg, Some("VALORANT.EXE")));
-        assert!(!should_suspend_hooks(&cfg, Some("code.exe")));
-        assert!(!should_suspend_hooks(&cfg, Some("notepad.exe")));
+        assert!(suspends("valorant.exe"));
+        assert!(suspends("VALORANT.EXE"));
+        assert!(!suspends("code.exe"));
+        assert!(!suspends("notepad.exe"));
     }
 }

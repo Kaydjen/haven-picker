@@ -156,6 +156,9 @@ pub enum FullscreenKind {
 pub struct ForegroundInfo {
     /// Executable file name, e.g. `notepad.exe`.
     pub exe: String,
+    /// The window's own name for its program, where the system has one (Linux: the app id).
+    /// It tells apart programs that share one `exe`, such as games run through Proton.
+    pub app_id: Option<String>,
     pub title: String,
     /// Opaque window handle for `keys` targeting and logs.
     pub window: u64,

@@ -18,6 +18,7 @@ pub mod instance;
 pub mod ipc;
 pub mod logging;
 pub mod owner;
+pub mod pause;
 pub mod plugins;
 pub mod render;
 pub mod scheduler;

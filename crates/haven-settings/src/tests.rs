@@ -334,6 +334,11 @@ fn programs_are_added_set_and_removed() {
     assert!(apps(&w).contains_key("editor"), "{}", w.file());
     w.app.show(Page::Programs);
     assert!(w.view().items.iter().any(|i| i.id == "apps/editor/typing"));
+    // Works on Linux, so it is not folded away with the settings for Windows.
+    assert!(w.view().items.iter().any(|i| i.id == "apps/editor/fullscreen"));
+    assert!(!w.view().items.iter().any(|i| i.id == "apps/editor/exclusive"));
+    w.does("choose", "apps/editor/fullscreen", "pause");
+    assert!(apps(&w)["editor"].fullscreen.is_some(), "{}", w.file());
     w.does("choose", "apps/editor/typing", "off");
     assert!(apps(&w)["editor"].typing.is_some(), "{}", w.file());
     w.does("remove-app", "editor", "");

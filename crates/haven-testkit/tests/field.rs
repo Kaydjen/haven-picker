@@ -933,6 +933,7 @@ fn max_open_timeout_does_not_close_unfocused_calc() {
 #[test]
 fn alt_tab_keeps_calc_unfocused_and_closes_launcher() {
     let other_fg = ForegroundInfo {
+        app_id: None,
         exe: "code.exe".into(),
         title: "Code".into(),
         window: 99,
@@ -1101,6 +1102,7 @@ fn exclusive_fullscreen_closes_unfocused_calc_but_borderless_does_not() {
         s.outside_click();
         assert!(s.view().dynamic.field.expect("field").blurred);
         s.env(EnvEvent::ForegroundChanged(ForegroundInfo {
+            app_id: None,
             exe: "game.exe".into(),
             title: "Game".into(),
             window: 77,
@@ -1118,6 +1120,7 @@ fn exclusive_fullscreen_closes_unfocused_calc_but_borderless_does_not() {
     // Same-window title update over Borderless fullscreen does not close
     let mut s = setup_calc_and_launcher(std_config());
     s.set_foreground(ForegroundInfo {
+        app_id: None,
         exe: "code.exe".into(),
         title: "a.rs - Code".into(),
         window: 42,
@@ -1128,6 +1131,7 @@ fn exclusive_fullscreen_closes_unfocused_calc_but_borderless_does_not() {
     s.outside_click();
     assert!(s.view().dynamic.field.expect("field").blurred);
     s.env(EnvEvent::ForegroundChanged(ForegroundInfo {
+        app_id: None,
         exe: "code.exe".into(),
         title: "b.rs - Code".into(),
         window: 42,

@@ -14,7 +14,7 @@ use crate::editor_wheel::EditShot;
 use crate::entries::{self, Entry, number_val};
 use crate::host::Host;
 use crate::menus::{MenuState, changes_menu};
-use crate::model::{BEHAVIOUR, Group, Kind, LOOK, Num, PLUGINS, Preview, SEARCH};
+use crate::model::{BEHAVIOUR, Group, Kind, LOOK, Num, PLUGINS, Preview, SEARCH, without_effect};
 use crate::view::{Banner, Control, Item, ItemKind, Line, Page, PreviewKind, Reference, View};
 
 /// Said after a change that is worth an "Undo" button beside the words.
@@ -1133,7 +1133,7 @@ impl<H: Host> App<H> {
                 .map(|s| Entry::new(format!("Programs, {app}"), &["apps", app], *s));
             if self.os == Os::Linux {
                 let (here, windows): (Vec<Entry>, Vec<Entry>) =
-                    rows.partition(|e| e.setting.key == "typing");
+                    rows.partition(|e| !without_effect("apps", e.setting.key, self.os));
                 self.card(file, here, &mut view.items);
                 let fold = format!("apps/{app}");
                 let open = self.unfolded.contains(&fold);

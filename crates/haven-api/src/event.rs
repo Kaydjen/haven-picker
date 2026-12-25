@@ -68,6 +68,8 @@ pub enum TrayCommand {
     Reload,
     ShowLog,
     RestartPlugin(PluginId),
+    Pause,
+    Resume,
     Quit,
 }
 

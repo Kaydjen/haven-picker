@@ -37,6 +37,8 @@ pub enum AppTimer {
     SaveFields(u64),
     /// A pause of the hotkeys runs out (the number of the pause).
     ResumeHotkeys(u64),
+    /// No window was in front: look again (the number of the wait).
+    LookAgain(u64),
 }
 
 /// Everything the owner thread reacts to.

@@ -280,6 +280,7 @@ fn tray_icon_is_added_updated_and_removed() {
         level: TrayLevel::Degraded,
         tooltip: "plugin x failed".into(),
         restartable: vec!["x".into()],
+        paused_by_hand: false,
     });
     std::thread::sleep(Duration::from_millis(700));
     drop(t);

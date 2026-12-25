@@ -37,8 +37,12 @@ fn exe_of(pid: u32) -> Option<String> {
 }
 
 pub(crate) fn front_info(window: Window) -> ForegroundInfo {
+    let app_id = Some(window.app_id).filter(|id| !id.is_empty());
     ForegroundInfo {
-        exe: exe_of(window.pid).unwrap_or(window.app_id),
+        exe: exe_of(window.pid)
+            .or_else(|| app_id.clone())
+            .unwrap_or_default(),
+        app_id,
         title: window.title,
         window: window.id,
         fullscreen: if window.fullscreen {

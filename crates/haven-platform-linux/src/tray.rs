@@ -83,6 +83,7 @@ impl Model {
                 level: TrayLevel::Ok,
                 tooltip: String::new(),
                 restartable: Vec::new(),
+                paused_by_hand: false,
             },
             revision: 1,
             plugins: Vec::new(),
@@ -105,6 +106,13 @@ impl Model {
             entries.push((1, Entry::Status(self.status.tooltip.clone())));
             entries.push((2, Entry::Separator));
         }
+        // 9 and 10: two ids, so that a click on a menu that has just changed cannot do the
+        // opposite of what it said
+        entries.push(if self.status.paused_by_hand {
+            (10, command("Resume haven", TrayCommand::Resume))
+        } else {
+            (9, command("Pause haven", TrayCommand::Pause))
+        });
         entries.extend([
             (3, command("Settings", TrayCommand::OpenConfig)),
             (4, command("Config reference", TrayCommand::ConfigReference)),
@@ -502,7 +510,9 @@ impl Tray for LinuxTray {
             let mut model = lock(&self.model);
             let icon = model.status.level != status.level;
             let tooltip = model.status.tooltip != status.tooltip;
-            let menu = tooltip || model.status.restartable != status.restartable;
+            let menu = tooltip
+                || model.status.restartable != status.restartable
+                || model.status.paused_by_hand != status.paused_by_hand;
             model.set(status);
             model.revision += u32::from(menu);
             (icon, tooltip, menu, model.revision)
@@ -584,6 +594,7 @@ mod tests {
             level: TrayLevel::Degraded,
             tooltip: tooltip.into(),
             restartable: restartable.iter().map(|p| PluginId::new(*p)).collect(),
+            paused_by_hand: false,
         }
     }
 
@@ -593,6 +604,7 @@ mod tests {
         assert_eq!(
             labels(&model),
             [
+                "Pause haven",
                 "Settings",
                 "Config reference",
                 "Reload",
@@ -607,6 +619,7 @@ mod tests {
             [
                 "(a: stopped; b: stopped)",
                 "-",
+                "Pause haven",
                 "Settings",
                 "Config reference",
                 "Reload",
@@ -617,6 +630,22 @@ mod tests {
                 "Quit"
             ]
         );
+    }
+
+    #[test]
+    fn a_pause_by_hand_turns_pause_into_resume() {
+        let mut model = Model::new();
+        assert_eq!(model.command(9), Some(TrayCommand::Pause));
+        assert_eq!(model.command(10), None);
+        model.set(&TrayStatus {
+            paused_by_hand: true,
+            ..status("paused by hand", &[])
+        });
+        assert_eq!(labels(&model)[..3], ["(paused by hand)", "-", "Resume haven"]);
+        assert_eq!(model.command(10), Some(TrayCommand::Resume));
+        assert_eq!(model.command(9), None, "a late click does not pause again");
+        model.set(&status("paused for a full-screen program", &[]));
+        assert_eq!(model.command(9), Some(TrayCommand::Pause));
     }
 
     #[test]

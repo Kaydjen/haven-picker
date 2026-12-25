@@ -6,7 +6,9 @@
 
 use std::fmt::Write;
 
-use haven_api::{ActionSpec, Config, Issue, IssueKind, MenuCentre, Os, Scope, Severity};
+use haven_api::{
+    ActionSpec, Config, FullscreenMode, Issue, IssueKind, MenuCentre, Os, Scope, Severity,
+};
 use haven_config::{STARTER_CONFIG_TOML, builtin_default, parse};
 
 /// A menu `main` with `n` plain slots (`s0`, `s1`, ...) followed by `extra` raw TOML.
@@ -708,6 +710,42 @@ fn search_section_has_defaults_and_is_validated() {
     assert_eq!(cfg.search.direct_position, haven_api::config::DirectPosition::Centre);
     assert_eq!(cfg.search.max_rows, 8, "out of range: the default");
     assert!(issues.iter().any(|i| i.path == "search.max_rows"), "{issues:?}");
+}
+
+#[test]
+fn pause_keys_parse_and_reject_unknown_values() {
+    let plain = parse(&menu_with(4, ""), Os::Linux).unwrap().config;
+    assert!(!plain.tuning.pause_in_fullscreen);
+
+    let set = menu_with(
+        4,
+        "[tuning]\npause_in_fullscreen = true\n[apps.\"game.exe\"]\nfullscreen = \"work\"\n\
+         [apps.\"film.exe\"]\nfullscreen = \"pause\"\n[apps.\"other.exe\"]\ntyping = \"off\"\n",
+    );
+    let config = parse(&set, Os::Linux).unwrap().config;
+    assert!(config.tuning.pause_in_fullscreen);
+    assert_eq!(config.apps["game.exe"].fullscreen, Some(FullscreenMode::Work));
+    assert_eq!(config.apps["film.exe"].fullscreen, Some(FullscreenMode::Pause));
+    assert_eq!(config.apps["other.exe"].fullscreen, None);
+
+    for (text, path) in [
+        (
+            "[apps.\"game.exe\"]\nfullscreen = \"maybe\"\n",
+            "apps.game.exe.fullscreen",
+        ),
+        (
+            "[tuning]\npause_in_fullscreen = \"yes\"\n",
+            "tuning.pause_in_fullscreen",
+        ),
+    ] {
+        let issues = rejected(text);
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.kind == IssueKind::Type && i.path == path),
+            "{issues:?}"
+        );
+    }
 }
 
 #[test]

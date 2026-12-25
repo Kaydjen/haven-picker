@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::action::ActionSpec;
+use crate::input::ForegroundInfo;
 use crate::theme::ThemeConfig;
 use crate::value::Value;
 
@@ -93,6 +94,8 @@ pub struct Tuning {
     pub same_hotkey: SameHotkey,
     /// Hide the mouse cursor while a menu is open (the hub dot shows the direction).
     pub hide_cursor: bool,
+    /// Pause haven while a full-screen program is in front: hotkeys let go, nothing is sent.
+    pub pause_in_fullscreen: bool,
 }
 
 impl Default for Tuning {
@@ -112,6 +115,7 @@ impl Default for Tuning {
             animations: Animations::Auto,
             same_hotkey: SameHotkey::Close,
             hide_cursor: true,
+            pause_in_fullscreen: false,
         }
     }
 }
@@ -250,6 +254,14 @@ pub enum HookHotkeysMode {
     Off,
 }
 
+/// Whether haven goes on or pauses while a program is in front and full screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FullscreenMode {
+    Work,
+    Pause,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppRule {
@@ -257,6 +269,34 @@ pub struct AppRule {
     pub pointer: Option<PointerMode>,
     pub typing: Option<TypingMode>,
     pub hook_hotkeys: Option<HookHotkeysMode>,
+    /// What haven does while this program is in front and full screen; `None` follows
+    /// `tuning.pause_in_fullscreen`.
+    pub fullscreen: Option<FullscreenMode>,
+}
+
+impl Config {
+    /// The `[apps]` settings for the window in front. An entry names a program by its app id
+    /// or its file name, in any case; where both have one, the app id's keys win and the
+    /// other fills what it leaves unset.
+    pub fn app_rule(&self, front: &ForegroundInfo) -> Option<AppRule> {
+        let named = |name: &str| {
+            self.apps
+                .iter()
+                .find(|(k, _)| !name.is_empty() && k.eq_ignore_ascii_case(name))
+                .map(|(_, rule)| rule)
+        };
+        let id = front.app_id.as_deref().and_then(named);
+        match (id, named(&front.exe)) {
+            (Some(id), Some(exe)) => Some(AppRule {
+                exclusive: id.exclusive.or(exe.exclusive),
+                pointer: id.pointer.or(exe.pointer),
+                typing: id.typing.or(exe.typing),
+                hook_hotkeys: id.hook_hotkeys.or(exe.hook_hotkeys),
+                fullscreen: id.fullscreen.or(exe.fullscreen),
+            }),
+            (id, exe) => id.or(exe).cloned(),
+        }
+    }
 }
 
 /// Hotkey of the direct search (the field without the wheel). KDE has its own use for the Windows default.

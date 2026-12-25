@@ -1,6 +1,6 @@
 //! Diagnostics: the JSON printed by `haven state`.
 
-use haven_api::{Config, Issue};
+use haven_api::{Config, ForegroundInfo, Issue};
 use haven_config::io::Source;
 use serde_json::{Value, json};
 
@@ -13,6 +13,10 @@ pub struct Snapshot<'a> {
     pub reload_pending: bool,
     /// One entry per installed plugin: id, supervisor state, last error.
     pub plugins: Vec<Value>,
+    /// Why haven is paused; empty while it is not.
+    pub pause_reasons: Vec<&'static str>,
+    /// The window in front now; its names are what an `[apps]` entry can use.
+    pub front: Option<ForegroundInfo>,
     pub capabilities: Value,
 }
 
@@ -46,6 +50,9 @@ pub fn to_json(s: &Snapshot<'_>) -> Value {
         "config_dir": s.config_dir.display().to_string(),
         "config_source": s.source,
         "open_menu": s.open_menu,
+        "paused": !s.pause_reasons.is_empty(),
+        "pause_reasons": s.pause_reasons,
+        "front_window": s.front.as_ref().map(|f| json!({ "app_id": f.app_id, "exe": f.exe })),
         "reload_pending": s.reload_pending,
         "menus": menus,
         "issues": s.issues,

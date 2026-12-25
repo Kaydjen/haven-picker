@@ -132,7 +132,7 @@ fn row(item: &Item) -> &'static str {
         ("tuning", "dead_zone") => TARGET,
         ("tuning", "launch_at") => START,
         ("tuning", "pointer_speed" | "raw_scale") => SPEED,
-        ("tuning", "settle_ms") => PAUSE,
+        ("tuning", "settle_ms" | "pause_in_fullscreen") | ("apps", "fullscreen") => PAUSE,
         ("tuning", "tap_ms") => TAP,
         ("tuning", "move_threshold") => WAVE,
         ("tuning", "same_hotkey") => AGAIN,

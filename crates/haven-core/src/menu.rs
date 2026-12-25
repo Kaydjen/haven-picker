@@ -368,7 +368,7 @@ impl State {
             return;
         }
         let fg = self.context.foreground.clone().unwrap_or_default();
-        let rule = self.app_rule(&fg.exe).cloned();
+        let rule = self.config.app_rule(&fg);
         let blind = fg.fullscreen == FullscreenKind::Exclusive
             && rule.as_ref().and_then(|r| r.exclusive) != Some(ExclusiveMode::Show);
         let elevated = fg.elevated;
@@ -460,7 +460,7 @@ impl State {
     /// monitor. The same field text as the wheel menu's field.
     fn open_direct(&mut self, at: Stamp) {
         let fg = self.context.foreground.clone().unwrap_or_default();
-        let rule = self.app_rule(&fg.exe).cloned();
+        let rule = self.config.app_rule(&fg);
         let blind = fg.fullscreen == FullscreenKind::Exclusive
             && rule.as_ref().and_then(|r| r.exclusive) != Some(ExclusiveMode::Show);
         let typing_ok = typing_allowed(blind, fg.elevated, rule.as_ref());

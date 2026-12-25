@@ -20,6 +20,7 @@ struct Known {
     window: OrgKdePlasmaWindow,
     pid: u32,
     title: String,
+    app_id: String,
 }
 
 #[derive(Default)]
@@ -53,6 +54,7 @@ impl Dispatch<OrgKdePlasmaWindowManagement, ()> for List {
                 window: management.get_window_by_uuid(uuid, qh, ()),
                 pid: 0,
                 title: String::new(),
+                app_id: String::new(),
             });
         }
     }
@@ -75,6 +77,7 @@ impl Dispatch<OrgKdePlasmaWindow, ()> for List {
         match event {
             org_kde_plasma_window::Event::PidChanged { pid } => known.pid = pid,
             org_kde_plasma_window::Event::TitleChanged { title } => known.title = title,
+            org_kde_plasma_window::Event::AppIdChanged { app_id } => known.app_id = app_id,
             _ => {}
         }
     }
@@ -123,7 +126,8 @@ fn set_own(which: impl Fn(&str) -> bool, state: u32) -> bool {
     queue.roundtrip(&mut list).is_ok()
 }
 
-/// The file names of the programs that have a window, sorted, without this one.
+/// The names of the programs that have a window, sorted, without this one: the file name, or
+/// for a program for Windows the app id.
 pub fn open_programs() -> Vec<String> {
     let Some((list, _)) = read() else {
         return Vec::new();
@@ -132,11 +136,24 @@ pub fn open_programs() -> Vec<String> {
         .windows
         .iter()
         .filter(|k| k.pid != 0 && k.pid != std::process::id())
-        .filter_map(|k| program(k.pid))
+        .filter_map(|k| name_of(program(k.pid), &k.app_id))
         .collect();
     names.sort_by_key(|n| n.to_lowercase());
     names.dedup();
     names
+}
+
+/// Every program for Windows runs as the same few files of Wine; only the app id tells which
+/// one it is.
+fn name_of(file: Option<String>, app_id: &str) -> Option<String> {
+    let shared = file.as_deref().is_none_or(|f| {
+        matches!(f, "wine" | "wine64" | "wine-preloader" | "wine64-preloader")
+    });
+    if shared && !app_id.is_empty() {
+        Some(app_id.to_owned())
+    } else {
+        file
+    }
 }
 
 /// The name haven itself knows the program of `pid` by.
@@ -149,4 +166,19 @@ fn program(pid: u32) -> Option<String> {
     }
     let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
     Some(comm.trim().to_owned()).filter(|c| !c.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::name_of;
+
+    #[test]
+    fn a_game_for_windows_is_offered_by_its_own_name() {
+        let named = |file: Option<&str>, id: &str| name_of(file.map(str::to_owned), id);
+        assert_eq!(named(Some("wine64-preloader"), "steam_app_730").as_deref(), Some("steam_app_730"));
+        assert_eq!(named(Some("wine64-preloader"), "").as_deref(), Some("wine64-preloader"));
+        assert_eq!(named(Some("konsole"), "org.kde.konsole").as_deref(), Some("konsole"));
+        assert_eq!(named(None, "gamea.exe").as_deref(), Some("gamea.exe"));
+        assert_eq!(named(None, ""), None);
+    }
 }

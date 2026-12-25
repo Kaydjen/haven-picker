@@ -69,6 +69,17 @@ pub fn classify_fullscreen(f: &FullscreenFacts) -> FullscreenKind {
     }
 }
 
+/// Whether a location notice (`EVENT_OBJECT_LOCATIONCHANGE`) is about the front window itself,
+/// not about its caret, the pointer, one of its controls or another window.
+pub fn about_front_window(id_object: i32, notice: u64, front: u64) -> bool {
+    id_object == 0 && notice != 0 && notice == front
+}
+
+/// Whether the full screen of the front window is news: `last` is what was told before.
+pub fn is_news(last: Option<(u64, FullscreenKind)>, now: (u64, FullscreenKind)) -> bool {
+    last != Some(now)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,6 +99,28 @@ mod tests {
             has_caption: caption,
             is_shell: shell,
         }
+    }
+
+    #[test]
+    fn only_the_front_window_itself_is_looked_at_again() {
+        // OBJID_WINDOW is 0; the caret is -8, the pointer -9, a client area -4
+        assert!(about_front_window(0, 8, 8));
+        for part in [-4, -8, -9, 1] {
+            assert!(!about_front_window(part, 8, 8), "{part}");
+        }
+        assert!(!about_front_window(0, 8, 16), "another window is in front");
+        assert!(!about_front_window(0, 0, 0));
+    }
+
+    #[test]
+    fn a_front_window_that_only_moves_is_no_news() {
+        let windowed = (8, FullscreenKind::None);
+        let full = (8, FullscreenKind::Borderless);
+        assert!(!is_news(Some(windowed), windowed));
+        assert!(is_news(Some(windowed), full), "it entered full screen");
+        assert!(is_news(Some(full), windowed), "it left full screen");
+        assert!(is_news(Some(full), (8, FullscreenKind::Exclusive)));
+        assert!(is_news(None, windowed));
     }
 
     #[test]

@@ -114,6 +114,8 @@ pub struct TrayStatus {
     pub tooltip: String,
     /// Plugins that can be restarted from the tray menu.
     pub restartable: Vec<crate::ids::PluginId>,
+    /// The person paused the app: the menu offers to resume instead of to pause.
+    pub paused_by_hand: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

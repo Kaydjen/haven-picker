@@ -202,6 +202,17 @@ pub const BEHAVIOUR: &[Group] = &[
         ],
     },
     Group {
+        title: "Games and full screen",
+        windows_only: false,
+        section: "tuning",
+        settings: &[set(
+            "pause_in_fullscreen",
+            "Pause in games",
+            "While a program fills the whole screen, haven's hotkeys and menus are off. They return when you switch to another window. A game can still see that haven is running.",
+            Kind::Switch(false),
+        )],
+    },
+    Group {
         title: "Calmer motion",
         windows_only: false,
         section: "tuning",
@@ -788,7 +799,7 @@ pub const MENU: &[Setting] = &[
 
 const DEFAULT_OR: (&str, &str) = ("", "Default");
 
-/// Settings of one program, inside `apps."<name>"`. The first one works on Linux, the rest are
+/// Settings of one program, inside `apps."<name>"`. The first two work on Linux, the rest are
 /// for Windows.
 pub const APP: &[Setting] = &[
     set(
@@ -796,6 +807,12 @@ pub const APP: &[Setting] = &[
         "Type to search",
         "Typing in an open menu opens the search field. Turn it off for a game that needs its keys.",
         Kind::Choice("", &[DEFAULT_OR, ("on", "On"), ("off", "Off")]),
+    ),
+    set(
+        "fullscreen",
+        "Full-screen pause",
+        "What haven does while this program fills the whole screen: pause, or work as usual. Default follows \"Pause in games\" on the Behaviour page.",
+        Kind::Choice("", &[DEFAULT_OR, ("pause", "Pause"), ("work", "Work")]),
     ),
     set(
         "exclusive",
@@ -1034,5 +1051,5 @@ pub const WITHOUT_ROW: &[(&str, &str)] = &[
 pub fn without_effect(section: &str, key: &str, os: Os) -> bool {
     os == Os::Linux
         && (matches!((section, key), ("tuning", "pointer_source" | "raw_scale"))
-            || (section == "apps" && key != "typing"))
+            || (section == "apps" && !matches!(key, "typing" | "fullscreen")))
 }

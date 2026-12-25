@@ -270,4 +270,7 @@ pub trait EnvWatch: Send + Sync {
     fn attach(&self, sink: Arc<dyn Sink>);
     fn start(&self) -> PlatformResult<()>;
     fn stop(&self);
+    /// Whether the app needs to hear that the front window itself entered or left full screen.
+    /// A system that already tells of it ignores this.
+    fn watch_front_fullscreen(&self, _on: bool) {}
 }

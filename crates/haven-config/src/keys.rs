@@ -25,6 +25,7 @@ pub const TUNING: &[&str] = &[
     "animations",
     "same_hotkey",
     "hide_cursor",
+    "pause_in_fullscreen",
 ];
 /// Keys accepted in this table.
 pub const MENU: &[&str] = &[
@@ -52,7 +53,7 @@ pub const SLOT: &[&str] = &[
     "action",
 ];
 /// Keys accepted in this table.
-pub const APP: &[&str] = &["exclusive", "pointer", "typing", "hook_hotkeys"];
+pub const APP: &[&str] = &["exclusive", "pointer", "typing", "hook_hotkeys", "fullscreen"];
 
 /// Keys accepted in an action of this `type`.
 pub fn action_keys(kind: &str) -> &'static [&'static str] {

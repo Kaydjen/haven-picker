@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use crate::backend::SharedBackend;
 use crate::editor;
 use crate::inbox::Inbox;
+use crate::pause::SendGate;
 
 /// How long an injection waits for the menu chord to be released.
 const CHORD_WAIT: Duration = Duration::from_millis(600);
@@ -57,6 +58,7 @@ struct Ctx {
     host: Arc<Host>,
     inbox: Inbox,
     clock: Arc<dyn Clock>,
+    gate: SendGate,
 }
 
 pub struct Workers {
@@ -70,6 +72,7 @@ impl Workers {
         host: Arc<Host>,
         inbox: Inbox,
         clock: Arc<dyn Clock>,
+        gate: SendGate,
     ) -> Self {
         let (tx, rx) = xb::unbounded::<(Job, Option<Origin>)>();
         let ctx = Arc::new(Ctx {
@@ -77,6 +80,7 @@ impl Workers {
             host,
             inbox,
             clock,
+            gate,
         });
         let joins = (0..2)
             .filter_map(|i| {
@@ -164,10 +168,28 @@ impl Ctx {
         if !self.wait_chord() {
             return Err("the menu hotkey is still held, nothing was sent".to_owned());
         }
+        if let Some(refusal) = self.gate.refusal() {
+            return Err(refusal);
+        }
         self.backend
             .get()
             .injector
             .inject(what)
+            .map_err(|e| e.to_string())
+    }
+
+    /// The selection of the front program. Reading it can send keys (Ctrl+C), so a pause
+    /// refuses it like any other sending.
+    fn read_selection(&self) -> Result<String, String> {
+        // the adapter waits for the chord too; asking the gate after it leaves no gap
+        let _ = self.wait_chord();
+        if let Some(refusal) = self.gate.refusal() {
+            return Err(refusal);
+        }
+        self.backend
+            .get()
+            .selection
+            .read()
             .map_err(|e| e.to_string())
     }
 
@@ -198,7 +220,7 @@ impl Ctx {
                 Err(e) => self.fail(Component::Injector, "inject", e, origin),
             },
             Job::ReadSelection(request) => {
-                let result = b.selection.read().map_err(|e| e.to_string());
+                let result = self.read_selection();
                 self.inbox.msg(Msg::Selection(SelectionDone {
                     request,
                     result,
@@ -218,7 +240,7 @@ impl Ctx {
                 Err(e) => self.fail(Component::Selection, "clipboard", e.to_string(), origin),
             },
             Job::PluginSelection(reply) => {
-                let outcome = match b.selection.read() {
+                let outcome = match self.read_selection() {
                     Ok(t) if t.is_empty() => Ok(json!({ "text": null })),
                     Ok(t) => Ok(json!({ "text": t })),
                     Err(e) => Err(RpcError::internal(format!("cannot read the selection: {e}"))),
@@ -246,6 +268,108 @@ impl Ctx {
                 };
                 self.answer(&reply, outcome);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use haven_api::SelectionReader;
+    use haven_testkit::{Call, FakePlatform};
+
+    use super::*;
+    use crate::backend::Backend;
+    use crate::pause::Pause;
+
+    struct Reads(Arc<AtomicU32>);
+
+    impl SelectionReader for Reads {
+        fn read(&self) -> haven_api::PlatformResult<String> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok("picked".to_owned())
+        }
+    }
+
+    fn backend(f: &FakePlatform, reads: &Arc<AtomicU32>) -> Backend {
+        Backend {
+            info: Arc::new(f.clone()),
+            hotkeys: Arc::new(f.clone()),
+            keys: Arc::new(f.clone()),
+            mouse: Arc::new(f.clone()),
+            pointer: Arc::new(f.clone()),
+            overlay: Arc::new(f.clone()),
+            pinned: Arc::new(f.clone()),
+            displays: Arc::new(f.clone()),
+            foreground: Arc::new(f.clone()),
+            selection: Arc::new(Reads(Arc::clone(reads))),
+            injector: Arc::new(f.clone()),
+            launcher: Arc::new(f.clone()),
+            tray: Arc::new(f.clone()),
+            env: Arc::new(f.clone()),
+            clipboard: Arc::new(f.clone()),
+            cursor: Arc::new(f.clone()),
+            finder: Arc::new(f.clone()),
+            vsync: Arc::new(|| {}),
+            set_raw_factor: Arc::new(|_| {}),
+            set_hook_suspended: Arc::new(|_| {}),
+            refresh_hotkey_hook: Arc::new(|| {}),
+            system_animations: || true,
+            fonts_dir: haven_ui::system_fonts_dir(),
+            rebuild: None,
+        }
+    }
+
+    /// Runs a plugin's paste, a plugin's selection read and an injection; returns how many
+    /// were sent and how often the selection was read.
+    fn send_everything(pause: Pause) -> (usize, u32) {
+        let fake = FakePlatform::windows_like();
+        let reads = Arc::new(AtomicU32::new(0));
+        let gate = SendGate::default();
+        gate.set(pause);
+        let (inbox, _rx) = Inbox::channel();
+        let mut workers = Workers::start(
+            SharedBackend::new(backend(&fake, &reads)),
+            Arc::new(Host::new(|_, _| {}).unwrap()),
+            inbox,
+            backend(&fake, &reads).info.clock(),
+            gate,
+        );
+        let reply = || Reply {
+            plugin: HostPluginId::new("demo"),
+            call_id: None,
+        };
+        workers.submit(Job::PluginPaste(reply(), "hello".to_owned()));
+        workers.submit(Job::PluginSelection(reply()));
+        workers.submit(Job::Inject(InjectRequest {
+            request: RequestId(1),
+            payload: Inject::Text("hello".to_owned()),
+        }));
+        workers.shutdown();
+        let sent = fake.count(|c| matches!(c, Call::Inject(..)));
+        (sent, reads.load(Ordering::SeqCst))
+    }
+
+    #[test]
+    fn a_pause_refuses_a_plugins_paste_and_selection() {
+        assert_eq!(send_everything(Pause::default()), (2, 1));
+        let recorder = Pause {
+            recorder: true,
+            ..Pause::default()
+        };
+        assert_eq!(send_everything(recorder), (2, 1));
+        for pause in [
+            Pause {
+                hand: true,
+                ..Pause::default()
+            },
+            Pause {
+                fullscreen: true,
+                ..Pause::default()
+            },
+        ] {
+            assert_eq!(send_everything(pause), (0, 0), "{pause:?}");
         }
     }
 }

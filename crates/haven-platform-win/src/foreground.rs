@@ -137,6 +137,7 @@ pub fn info_for(hwnd: HWND) -> Option<ForegroundInfo> {
         };
         Some(ForegroundInfo {
             exe,
+            app_id: None,
             title,
             window: hwnd_id(hwnd),
             fullscreen,

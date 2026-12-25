@@ -50,6 +50,15 @@ impl Front {
         self.active = window;
     }
 
+    /// The remembered window goes on living behind haven's grab: it may enter full screen.
+    fn refresh(&mut self, windows: &HashMap<u64, (Window, bool)>) {
+        if let Some(kept) = &mut self.remembered {
+            if let Some((now, _)) = windows.get(&kept.id) {
+                kept.clone_from(now);
+            }
+        }
+    }
+
     pub fn grab(&mut self) {
         // Right after a grab the list may not have caught up: keep what was remembered.
         self.remembered = self.current(Instant::now());
@@ -118,10 +127,9 @@ impl WindowList {
             .values()
             .find(|(w, active)| *active && w.pid != std::process::id())
             .map(|(w, _)| w.clone());
-        front
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .set_active(active);
+        let mut front = front.lock().unwrap_or_else(PoisonError::into_inner);
+        front.set_active(active);
+        front.refresh(&self.windows);
     }
 }
 
@@ -224,6 +232,33 @@ mod tests {
         assert_eq!(front.current(now + SETTLE), Some(window(1)));
         front.unhold(now);
         assert_eq!(front.current(now + SETTLE), None);
+    }
+
+    #[test]
+    fn a_change_of_the_window_behind_the_grab_is_seen() {
+        let shared = Mutex::new(Front::default());
+        let mut list = WindowList::default();
+        list.windows.insert(1, (window(1), true));
+        list.windows.insert(2, (window(2), false));
+        list.publish(&shared);
+        shared.lock().unwrap().grab();
+
+        let full = Window {
+            fullscreen: true,
+            ..window(1)
+        };
+        list.windows.insert(1, (full.clone(), false));
+        list.publish(&shared);
+        assert_eq!(
+            shared.lock().unwrap().current(Instant::now()),
+            Some(full.clone())
+        );
+
+        // Another window coming up, or this one closing, does not change which one it is.
+        list.windows.insert(2, (window(2), true));
+        list.windows.remove(&1);
+        list.publish(&shared);
+        assert_eq!(shared.lock().unwrap().current(Instant::now()), Some(full));
     }
 
     #[test]

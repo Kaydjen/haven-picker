@@ -36,7 +36,28 @@ const ID_RELOAD: usize = 2;
 const ID_QUIT: usize = 3;
 const ID_SHOW_LOG: usize = 4;
 const ID_CONFIG_REFERENCE: usize = 5;
+const ID_PAUSE: usize = 6;
+const ID_RESUME: usize = 7;
 const ID_PLUGIN_BASE: usize = 100;
+
+/// The menu entry that pauses haven, or takes the pause back.
+fn pause_item(paused_by_hand: bool) -> (usize, &'static str) {
+    if paused_by_hand {
+        (ID_RESUME, "Resume haven")
+    } else {
+        (ID_PAUSE, "Pause haven")
+    }
+}
+
+/// What the entry `id` of [`pause_item`] asks for. Two ids, so that a click on a menu that has
+/// just changed cannot do the opposite of what it said.
+fn pause_command(id: usize) -> Option<TrayCommand> {
+    match id {
+        ID_PAUSE => Some(TrayCommand::Pause),
+        ID_RESUME => Some(TrayCommand::Resume),
+        _ => None,
+    }
+}
 
 /// Icon pixels (BGRA, straight alpha, `size` x `size`): a disc in the colour of the level.
 pub fn render_icon_bgra(level: TrayLevel, size: i32) -> Vec<u8> {
@@ -198,6 +219,8 @@ impl State {
                 AppendMenuW(menu, MF_STRING | MF_DISABLED, 0, wide(&self.status.tooltip).as_ptr());
                 AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
             }
+            let (id, text) = pause_item(self.status.paused_by_hand);
+            item(id, text);
             item(ID_OPEN_CONFIG, "Settings");
             item(ID_CONFIG_REFERENCE, "Config reference");
             item(ID_RELOAD, "Reload");
@@ -230,6 +253,11 @@ impl State {
             ID_RELOAD => self.command(TrayCommand::Reload),
             ID_SHOW_LOG => self.command(TrayCommand::ShowLog),
             ID_QUIT => self.command(TrayCommand::Quit),
+            ID_PAUSE | ID_RESUME => {
+                if let Some(command) = pause_command(chosen) {
+                    self.command(command);
+                }
+            }
             n if n >= ID_PLUGIN_BASE => {
                 if let Some(p) = self.status.restartable.get(n - ID_PLUGIN_BASE) {
                     self.command(TrayCommand::RestartPlugin(p.clone()));
@@ -307,6 +335,7 @@ impl WinTray {
                     level: TrayLevel::Ok,
                     tooltip: String::new(),
                     restartable: Vec::<PluginId>::new(),
+                    paused_by_hand: false,
                 },
                 taskbar_created: 0,
                 sink: s,
@@ -355,6 +384,19 @@ mod tests {
         assert_eq!(c[3], 255);
         // BGRA: red dominates for a failed level
         assert!(c[2] > c[1] && c[2] > c[0]);
+    }
+
+    #[test]
+    fn a_pause_by_hand_turns_pause_into_resume() {
+        for (paused, text, command) in [
+            (false, "Pause haven", TrayCommand::Pause),
+            (true, "Resume haven", TrayCommand::Resume),
+        ] {
+            let (id, label) = pause_item(paused);
+            assert_eq!(label, text);
+            assert_eq!(pause_command(id), Some(command));
+        }
+        assert_eq!(pause_command(ID_QUIT), None);
     }
 
     #[test]

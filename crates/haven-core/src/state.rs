@@ -5,7 +5,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use haven_api::config::AppRule;
 use haven_api::{Origin, 
     Capabilities, CliCommand, Config, Dim, DynView, FilterMode, ForegroundInfo, FullscreenKind,
     HotkeyBinding, Issue, LogEntry,
@@ -309,14 +308,6 @@ impl State {
 
     // ---- environment ----
 
-    pub(crate) fn app_rule(&self, exe: &str) -> Option<&AppRule> {
-        self.config
-            .apps
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(exe))
-            .map(|(_, v)| v)
-    }
-
     fn on_env(&mut self, event: haven_api::EnvEvent) {
         use haven_api::EnvEvent;
         let open = self.m.mode != MenuMode::Closed;
@@ -409,6 +400,8 @@ impl State {
                 TrayCommand::ShowLog => self.emit(Effect::Builtin(haven_api::Builtin::ShowLog)),
                 TrayCommand::Quit => self.emit(Effect::Builtin(haven_api::Builtin::Quit)),
                 TrayCommand::RestartPlugin(p) => self.restart_plugin(&p),
+                // the app pauses and resumes by itself
+                TrayCommand::Pause | TrayCommand::Resume => {}
             },
             PlatformEvent::MouseClick(_) => self.on_mouse_click(),
             PlatformEvent::HubMouse { input, at } => self.on_hub_mouse(input, at),
@@ -754,11 +747,13 @@ impl State {
             level,
             tooltip: tip.join("; "),
             restartable,
+            paused_by_hand: false,
         };
         let baseline = TrayStatus {
             level: TrayLevel::Ok,
             tooltip: String::new(),
             restartable: Vec::new(),
+            paused_by_hand: false,
         };
         if self.last_tray.as_ref().unwrap_or(&baseline) != &status {
             self.last_tray = Some(status.clone());

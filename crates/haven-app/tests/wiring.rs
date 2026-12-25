@@ -633,6 +633,32 @@ fn clicking_the_message_opens_the_details_with_log_and_edit_buttons() {
 }
 
 #[test]
+fn a_pause_closes_an_unanswered_card_and_gives_its_keys_back() {
+    let h = Harness::start(&plain());
+    fail_the_up_slot(&h);
+    let (id, _) = wait_regions(&h);
+    h.fake.ui(haven_api::UiEvent::CardButton {
+        card: haven_api::RequestId(id),
+        button: "haven:open".into(),
+    });
+    let armed = |c: &[Call]| {
+        c.iter().rev().find_map(|c| match c {
+            Call::Arm(haven_api::FilterMode::Card) => Some(true),
+            Call::Disarm => Some(false),
+            _ => None,
+        })
+    };
+    assert!(h.fake.wait(WAIT, |c| armed(c) == Some(true)));
+    let before = hides(&h.fake.calls());
+    h.fake.post(haven_api::PlatformEvent::Tray {
+        command: haven_api::TrayCommand::Pause,
+        at: haven_api::Stamp::from_ms(1),
+    });
+    assert!(h.fake.wait(WAIT, |c| armed(c) == Some(false) && hides(c) > before));
+    h.quit();
+}
+
+#[test]
 fn edit_slot_opens_the_config_at_the_line_in_code_or_in_another_editor() {
     let other = if cfg!(windows) { "notepad.exe" } else { "kate" };
     for (code, want_exe) in [(false, other), (true, "code")] {

@@ -46,7 +46,7 @@ pub trait Handler: 'static {
     }
     fn tick(&mut self) {}
     /// An out-of-context `WinEvent` (see `host_win_event`).
-    fn win_event(&mut self, _event: u32, _hwnd: HWND) {}
+    fn win_event(&mut self, _event: u32, _hwnd: HWND, _id_object: i32) {}
 }
 
 thread_local! {
@@ -87,7 +87,7 @@ pub unsafe extern "system" fn host_win_event(
     _hook: HWINEVENTHOOK,
     event: u32,
     hwnd: HWND,
-    _id_object: i32,
+    id_object: i32,
     _id_child: i32,
     _thread: u32,
     _time: u32,
@@ -97,7 +97,7 @@ pub unsafe extern "system" fn host_win_event(
         // SAFETY: see `host_wndproc`.
         let cell = unsafe { &*p };
         if let Ok(mut h) = cell.try_borrow_mut() {
-            if catch_unwind(AssertUnwindSafe(|| h.win_event(event, hwnd))).is_err() {
+            if catch_unwind(AssertUnwindSafe(|| h.win_event(event, hwnd, id_object))).is_err() {
                 PANICKED.with(|f| f.set(true));
             }
         }
