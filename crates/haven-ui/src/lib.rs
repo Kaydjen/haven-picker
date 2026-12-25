@@ -16,6 +16,7 @@
 
 pub mod anim;
 pub mod cache;
+pub mod cover;
 pub mod demo;
 pub mod fonts;
 pub mod icons;
@@ -23,6 +24,7 @@ mod loading;
 pub mod panel;
 pub mod pin;
 pub mod placement;
+pub mod player;
 pub mod rows;
 pub mod theme;
 pub mod wheel;

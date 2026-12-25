@@ -17,6 +17,7 @@ mod displays;
 mod env;
 mod events;
 mod finder;
+mod hubmouse;
 mod keyboard;
 mod keys;
 mod launcher;

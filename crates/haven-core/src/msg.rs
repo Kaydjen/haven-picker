@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use haven_api::action::RunAction;
-use haven_protocol::DeadlineOverrides;
+use haven_protocol::{DeadlineOverrides, UiContent};
 use haven_api::{
     Builtin, CliCommand, Config, CursorCmd, FieldsSnapshot, ForegroundInfo, HookCmd, MouseHookCmd, PinnedCmd, RowAction, HotkeySet, InjectRequest, Issue,
     LogEntry, MonitorInfo, OverlayCmd, PlatformEvent, PluginId, Point, PointerCmd, RequestId,
@@ -64,6 +64,10 @@ pub enum PluginFact {
     Response { req: RequestId },
     /// A request failed.
     Error { req: RequestId, msg: String },
+    /// `ui.update` for the `hub` surface.
+    HubUpdate(Box<UiContent>),
+    /// A `ui.input` was answered with `close = true` (in place of `Response`).
+    HubClose { req: RequestId },
     /// The host gave up waiting for a request.
     Timeout { req: RequestId },
     /// One batch of rows of a `search.query` answer. A plugin may send several; `done` marks
@@ -114,6 +118,25 @@ pub enum PluginCall {
         item: usize,
         action: RowAction,
     },
+    /// `ui.input` for the `hub` surface.
+    HubInput { input: HubCommand },
+    /// The centre of a music menu came into view (`menu.opened`) or went away
+    /// (`menu.closed`). A notification: nothing answers it.
+    HubShown(bool),
+}
+
+/// What the mouse did to the player in the centre.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HubCommand {
+    Click,
+    Right,
+    Middle,
+    /// Wheel notches, up is positive.
+    Wheel { notches: f32 },
+    /// The record was turned to a position of `track`.
+    Seek { track: String, position_ms: u64 },
+    Next,
+    Previous,
 }
 
 /// Result of `Effect::ReadSelection`, posted by the worker.

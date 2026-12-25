@@ -32,6 +32,11 @@ impl MouseHook for LinuxMouseHook {
         Ok(())
     }
 
+    fn arm_hub(&self, _armed: bool) -> PlatformResult<()> {
+        self.wayland.send(Command::Mouse(MouseMode::Hub));
+        Ok(())
+    }
+
     fn disarm(&self) {
         self.wayland.send(Command::Mouse(MouseMode::Off));
     }

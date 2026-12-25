@@ -1,0 +1,99 @@
+# Bundled music player: shows what plays on the computer in the centre of a wheel
+# (menus with centre = "music") and takes the mouse there. Linux: MPRIS over D-Bus; Windows:
+# the system media controls.
+id = "music"
+name = "Music player"
+version = "0.1.0"
+protocol_version = 0
+min_host_version = "0.1.0"
+kind = "rpc"
+capabilities = ["hub", "log"]
+
+[rpc]
+exe = "music-plugin"
+args = []
+
+# The first seven are read by haven itself, the others by the plugin.
+[[settings]]
+key = "look"
+type = "string"
+default = "record"
+label = "Picture: record or cover"
+
+[[settings]]
+key = "spin"
+type = "bool"
+default = true
+label = "Turn the record while music plays (off when motion is reduced)"
+
+[[settings]]
+key = "progress"
+type = "bool"
+default = true
+label = "Line around it shows the time"
+
+[[settings]]
+key = "title"
+type = "bool"
+default = true
+label = "Track name under the wheel"
+
+[[settings]]
+key = "hints"
+type = "bool"
+default = true
+label = "Say what the mouse buttons do, under the wheel, when the pointer rests in the centre for a second"
+
+[[settings]]
+key = "turn"
+type = "bool"
+default = true
+label = "Turn the record by hand: hold the left button and turn, right goes forward, left goes back"
+
+[[settings]]
+key = "turn_s"
+type = "number"
+default = 30
+label = "One full turn moves by this many seconds (5 to 300)"
+
+[[settings]]
+key = "click"
+type = "string"
+default = "play_pause"
+label = "Click: play_pause, next, previous, open (bring the player to the front) or none"
+
+[[settings]]
+key = "scroll"
+type = "string"
+default = "volume"
+label = "Mouse wheel: volume, track (next and previous), seek (move in the track) or none"
+
+[[settings]]
+key = "right"
+type = "string"
+default = "next"
+label = "Right click: play_pause, next, previous, open or none"
+
+[[settings]]
+key = "middle"
+type = "string"
+default = "previous"
+label = "Middle click: play_pause, next, previous, open or none"
+
+[[settings]]
+key = "volume_step"
+type = "number"
+default = 5
+label = "Volume changes by this many percent for one notch of the mouse wheel (1 to 25)"
+
+[[settings]]
+key = "keep_paused_min"
+type = "number"
+default = 10
+label = "Keep a paused track for this many minutes (0 to 1440)"
+
+[[settings]]
+key = "ignore"
+type = "string"
+default = ""
+label = "Never show these players: program names, separated by ;"

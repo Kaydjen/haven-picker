@@ -22,7 +22,7 @@ use haven_protocol::methods::{CancelParams, method};
 use haven_protocol::rpc::{Id, Message, Notification, Request, Response, RpcError};
 use haven_protocol::{
     Capability, ExitCause, HostError, HostEvent, InitializeParams, InitializeResult, KillReason,
-    PROTOCOL_VERSION, PluginId, RequestKind, SearchResultParams,
+    PROTOCOL_VERSION, PluginId, RequestKind, SearchResultParams, Surface, UiUpdate,
 };
 use serde_json::Value;
 
@@ -449,6 +449,33 @@ impl Shared {
     }
 
     /// A request or a notification from the plugin. Returns false when the reader should stop.
+    /// `ui.update`: only the `hub` surface is supported.
+    fn on_ui_update(&self, st: &mut State, id: Option<Id>, params: &Value) {
+        let parsed = serde_json::from_value::<UiUpdate>(params.clone());
+        let refusal = match parsed {
+            Ok(u) if u.surface != Surface::Hub => RpcError::method_not_found(format!(
+                "{} is not supported in protocol v0 for this surface",
+                method::UI_UPDATE
+            )),
+            Ok(_) if !st.granted.contains(&Capability::Hub) => RpcError::method_not_found(format!(
+                "capability {:?} is not granted",
+                Capability::Hub
+            )),
+            Ok(u) => {
+                self.emit(HostEvent::HubUpdate { content: Box::new(u.content) });
+                if let Some(id) = id {
+                    let ok = Response::ok(id, serde_json::json!({ "ok": true }));
+                    let _ = self.queue(st, &Message::Response(ok));
+                }
+                return;
+            }
+            Err(e) => RpcError::invalid_params(format!("bad {}: {e}", method::UI_UPDATE)),
+        };
+        if let Some(id) = id {
+            let _ = self.queue(st, &Message::Response(Response::err(id, refusal)));
+        }
+    }
+
     fn on_incoming(&self, st: &mut State, id: Option<Id>, name: &str, params: &Value) -> bool {
         if name == method::SEARCH_RESULT {
             return match serde_json::from_value::<SearchResultParams>(params.clone()) {
@@ -471,8 +498,12 @@ impl Shared {
                 }
             };
         }
+        if name == method::UI_UPDATE {
+            self.on_ui_update(st, id, params);
+            return true;
+        }
         if !name.starts_with("host.") {
-            // Reserved (`ui.update`) and unknown methods: refuse requests, ignore the rest.
+            // Unknown methods: refuse requests, ignore the rest.
             if let Some(id) = id {
                 let err =
                     RpcError::method_not_found(format!("{name} is not supported in protocol v0"));

@@ -516,6 +516,17 @@
 #   Radius of this wheel, in pixels. Replaces ring.outer_radius for this menu only.
 #   Default: the value of ring.outer_radius.
 
+# centre = "empty"
+#   What the middle of the wheel shows.
+#     "empty"  only the plain centre circle.
+#     "music"  a music player for what is playing on the computer, as a record that
+#              turns. After a quick press of the hotkey, a click in the middle plays or
+#              pauses instead of opening the search field; typing still opens the
+#              search. While you hold the hotkey, you only see the record.
+#              Its settings: [plugins.music].
+#   "center" is accepted as the name of this setting too. It is a setting of a menu;
+#   the smaller wheels inside a menu do not have their own.
+
 # Look settings for this menu only (any [theme.*] table can be written this way):
 # [menus.example.theme.color]
 # accent = "#33aaff"

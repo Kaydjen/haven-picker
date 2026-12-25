@@ -141,6 +141,8 @@ struct PinnedDraw {
 struct Mailbox {
     cmds: Vec<RenderCmd>,
     view: Option<Box<View>>,
+    /// A picture finished loading: the frame is drawn again.
+    redraw: bool,
     quit: bool,
 }
 
@@ -371,6 +373,13 @@ impl Render {
         let mut wheel = WheelRenderer::new(Arc::clone(&fonts), icons());
         wheel.set_reduce_motion(self.reduce_motion);
         wheel.set_flash_ms(self.flash_ms);
+        let shared = Arc::downgrade(&self.shared);
+        wheel.set_cover_waker(Arc::new(move || {
+            if let Some(s) = shared.upgrade() {
+                s.m.lock().unwrap_or_else(PoisonError::into_inner).redraw = true;
+                s.cv.notify_one();
+            }
+        }));
         self.wheel = Some(wheel);
         match PanelRenderer::new(Arc::clone(&fonts), icons()) {
             Ok(mut p) => {
@@ -391,6 +400,7 @@ impl Render {
                 while !g.quit
                     && g.cmds.is_empty()
                     && g.view.is_none()
+                    && !g.redraw
                     && !self.animating
                     && self.prewarm.is_empty()
                 {
@@ -410,6 +420,7 @@ impl Render {
                         .unwrap_or_else(PoisonError::into_inner)
                         .0;
                 }
+                timer |= std::mem::take(&mut g.redraw);
                 (std::mem::take(&mut g.cmds), g.view.take(), g.quit)
             };
             if quit {
@@ -1210,6 +1221,9 @@ impl Render {
         self.panel_only = false;
         let mut committed = false;
         let mut animating = false;
+        // When a picture that changes by itself (the music player) wants its next frame.
+        let mut next_ms: Option<u64> = None;
+        let stamp = self.clock.now();
         let top = active.max(self.drawn_to).min(LEVELS - 1);
         for level in 0..=top {
             let lv = u8::try_from(level).unwrap_or(0);
@@ -1236,6 +1250,7 @@ impl Render {
                 continue;
             };
             let builds = wheel.cache_stats().builds;
+            wheel.set_time(stamp);
             let mut out = None;
             log(
                 b.overlay.with_buffer(Surface::Wheel(lv), &mut |mut buf| {
@@ -1248,6 +1263,7 @@ impl Render {
                 tracing::warn!(target: "render", "hot_path_miss: layers built on the open path");
             }
             animating |= !o.done_animating;
+            next_ms = next_ms.into_iter().chain(o.next_ms).min();
             let first = self.last_alpha[level].is_none();
             if o.dirty.is_some() || self.last_alpha[level] != Some(o.alpha) {
                 let r = b.overlay.commit(Surface::Wheel(lv), o.dirty, o.alpha);
@@ -1263,6 +1279,8 @@ impl Render {
             }
         }
         self.drawn_to = active;
+        let due = next_ms.map(|ms| Instant::now() + Duration::from_millis(ms));
+        self.wake = min_instant(self.wake, due);
         committed |= self.frame_panel(b, &sv, dpi);
         self.animating = animating || self.fade.is_some();
         committed
@@ -1708,5 +1726,72 @@ mod tests {
         // Hide resets drag state
         r.after_hide(&b);
         assert_eq!(r.panel_dragged_field, None);
+    }
+
+    #[test]
+    fn a_player_asks_for_frames_only_while_something_moves() {
+        let f = FakePlatform::new(haven_api::Capabilities::default());
+        let Some((mut r, _b, _rx)) = make_render(&f) else {
+            return;
+        };
+        let mut menu = haven_ui::demo::menu("player", haven_ui::demo::slots(8, &[], &[]), 1.0);
+        menu.player = true;
+        let placement = Placement {
+            monitor: haven_api::MonitorInfo {
+                id: haven_api::MonitorId(1),
+                rect: Rect::new(0.0, 0.0, 1920.0, 1080.0),
+                work_area: Rect::new(0.0, 0.0, 1920.0, 1040.0),
+                dpi_scale: haven_api::DpiScale(1.0),
+                refresh_hz: 60,
+                primary: true,
+            },
+            centre: Point::new(500.0, 500.0),
+            radius: 150.0,
+            level: 0,
+        };
+        let view = |playing: bool| {
+            let mut v = haven_ui::demo::open_view(&Arc::new(menu.clone()), None, Point::default());
+            v.dynamic.mode = ViewMode::Sticky;
+            v.dynamic.player = Some(haven_api::PlayerView {
+                track: Arc::new(haven_api::PlayerTrack {
+                    id: "t".into(),
+                    title: Some("Night Ferry".into()),
+                    artist: None,
+                    image: None,
+                }),
+                playing,
+                length_ms: Some(200_000),
+                position_ms: 1000,
+                at: r.clock.now(),
+                rate: 1.0,
+                volume: None,
+                hint: None,
+                in_hole: false,
+                turn: None,
+                can_turn: true,
+                look: haven_api::PlayerLook::default(),
+            });
+            v
+        };
+        let (playing, paused) = (view(true), view(false));
+        let soon = |w: Instant| w <= Instant::now() + Duration::from_millis(40);
+        let show = RenderCmd::Overlay(OverlayCmd::Show(placement));
+        r.step(vec![show], Some(Box::new(playing.clone())), false);
+        // past the open animation
+        thread::sleep(Duration::from_millis(400));
+        r.step(Vec::new(), None, true);
+        assert!(!r.animating);
+        assert!(r.wake.is_some_and(soon), "a turning record wants its next frame");
+        r.step(Vec::new(), Some(Box::new(paused)), false);
+        thread::sleep(Duration::from_millis(400));
+        r.step(Vec::new(), None, true);
+        assert!(!r.animating);
+        assert_eq!(r.wake, None, "a paused player costs nothing");
+        r.step(Vec::new(), Some(Box::new(playing)), false);
+        assert!(r.wake.is_some());
+        r.step(vec![RenderCmd::Overlay(OverlayCmd::Hide)], None, false);
+        r.step(Vec::new(), Some(Box::new(View::closed())), false);
+        assert!(!r.animating);
+        assert_eq!(r.wake, None, "a closed menu costs nothing");
     }
 }

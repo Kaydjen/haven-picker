@@ -22,10 +22,12 @@ pub enum Capability {
     Menu,
     Card,
     Log,
+    /// `ui.update` for the `hub` surface (the centre of the wheel).
+    Hub,
 }
 
 impl Capability {
-    pub const ALL: [Capability; 9] = [
+    pub const ALL: [Capability; 10] = [
         Capability::Toast,
         Capability::Open,
         Capability::Clipboard,
@@ -35,6 +37,7 @@ impl Capability {
         Capability::Menu,
         Capability::Card,
         Capability::Log,
+        Capability::Hub,
     ];
 }
 

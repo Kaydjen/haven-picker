@@ -37,6 +37,7 @@ pub const MENU: &[&str] = &[
     "inner",
     "outer",
     "theme",
+    "centre",
     "slots",
 ];
 /// Keys accepted in this table.
@@ -113,7 +114,9 @@ fn menu(id: &str, menu: &Table, issues: &mut Vec<Issue>) {
     let scope = Scope::Menu {
         menu: id.to_owned(),
     };
-    unknown(menu, MENU, &path, &scope, issues);
+    // `center` is the other spelling of `centre`, not a setting of its own.
+    let known: Vec<&str> = MENU.iter().copied().chain(["center"]).collect();
+    unknown(menu, &known, &path, &scope, issues);
     if let Some(Value::Table(fixed)) = menu.get("fixed") {
         unknown(fixed, &["x", "y"], &format!("{path}.fixed"), &scope, issues);
     }

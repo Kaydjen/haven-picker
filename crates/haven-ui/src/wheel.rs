@@ -7,7 +7,9 @@
 
 use std::sync::{Arc, OnceLock};
 
-use haven_api::{DimKind, DynView, MenuView, PixelBuffer, Point, Rect, SlotView, View, ViewMode};
+use haven_api::{
+    DimKind, DynView, MenuView, PixelBuffer, Point, Rect, SlotView, Stamp, View, ViewMode,
+};
 use tiny_skia::{
     FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Stroke, StrokeDash,
     Transform,
@@ -19,6 +21,7 @@ use crate::cache::{
 };
 use crate::fonts::Fonts;
 use crate::icons::{self, IconSource};
+use crate::player::{PLATE_REACH, Place, PlayerLayer, Update};
 use crate::theme::{IconStyle, LabelMode, Rgba, Theme};
 
 // ---------------------------------------------------------------- geometry
@@ -97,7 +100,10 @@ pub fn slot_at_point(menu: &MenuView, theme: &Theme, centre: Point, p: Point) ->
 /// Half-size of the square window that holds the wheel, physical pixels.
 pub fn extent_px(menu: &MenuView, theme: &Theme, scale: f32) -> i32 {
     let g = geometry(menu, theme);
-    ((ring_radius(&g, theme.lift_px) + theme.shadow_radius * 2.0 + 12.0) * scale).ceil() as i32
+    let ring = ring_radius(&g, theme.lift_px) + theme.shadow_radius * 2.0 + 12.0;
+    // the plate of the music player hangs below (or above) the wheel
+    let plate = if menu.player { body_radius(&g) + PLATE_REACH } else { 0.0 };
+    (ring.max(plate) * scale).ceil() as i32
 }
 
 /// Outer radius of the resting ring (the longest slot), logical pixels.
@@ -989,6 +995,7 @@ fn compose(
     vis: &Vis,
     centre: (i32, i32),
     clip: IRect,
+    player: &PlayerLayer,
 ) {
     let (cx, cy) = centre;
     let clip_abs = clip.translate(cx, cy);
@@ -1030,8 +1037,10 @@ fn compose(
         }
     }
     blit(dst, &layers.hub, cx, cy, vis.hub, clip_abs);
+    player.paint(dst, centre, clip_abs);
     if let Some(d) = vis.dot {
-        blit(dst, &layers.dot, cx + d.0, cy + d.1, d.2, clip_abs);
+        let dot = player.dot().unwrap_or(&layers.dot);
+        blit(dst, dot, cx + d.0, cy + d.1, d.2, clip_abs);
     }
 }
 
@@ -1121,6 +1130,8 @@ pub struct FrameOutput {
     pub done_animating: bool,
     /// Whole-surface opacity for `Overlay::commit`: 255 for the active wheel, less for trail.
     pub alpha: u8,
+    /// The picture changes by itself: the caller draws again after this many milliseconds.
+    pub next_ms: Option<u64>,
 }
 
 #[derive(Default)]
@@ -1154,6 +1165,10 @@ pub struct WheelRenderer {
     pending_trail: Vec<Arc<MenuView>>,
     reduce_motion: bool,
     flash_ms: u32,
+    /// The music player in the centre of the root wheel.
+    player: PlayerLayer,
+    /// The clock of the player's position, see [`Self::set_time`].
+    stamp: Stamp,
 }
 
 impl WheelRenderer {
@@ -1166,7 +1181,24 @@ impl WheelRenderer {
             pending_trail: Vec::new(),
             reduce_motion: false,
             flash_ms: 110,
+            player: PlayerLayer::default(),
+            stamp: Stamp::default(),
         }
+    }
+
+    /// The core's time of the next frames: how far the track of the player has got.
+    pub fn set_time(&mut self, stamp: Stamp) {
+        self.stamp = stamp;
+    }
+
+    /// `waker` is called, from another thread, when a cover is ready to be drawn.
+    pub fn set_cover_waker(&mut self, waker: Arc<dyn Fn() + Send + Sync>) {
+        self.player.covers.set_waker(waker);
+    }
+
+    /// Blocks until every cover asked for is decoded (offscreen rendering and tests).
+    pub fn wait_covers(&self) {
+        self.player.covers.wait();
     }
 
     pub fn with_cache_cap(mut self, bytes: usize) -> Self {
@@ -1270,10 +1302,15 @@ impl WheelRenderer {
             if was {
                 clear(buf, full);
             }
+            if level == 0 {
+                self.player.hide();
+                self.player.forget_painted();
+            }
             return FrameOutput {
                 dirty: was.then(|| full.to_api()),
                 done_animating: true,
                 alpha,
+                next_ms: None,
             };
         };
 
@@ -1325,12 +1362,54 @@ impl WheelRenderer {
         let fade = u32::from(q8(anim.fade)) * u32::from(open_a);
         let alpha = (u32::from(alpha) * fade / (255 * 255)) as u8;
         let opening = chosen.is_none() && anim.open < 1.0;
+        // The player belongs to the centre of the root wheel, held open or not.
+        let player = if level == 0 {
+            let shown = active == 0 && matches!(dynv.mode, ViewMode::Hold | ViewMode::Sticky);
+            match dynv.player.as_ref().filter(|_| shown) {
+                Some(view) => {
+                    if redraw_all {
+                        self.player.forget_painted();
+                    }
+                    self.player.update(&Place {
+                        view,
+                        theme: &layers.theme,
+                        fonts: &self.fonts,
+                        scale: layers.scale,
+                        inner: layers.geom.inner,
+                        body: body_radius(&layers.geom),
+                        centre_y: dynv.centre.y,
+                        work_bottom: dynv.monitor.as_ref().map(|m| m.work_area.bottom()),
+                        extent: extent_px(&menu, &layers.theme, layers.scale),
+                        lit: dynv.hot.is_some(),
+                        hub_alpha: vis.hub,
+                        now_ms,
+                        stamp: self.stamp,
+                        reduce_motion: self.reduce_motion,
+                    })
+                }
+                None => self.player.hide(),
+            }
+        } else {
+            Update::default()
+        };
+        let done_animating = !anim.animating && !player.fading;
+        let next_ms = player.next_ms;
         let mut dirty;
         if opening {
             // Open animation: the wheel is drawn once with its shadow; a frame is that picture
             // scaled a little plus the window opacity.
             if redraw_all || lvl.snap.is_empty() {
-                compose(buf, &layers, &vis, centre, full.translate(-centre.0, -centre.1));
+                compose(
+                    buf,
+                    &layers,
+                    &vis,
+                    centre,
+                    full.translate(-centre.0, -centre.1),
+                    &self.player,
+                );
+                if level == 0 {
+                    self.player.painted();
+                }
                 lvl.snap = buf.data[..buf.stride * buf.height as usize].to_vec();
                 lvl.vis = Some(vis.clone());
                 lvl.key = Some(key);
@@ -1343,13 +1422,17 @@ impl WheelRenderer {
             let sc = open_scale_at(layers.theme.open_scale, anim.open);
             if sc < 0.999 {
                 let half = layers.extent + 2;
-                dirty = Some(scale_snapshot(buf, &lvl.snap, centre, sc, half));
+                let scaled = scale_snapshot(buf, &lvl.snap, centre, sc, half);
+                // A buffer composed just now goes out whole: the window may be wider than the
+                // square that is scaled.
+                dirty = Some(dirty.unwrap_or(scaled));
                 lvl.scaled = true;
             }
             return FrameOutput {
                 dirty: dirty.map(IRect::to_api),
-                done_animating: !anim.animating,
+                done_animating,
                 alpha,
+                next_ms,
             };
         }
         let restored = lvl.scaled && !lvl.snap.is_empty();
@@ -1362,21 +1445,25 @@ impl WheelRenderer {
         let (clip, d) = if redraw_all {
             (full.translate(-centre.0, -centre.1), Some(full))
         } else {
-            let d = diff_rect(&layers, lvl.vis.as_ref().unwrap_or(&vis), &vis);
+            let d = diff_rect(&layers, lvl.vis.as_ref().unwrap_or(&vis), &vis).union(player.dirty);
             let abs = d.translate(centre.0, centre.1).intersect(full);
             (d, (!d.is_empty() && !abs.is_empty()).then_some(abs))
         };
         dirty = if restored { Some(full) } else { d };
         if d.is_some() {
-            compose(buf, &layers, &vis, centre, clip);
+            compose(buf, &layers, &vis, centre, clip, &self.player);
+        }
+        if level == 0 {
+            self.player.painted();
         }
         lvl.vis = Some(vis);
         lvl.key = Some(key);
         lvl.dims = (buf.width, buf.height);
         FrameOutput {
             dirty: dirty.map(IRect::to_api),
-            done_animating: !anim.animating,
+            done_animating,
             alpha,
+            next_ms,
         }
     }
 }
@@ -1485,7 +1572,19 @@ mod tests {
             outer: None,
             slots,
             dim: None,
+            player: false,
         }
+    }
+
+    #[test]
+    fn only_a_menu_with_a_player_gets_room_for_the_plate() {
+        let mut menu = test_menu(crate::demo::slots(8, &[], &[]));
+        let th = Theme::resolve(&menu.theme);
+        let g = geometry(&menu, &th);
+        let plain = ring_radius(&g, th.lift_px) + th.shadow_radius * 2.0 + 12.0;
+        assert_eq!(extent_px(&menu, &th, 1.0), plain.ceil() as i32);
+        menu.player = true;
+        assert!(extent_px(&menu, &th, 1.0) as f32 >= body_radius(&g) + PLATE_REACH);
     }
 
     #[test]

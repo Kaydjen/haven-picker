@@ -7,8 +7,8 @@ use std::sync::Arc;
 use haven_api::action::RunAction;
 use haven_api::config::{MAX_SUBMENU_DEPTH, Slot};
 use haven_api::{
-    ActionSpec, AngleSpan, Builtin, Config, Dim, DimKind, FixedPosition, Hotkey, MenuId, MenuView,
-    PluginId, Position, SlotId, SlotView, ThemeConfig, Value,
+    ActionSpec, AngleSpan, Builtin, Config, Dim, DimKind, FixedPosition, Hotkey, MenuCentre, MenuId,
+    MenuView, PluginId, Position, SlotId, SlotView, ThemeConfig, Value,
 };
 
 use crate::geom::{DEFAULT_OUTER_RADIUS, slot_at, slot_spans};
@@ -128,6 +128,8 @@ pub struct ResolvedMenu {
     pub hotkey: Option<Hotkey>,
     pub wheel: Arc<Wheel>,
     pub position: Position,
+    /// What the hole of the top-level wheel shows.
+    pub centre: MenuCentre,
     pub fixed: Option<FixedPosition>,
     /// The menu cannot be opened; the reason goes into a toast.
     pub disabled: Option<String>,
@@ -249,6 +251,7 @@ fn build_wheel(slots: &[Slot], p: &WheelParams<'_>, depth: usize) -> Wheel {
             outer: p.outer,
             slots: views,
             dim: None,
+            player: false,
         }),
         slots: resolved,
         spans,
@@ -281,7 +284,8 @@ pub fn resolve_config(config: &Config, rev: u64) -> (BTreeMap<MenuId, ResolvedMe
             sweep: menu.sweep,
             path: 0,
         };
-        let wheel = build_wheel(&menu.slots, &params, 1);
+        let mut wheel = build_wheel(&menu.slots, &params, 1);
+        Arc::make_mut(&mut wheel.view).player = menu.centre == MenuCentre::Music;
         let hotkey = match menu.hotkey.as_deref().map(str::parse::<Hotkey>) {
             Some(Ok(h)) => Some(h),
             Some(Err(e)) => {
@@ -297,6 +301,7 @@ pub fn resolve_config(config: &Config, rev: u64) -> (BTreeMap<MenuId, ResolvedMe
                 hotkey,
                 wheel: Arc::new(wheel),
                 position: menu.position,
+                centre: menu.centre,
                 fixed: menu.fixed,
                 disabled: menu.disabled.clone(),
             },

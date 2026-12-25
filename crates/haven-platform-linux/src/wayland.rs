@@ -332,6 +332,9 @@ impl State {
             Command::Pointer(on) => self.feed(on),
             Command::Mouse(mode) => {
                 self.input.claims.mouse = mode;
+                if mode != MouseMode::Hub {
+                    self.mouse.hub.drop_wheel();
+                }
                 self.reconcile();
             }
             Command::Regions(regions) => self.regions(regions),

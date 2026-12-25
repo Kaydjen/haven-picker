@@ -31,9 +31,11 @@ pub mod method {
     pub const HOST_MENU_SHOW: &str = "host.menu.show";
     pub const HOST_CARD_SHOW: &str = "host.card.show";
     pub const HOST_LOG: &str = "host.log";
-    // reserved (named, answered "not supported" in v0)
+    // the `hub` surface (other surfaces are answered "not supported")
     pub const UI_UPDATE: &str = "ui.update";
     pub const UI_INPUT: &str = "ui.input";
+    pub const MENU_OPENED: &str = "menu.opened";
+    pub const MENU_CLOSED: &str = "menu.closed";
 }
 
 /// Capability names a plugin reports in `initialize` (what it offers, not what it may call).
@@ -65,10 +67,10 @@ pub struct InitializeResult {
     /// Offered features, see [`feature`].
     #[serde(default)]
     pub capabilities: Vec<String>,
-    /// RESERVED: event names the plugin wants (`menu.opened`, ...). Unused in v0.
+    /// RESERVED: event names the plugin wants (`slot.hover`, ...). Unused in v0.
     #[serde(default)]
     pub subscriptions: Vec<String>,
-    /// RESERVED: surfaces the plugin will draw on (`hub`, `slot:<id>`, ...). Unused in v0.
+    /// Surfaces the plugin draws on; only `hub` is used (its capability is in the manifest).
     #[serde(default)]
     pub surfaces: Vec<String>,
 }

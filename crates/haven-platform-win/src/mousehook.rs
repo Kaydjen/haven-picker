@@ -1,7 +1,10 @@
 //! `MouseHook`: a `WH_MOUSE_LL` hook on its own thread, installed on `arm` and removed on
 //! `disarm`. While armed the left button press is swallowed (and its release, so no app sees half
-//! a click) and reported as `MouseClick`. A click inside the clickable panel window is let
-//! through (it belongs to the panel) and not reported. The callback does nothing else.
+//! a click) and reported as `MouseClick`. With `arm_hub` all three buttons and the wheel are
+//! swallowed and reported as `HubMouse`. A click inside the clickable panel window is let
+//! through (it belongs to the panel) and not reported. A hook that is disarmed while a swallowed
+//! button is held stays until that release. What a message means is decided in `mousecore`; the
+//! callback does nothing else.
 
 use std::cell::{Cell, RefCell};
 use std::ptr;
@@ -12,10 +15,11 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DestroyWindow, HHOOK, MSLLHOOKSTRUCT, SetWindowsHookExW, UnhookWindowsHookEx,
-    WH_MOUSE_LL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN,
+    WH_MOUSE_LL, WM_MOUSEMOVE,
 };
 
 use crate::host::{Handler, LoopThread, create_message_window, register_class};
+use crate::mousecore::{Held, HookMode, Report, decide};
 use crate::shared::Shared;
 use crate::util::SinkCell;
 
@@ -24,60 +28,67 @@ struct HookCtx {
     shared: Arc<Shared>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum HookMode {
-    Swallow,
-    ObserveOutside,
-}
-
 thread_local! {
     static CTX: RefCell<Option<HookCtx>> = const { RefCell::new(None) };
+    static HOOK: Cell<HHOOK> = const { Cell::new(ptr::null_mut()) };
     static MODE: Cell<HookMode> = const { Cell::new(HookMode::Swallow) };
-    /// The press was swallowed, so its release is too.
-    static DOWN_SWALLOWED: Cell<bool> = const { Cell::new(false) };
+    static HELD: Cell<Held> = Cell::new(Held::default());
 }
 
-fn post_outside(lp: LPARAM, make_event: impl FnOnce(haven_api::Stamp) -> PlatformEvent) -> bool {
+/// Whether the message belongs to the panel. Without a context nothing is taken.
+fn on_panel(data: &MSLLHOOKSTRUCT) -> bool {
     CTX.with(|c| {
-        let Ok(guard) = c.try_borrow() else {
-            return false;
-        };
-        let Some(ctx) = guard.as_ref() else {
-            return false;
-        };
-        // SAFETY: for WH_MOUSE_LL `lp` points to an `MSLLHOOKSTRUCT`.
-        let pt = unsafe { (*(lp as *const MSLLHOOKSTRUCT)).pt };
-        if ctx.shared.panel_has(pt.x, pt.y) {
-            return false;
-        }
-        ctx.sink.post(make_event(ctx.shared.clock.now()));
-        true
+        c.try_borrow().map_or(true, |guard| {
+            guard
+                .as_ref()
+                .is_none_or(|ctx| ctx.shared.panel_has(data.pt.x, data.pt.y))
+        })
     })
 }
 
-unsafe extern "system" fn ll_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    if code >= 0 {
-        let msg = wp as u32;
-        let mode = MODE.with(Cell::get);
-        let swallow = match msg {
-            WM_LBUTTONDOWN => match mode {
-                HookMode::Swallow => post_outside(lp, PlatformEvent::MouseClick),
-                HookMode::ObserveOutside => {
-                    post_outside(lp, PlatformEvent::OutsideClick);
-                    false
-                }
-            },
-            WM_RBUTTONDOWN if mode == HookMode::ObserveOutside => {
-                post_outside(lp, PlatformEvent::OutsideClick);
-                false
-            }
-            WM_LBUTTONUP => DOWN_SWALLOWED.with(|d| d.replace(false)),
-            _ => false,
+fn post(report: Report) {
+    CTX.with(|c| {
+        let Ok(guard) = c.try_borrow() else {
+            return;
         };
-        if msg == WM_LBUTTONDOWN && swallow {
-            DOWN_SWALLOWED.with(|d| d.set(true));
+        let Some(ctx) = guard.as_ref() else {
+            return;
+        };
+        let at = ctx.shared.clock.now();
+        ctx.sink.post(match report {
+            Report::Click => PlatformEvent::MouseClick(at),
+            Report::Outside => PlatformEvent::OutsideClick(at),
+            Report::Hub(input) => PlatformEvent::HubMouse { input, at },
+        });
+    });
+}
+
+fn unhook() {
+    let hook = HOOK.with(|h| h.replace(ptr::null_mut()));
+    if !hook.is_null() {
+        // SAFETY: the handle was returned by `SetWindowsHookExW` on this thread.
+        unsafe { UnhookWindowsHookEx(hook) };
+    }
+    HELD.with(|h| h.set(Held::default()));
+    CTX.with(|c| *c.borrow_mut() = None);
+}
+
+unsafe extern "system" fn ll_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if code >= 0 && wp as u32 != WM_MOUSEMOVE {
+        // SAFETY: for WH_MOUSE_LL `lp` points to an `MSLLHOOKSTRUCT`.
+        let data = unsafe { &*(lp as *const MSLLHOOKSTRUCT) };
+        let mode = MODE.with(Cell::get);
+        let mut held = HELD.with(Cell::get);
+        let verdict = decide(mode, &mut held, wp as u32, data.mouseData, || on_panel(data));
+        HELD.with(|h| h.set(held));
+        if let Some(report) = verdict.report {
+            post(report);
         }
-        if swallow {
+        // The last release owed to a disarmed hook takes it away.
+        if mode == HookMode::Off && held.idle() {
+            unhook();
+        }
+        if verdict.swallow {
             return 1;
         }
     }
@@ -87,14 +98,14 @@ unsafe extern "system" fn ll_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT 
 
 struct State {
     hwnd: HWND,
-    hook: HHOOK,
     sink: Arc<SinkCell>,
     shared: Arc<Shared>,
 }
 
 impl State {
-    fn install(&mut self) -> PlatformResult<()> {
-        if !self.hook.is_null() {
+    fn install(&mut self, mode: HookMode) -> PlatformResult<()> {
+        set_mode(mode);
+        if !HOOK.with(Cell::get).is_null() {
             return Ok(());
         }
         // SAFETY: `ll_proc` has the hook signature; a null thread id with the module handle
@@ -105,7 +116,7 @@ impl State {
         if h.is_null() {
             return Err(crate::util::last_error("SetWindowsHookExW(mouse)"));
         }
-        self.hook = h;
+        HOOK.with(|c| c.set(h));
         CTX.with(|c| {
             *c.borrow_mut() = Some(HookCtx {
                 sink: Arc::clone(&self.sink),
@@ -116,22 +127,33 @@ impl State {
     }
 
     fn arm(&mut self) -> PlatformResult<()> {
-        MODE.with(|m| m.set(HookMode::Swallow));
-        self.install()
+        self.install(HookMode::Swallow)
     }
 
     fn observe_outside(&mut self) -> PlatformResult<()> {
-        MODE.with(|m| m.set(HookMode::ObserveOutside));
-        self.install()
+        self.install(HookMode::ObserveOutside)
     }
 
-    fn disarm(&mut self) {
-        if !self.hook.is_null() {
-            // SAFETY: the handle was returned by `SetWindowsHookExW` on this thread.
-            unsafe { UnhookWindowsHookEx(self.hook) };
-            self.hook = ptr::null_mut();
+    fn arm_hub(&mut self) -> PlatformResult<()> {
+        self.install(HookMode::Hub)
+    }
+
+    fn disarm(_: &mut Self) {
+        set_mode(HookMode::Off);
+        if HELD.with(Cell::get).idle() {
+            unhook();
         }
-        CTX.with(|c| *c.borrow_mut() = None);
+    }
+}
+
+fn set_mode(mode: HookMode) {
+    MODE.with(|m| m.set(mode));
+    if mode != HookMode::Hub {
+        HELD.with(|h| {
+            let mut held = h.get();
+            held.drop_wheel();
+            h.set(held);
+        });
     }
 }
 
@@ -145,7 +167,7 @@ impl Handler for State {
 
 impl Drop for State {
     fn drop(&mut self) {
-        self.disarm();
+        unhook();
         if !self.hwnd.is_null() {
             // SAFETY: the window belongs to this thread.
             unsafe { DestroyWindow(self.hwnd) };
@@ -165,7 +187,6 @@ impl WinMouseHook {
         let (s, sh) = (Arc::clone(&sink), Arc::clone(shared));
         let thread = LoopThread::spawn("haven-mouse", Arc::clone(&sink), shared.clock(), move || State {
             hwnd: ptr::null_mut(),
-            hook: ptr::null_mut(),
             sink: s,
             shared: sh,
         })?;
@@ -187,6 +208,12 @@ impl MouseHook for WinMouseHook {
     fn observe_outside(&self) -> PlatformResult<()> {
         self.thread
             .call(State::observe_outside)
+            .map_err(|e| PlatformError::new(e.kind, format!("mouse hook: {}", e.detail)))?
+    }
+
+    fn arm_hub(&self, _armed: bool) -> PlatformResult<()> {
+        self.thread
+            .call(State::arm_hub)
             .map_err(|e| PlatformError::new(e.kind, format!("mouse hook: {}", e.detail)))?
     }
 

@@ -26,6 +26,7 @@ pub enum Call {
     Disarm,
     MouseHookArm,
     MouseHookObserveOutside,
+    MouseHookHub { armed: bool },
     MouseHookDisarm,
     PointerStart(PointerMode),
     PointerStop,
@@ -347,6 +348,11 @@ impl MouseHook for FakePlatform {
 
     fn observe_outside(&self) -> PlatformResult<()> {
         self.record(Call::MouseHookObserveOutside);
+        Ok(())
+    }
+
+    fn arm_hub(&self, armed: bool) -> PlatformResult<()> {
+        self.record(Call::MouseHookHub { armed });
         Ok(())
     }
 

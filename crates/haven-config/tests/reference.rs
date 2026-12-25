@@ -176,6 +176,9 @@ fn the_examples_in_the_reference_are_valid_settings() {
         let menu = &p.config.menus["example"];
         assert!(menu.disabled.is_none());
         assert!(menu.slots.iter().all(|s| s.disabled.is_none()));
+        assert_eq!(menu.centre, haven_api::MenuCentre::Empty);
+        assert!(text.contains("\ncentre = \"empty\"\n"));
+        assert!(text.contains("\"music\"") && text.contains("\"center\""));
         assert!(p.config.apps.contains_key("game.exe"));
         assert!(p.config.plugins.entries.contains_key("demo"));
     }

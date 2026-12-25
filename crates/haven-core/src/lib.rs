@@ -7,6 +7,7 @@ pub mod field;
 pub mod geom;
 pub mod menu;
 pub mod msg;
+mod player;
 pub mod plugins;
 pub mod resolve;
 pub mod search;
@@ -14,7 +15,7 @@ pub mod state;
 pub mod text;
 
 pub use msg::{
-    ClipboardDone, Context, Effect, Msg, PluginCall, PluginEffectPlaceholder, PluginFact,
+    ClipboardDone, Context, Effect, HubCommand, Msg, PluginCall, PluginEffectPlaceholder, PluginFact,
     PluginMsgPlaceholder, PluginSearchItem, SelectionDone,
 };
 pub use plugins::{PluginDeadlines, PluginState};

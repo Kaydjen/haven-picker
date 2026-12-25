@@ -17,6 +17,7 @@ use haven_api::{Origin,
 use crate::field::Fields;
 use crate::menu::{CloseReason, Machine, WHEEL_SETTLE_FRONT_MS};
 use crate::msg::{Context, Effect, Msg};
+use crate::player::Player;
 use crate::plugins::{PluginState, Plugins};
 use crate::resolve::{ResolvedAction, ResolvedMenu, Wheel, mix_rev, resolve_config};
 use crate::search::SearchSession;
@@ -50,6 +51,8 @@ pub(crate) enum TimerKind {
     RequestDeadline(RequestId),
     RequestGrace(RequestId),
     SearchSoft(RequestId),
+    /// Content of the player that came too soon after the last one.
+    HubUpdate,
 }
 
 /// The owner thread's state. No clock, no IO: everything arrives as a `Msg`.
@@ -65,6 +68,7 @@ pub struct State {
     pub(crate) raw_scale: f32,
     pub(crate) m: Machine,
     pub(crate) plugins: Plugins,
+    pub(crate) player: Player,
     pub(crate) search: Option<SearchSession>,
     pub(crate) fields: Fields,
     pub(crate) pending_selection: BTreeMap<RequestId, (ResolvedAction, Option<u64>)>,
@@ -100,6 +104,7 @@ impl State {
             raw_scale: 1.0,
             m: Machine::default(),
             plugins: Plugins::default(),
+            player: Player::default(),
             search: None,
             fields: Fields::default(),
             pending_selection: BTreeMap::new(),
@@ -406,6 +411,7 @@ impl State {
                 TrayCommand::RestartPlugin(p) => self.restart_plugin(&p),
             },
             PlatformEvent::MouseClick(_) => self.on_mouse_click(),
+            PlatformEvent::HubMouse { input, at } => self.on_hub_mouse(input, at),
             PlatformEvent::OutsideClick(at) => self.on_outside_click(at),
             PlatformEvent::ListScroll { lines, .. } => self.search_scroll(lines),
             PlatformEvent::Pinned { id, event, at } => self.on_pinned(id, event, at),
@@ -518,6 +524,7 @@ impl State {
             TimerKind::SearchDebounce => self.search_issue(at),
             TimerKind::SearchRows(id) => self.search_rows_due(id),
             TimerKind::EnterWait => self.search_enter_expired(),
+            TimerKind::HubUpdate => self.apply_hub(at),
             other => self.plugin_timer(other, at),
         }
     }
@@ -582,6 +589,8 @@ impl State {
         self.config = cfg;
         self.pending_config = None;
         self.plugins_config_changed();
+        self.read_music_settings();
+        self.sync_music_plugin();
         self.emit(Effect::SetHotkeys(set));
     }
 
@@ -669,7 +678,7 @@ impl State {
                 hot: m.hot,
                 flash: m.flash,
                 hot_progress: self.hot_progress(),
-                dot: m.p,
+                dot: self.dot(),
                 search: self.search_view(),
                 field: self.field_view(),
                 wheel_visible: m.mode != MenuMode::Search,
@@ -677,6 +686,7 @@ impl State {
                 toast: m.toast.clone(),
                 card: None,
                 anchor: None,
+                player: self.player_view(),
             },
         }
     }
@@ -762,6 +772,7 @@ impl State {
     }
 
     fn finish(&mut self) -> Vec<Effect> {
+        self.sync_player();
         self.sync_hook();
         self.sync_fields();
         self.present();

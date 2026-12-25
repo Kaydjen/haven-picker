@@ -111,5 +111,11 @@ pub enum CursorCmd {
 pub enum MouseHookCmd {
     Arm,
     ObserveOutside,
+    /// A player is shown and takes the mouse: report the left button down and up, the right and
+    /// middle buttons down and the wheel notches as `PlatformEvent::HubMouse`, and swallow them.
+    /// `armed`: what `Arm` would have been without the player (see `MouseHook::arm_hub`).
+    /// A backend swallows the release of a button whose press it swallowed, whatever the
+    /// command is by then.
+    Hub { armed: bool },
     Disarm,
 }

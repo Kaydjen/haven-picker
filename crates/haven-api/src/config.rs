@@ -133,6 +133,16 @@ pub struct FixedPosition {
     pub y: f32,
 }
 
+/// What the middle of a menu's wheel shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MenuCentre {
+    #[default]
+    Empty,
+    /// The music player.
+    Music,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Menu {
@@ -147,6 +157,8 @@ pub struct Menu {
     pub inner: Option<f32>,
     pub outer: Option<f32>,
     pub theme: ThemeConfig,
+    #[serde(alias = "center")]
+    pub centre: MenuCentre,
     pub slots: Vec<Slot>,
     /// Set by validation: the menu is shown dimmed with this reason and cannot be opened.
     #[serde(skip_deserializing)]
@@ -165,6 +177,7 @@ impl Default for Menu {
             inner: None,
             outer: None,
             theme: ThemeConfig::default(),
+            centre: MenuCentre::default(),
             slots: Vec::new(),
             disabled: None,
         }
@@ -258,6 +271,8 @@ pub const DIRECT_SEARCH_MENU: &str = "haven:search";
 pub const DEFAULT_MAX_ROWS: u32 = 8;
 /// Plugin id that sorts ahead of the launcher by default (calculator results).
 pub const CALC_PLUGIN: &str = "calc";
+/// The bundled plugin of the player in the centre of the wheel (`centre = "music"`).
+pub const MUSIC_PLUGIN: &str = "music";
 /// Plugin id that sorts first among launchable results by default.
 pub const LAUNCHER_PLUGIN: &str = "launcher";
 

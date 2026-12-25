@@ -11,6 +11,8 @@ pub(crate) enum MouseMode {
     Armed,
     /// Clicks outside of haven's panel are only noticed.
     Observe,
+    /// Buttons and wheel are the player's.
+    Hub,
 }
 
 /// Every reason for the grab. It exists as long as one of them holds and is destroyed with the
@@ -115,6 +117,15 @@ mod tests {
             c.keys = keys;
             assert!(c.wants_grab());
         }
+    }
+
+    #[test]
+    fn the_player_mouse_holds_the_grab() {
+        let c = Claims {
+            mouse: MouseMode::Hub,
+            ..Claims::default()
+        };
+        assert!(c.wants_grab());
     }
 
     #[test]

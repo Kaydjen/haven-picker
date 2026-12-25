@@ -109,6 +109,8 @@ impl State {
 
     fn drop_grab(&mut self) {
         self.flush_movement();
+        // Its release would go elsewhere.
+        self.end_hub_press();
         self.surfaces.grab.clear();
         self.lending.returned = true;
         self.input.focused = false;
@@ -133,6 +135,7 @@ impl State {
             if self.shared.layout().monitors().is_empty() {
                 self.drop_grab();
             } else {
+                self.end_hub_press();
                 self.surfaces.grab = self.covers(KeyboardInteractivity::Exclusive);
             }
         }
@@ -141,10 +144,15 @@ impl State {
 
     /// The compositor took the grab away.
     pub(super) fn grab_closed(&mut self) {
+        // The loss is told first, so that a press on the player ends with nothing to act on.
+        let held = self.mouse.hub.end();
         self.drop_grab();
         self.input.claims = Claims::default();
         let at = self.events.now();
         self.post(PlatformEvent::FocusLost(at));
+        if let Some(input) = held {
+            self.post(PlatformEvent::HubMouse { input, at });
+        }
     }
 
     pub(super) fn press(&mut self, menu: MenuId, at: Stamp) {
@@ -342,6 +350,7 @@ impl SeatHandler for State {
             keyboard.release();
         }
         if capability == Capability::Pointer {
+            self.end_hub_press();
             self.input.pointer = None;
         }
     }

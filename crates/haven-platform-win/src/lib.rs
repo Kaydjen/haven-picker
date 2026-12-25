@@ -18,6 +18,9 @@ pub mod hookcore;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod hotkeyhook;
 pub mod keymap;
+// Used only by the Windows hook; elsewhere just its tests run.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod mousecore;
 
 #[cfg(windows)]
 mod clock;

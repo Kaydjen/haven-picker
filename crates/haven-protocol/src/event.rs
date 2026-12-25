@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use crate::host_api::HostRequest;
 use crate::methods::SearchItem;
+use crate::reserved::UiContent;
 use crate::rpc::{Id, RpcError};
 
 /// Stable id of a plugin (the `id` of its manifest). Cheap to clone.
@@ -143,6 +144,8 @@ pub enum HostEvent {
     /// A capability-checked host API call from the plugin. Answer with `Host::respond` using
     /// `call_id` (`None` means it was a notification: no answer wanted).
     HostCall { call_id: Option<Id>, call: HostRequest },
+    /// `ui.update` for the `hub` surface, from a plugin that holds the `hub` capability.
+    HubUpdate { content: Box<UiContent> },
     /// The plugin broke the protocol; the host kills it, `Exited` follows.
     ProtocolError { detail: String },
 }

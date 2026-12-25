@@ -546,6 +546,11 @@ impl Owner {
                         self.effect_failed(Component::Pointer, "mouse_hook", err);
                     }
                 }
+                haven_api::MouseHookCmd::Hub { armed } => {
+                    if let Err(err) = b.mouse.arm_hub(armed) {
+                        self.effect_failed(Component::Pointer, "mouse_hook", err);
+                    }
+                }
                 haven_api::MouseHookCmd::Disarm => b.mouse.disarm(),
             },
             Effect::SaveFields(snap) => {

@@ -1,5 +1,6 @@
-//! RESERVED parts of protocol v0: typed so the names are fixed, but not used yet. The core
-//! answers `ui.update` / `ui.input` with "not supported" and never sends subscribed events.
+//! The `ui.*` surfaces and the event subscriptions of protocol v0. Only the `hub` surface is
+//! used: `ui.update`, `ui.input` and the `menu.opened` / `menu.closed` notifications of the
+//! centre. The other surfaces and the subscriptions are RESERVED: typed so the names are fixed.
 
 use serde::{Deserialize, Serialize};
 
@@ -64,6 +65,10 @@ pub enum HubInput {
     Wheel,
     Middle,
     Right,
+    /// A finished turn of the record: go to a position of the track.
+    Seek,
+    Next,
+    Previous,
 }
 
 /// Image reference of a surface.
@@ -95,6 +100,25 @@ pub struct UiContent {
     /// Inputs this surface wants (hub only).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<HubInput>,
+    /// Hub: id of the track. Without one there is nothing to show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<String>,
+    /// Hub: position in the track when the update was made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length_ms: Option<f64>,
+    /// Hub: playback speed, 1 = normal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_seek: Option<bool>,
+    /// Hub: 0 to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume: Option<f32>,
+    /// Hub: short text naming what the mouse buttons do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 /// `ui.update` parameters (plugin -> core).
@@ -111,6 +135,25 @@ pub struct UiInput {
     pub kind: HubInput,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delta: Option<f32>,
+}
+
+/// The whole `params` of `ui.input`: the input and, for `seek`, where to go.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UiInputParams {
+    #[serde(flatten)]
+    pub input: UiInput,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position_ms: Option<u64>,
+}
+
+/// The (optional) result of a `ui.input` request.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiInputResult {
+    /// Close the menu the input came from.
+    #[serde(default)]
+    pub close: bool,
 }
 
 
@@ -153,5 +196,52 @@ mod tests {
         assert_eq!(serde_json::from_str::<UiInput>(&j).expect("de"), i);
         let s = serde_json::to_string(&Subscription::SlotHover).expect("ser");
         assert_eq!(s, "\"slot.hover\"");
+    }
+
+    #[test]
+    fn hub_content_and_input_round_trip() {
+        let u = UiUpdate {
+            surface: Surface::Hub,
+            content: UiContent {
+                track: Some("id".into()),
+                position_ms: Some(1500.0),
+                length_ms: Some(200_000.0),
+                rate: Some(1.25),
+                can_seek: Some(true),
+                volume: Some(0.5),
+                hint: Some("right: next".into()),
+                state: Some("playing".into()),
+                ..UiContent::default()
+            },
+        };
+        let j = serde_json::to_string(&u).expect("ser");
+        assert_eq!(serde_json::from_str::<UiUpdate>(&j).expect("de"), u);
+
+        let seek = UiInputParams {
+            input: UiInput { surface: Surface::Hub, kind: HubInput::Seek, delta: None },
+            track: Some("id".into()),
+            position_ms: Some(42),
+        };
+        let j = serde_json::to_value(&seek).expect("ser");
+        assert_eq!(
+            j,
+            serde_json::json!({"surface": "hub", "kind": "seek", "track": "id", "position_ms": 42})
+        );
+        assert_eq!(serde_json::from_value::<UiInputParams>(j).expect("de"), seek);
+        assert!(!serde_json::from_str::<UiInputResult>("{}").expect("de").close);
+    }
+
+    #[test]
+    fn bad_hub_input_is_refused() {
+        for bad in [
+            r#"{"surface":"hub","content":{"position_ms":"soon"}}"#,
+            r#"{"surface":"hub","content":{"can_seek":1}}"#,
+            r#"{"surface":"hub","content":7}"#,
+            r#"{"surface":"moon","content":{}}"#,
+            r#"{"content":{}}"#,
+        ] {
+            assert!(serde_json::from_str::<UiUpdate>(bad).is_err(), "{bad}");
+        }
+        assert!(serde_json::from_str::<UiInputParams>(r#"{"surface":"hub","kind":"spin"}"#).is_err());
     }
 }

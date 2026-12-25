@@ -113,6 +113,16 @@ pub(crate) struct Machine {
     pub switch_keys: bool,
     pub toast: Option<ToastView>,
     pub shown_toasts: Vec<String>,
+    /// The menu has `centre = "music"`.
+    pub music: bool,
+    /// The left button is held on the record.
+    pub press: Option<crate::player::Press>,
+    /// The press was dropped while the button is still down: no item reacts until it
+    /// lets go.
+    pub let_go: bool,
+    /// The button went up with the pointer outside the hole: the mouse stays the record's and
+    /// no item reacts until the pointer has been back in the hole.
+    pub astray: bool,
 }
 
 /// Why an open menu or wheel was closed; written to the log.
@@ -139,6 +149,8 @@ pub(crate) enum CloseReason {
     Cli,
     Action,
     Pinned,
+    /// The player's plugin asked for it after an input.
+    Player,
 }
 
 impl fmt::Display for CloseReason {
@@ -168,6 +180,7 @@ impl fmt::Display for CloseReason {
             Self::Cli => "CLI",
             Self::Action => "action",
             Self::Pinned => "pinned",
+            Self::Player => "player",
         };
         f.write_str(text)
     }
@@ -214,6 +227,10 @@ impl Default for Machine {
             switch_keys: false,
             toast: None,
             shown_toasts: Vec::new(),
+            music: false,
+            press: None,
+            let_go: false,
+            astray: false,
         }
     }
 }
@@ -311,7 +328,7 @@ impl State {
     }
 
     /// The pointer goes back to the wheel centre; leftover motion does not launch.
-    fn recentre(&mut self, at: Stamp) {
+    pub(crate) fn recentre(&mut self, at: Stamp) {
         if !self.m.moved {
             return;
         }
@@ -397,7 +414,9 @@ impl State {
 
         // The menu has the keys now: a pinned field's search waits until it closes.
         self.search_reset();
+        self.player.opening += 1;
         self.m = Machine {
+            music: menu.centre == haven_api::MenuCentre::Music,
             mode: if hold {
                 MenuMode::Hold
             } else {
@@ -538,6 +557,15 @@ impl State {
         // The speed applies to every source (cursor, raw and edge-rule deltas alike).
         let k = k * self.config.tuning.pointer_speed;
         self.m.p = self.m.p + Vector::new(d.delta.dx * k, d.delta.dy * k);
+        if self.m.press.is_some() {
+            // The hand is on the record: no item gets hot, wherever it goes.
+            self.turn_moved();
+            return;
+        }
+        if self.m.let_go || self.m.astray {
+            self.stray(d.at);
+            return;
+        }
         self.process_pointer(d.at);
     }
 
@@ -868,6 +896,13 @@ impl State {
             Key::WinTap => self.m.switch_keys = true,
             Key::Text(_) => self.m.switch_keys = false,
             _ => {}
+        }
+        // The first Esc with the hand on the record only lets go of it.
+        if self.m.press.is_some()
+            && matches!(&ev.key, Key::Code(c) if c.name == KeyName::Esc && !c.mods.is_combo())
+        {
+            self.drop_press();
+            return;
         }
         if !self.m.typing_ok {
             // Typing is off here, yet Esc still closes the wheel.

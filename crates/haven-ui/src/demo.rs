@@ -91,6 +91,7 @@ pub fn menu(id: &str, slots: Vec<SlotView>, scale: f32) -> MenuView {
         outer: None,
         slots,
         dim: None,
+        player: false,
     }
 }
 

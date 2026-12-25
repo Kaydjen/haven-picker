@@ -22,6 +22,7 @@ use haven_protocol::methods::method;
 use haven_protocol::rpc::{Id, RpcError};
 use haven_protocol::{
     ActionInvokeParams, MAX_LINE_BYTES, Manifest, PluginId, RequestKind, SearchQueryParams,
+    UiInputParams,
 };
 use serde_json::{Value, json};
 
@@ -193,6 +194,26 @@ impl Host {
             serde_json::to_value(params).unwrap_or_default(),
             p.deadlines().invoke,
         )
+    }
+
+    /// Sends `ui.input` for the hub surface; the handle comes back in `Response` / `Error`, as
+    /// for an invoke (same deadline, and the plugin may take the foreground).
+    pub fn hub_input(&self, id: &PluginId, params: &UiInputParams) -> Result<u64, Error> {
+        let p = self.get(id)?;
+        os::allow_set_foreground(p.pid);
+        p.request(
+            RequestKind::Invoke,
+            method::UI_INPUT,
+            serde_json::to_value(params).unwrap_or_default(),
+            p.deadlines().invoke,
+        )
+    }
+
+    /// Tells the plugin that the centre of the wheel came into view (`menu.opened`) or went
+    /// away (`menu.closed`).
+    pub fn hub_visible(&self, id: &PluginId, visible: bool) -> Result<(), Error> {
+        let name = if visible { method::MENU_OPENED } else { method::MENU_CLOSED };
+        self.get(id)?.notify(name, json!({ "surface": "hub" }))
     }
 
     /// Sends `search.query`. Rows arrive as `SearchItems` (`done` on the last); after the soft

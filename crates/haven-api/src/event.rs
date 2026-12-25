@@ -172,6 +172,17 @@ pub struct TimerFired {
     pub at: Stamp,
 }
 
+/// A button or the wheel of the mouse, for the player in the centre.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum HubMouse {
+    LeftDown,
+    LeftUp,
+    MiddleDown,
+    RightDown,
+    /// Wheel notches, up is positive.
+    Wheel { notches: f32 },
+}
+
 /// Everything platform adapters and UI threads post.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlatformEvent {
@@ -182,6 +193,9 @@ pub enum PlatformEvent {
     MouseClick(Stamp),
     /// Left or right mouse button pressed outside the panel while observing outside clicks (never swallowed).
     OutsideClick(Stamp),
+    /// The mouse for the player in the centre, while the mouse hook command is
+    /// `MouseHookCmd::Hub`.
+    HubMouse { input: HubMouse, at: Stamp },
     /// Mouse wheel over the result list, in lines (positive = down).
     ListScroll { lines: i32, at: Stamp },
     /// A pinned field's window.
@@ -224,6 +238,7 @@ impl PlatformEvent {
             | Self::MouseClick(at)
             | Self::OutsideClick(at)
             | Self::ListScroll { at, .. }
+            | Self::HubMouse { at, .. }
             | Self::Pinned { at, .. }
             | Self::Env { at, .. }
             | Self::Tray { at, .. }

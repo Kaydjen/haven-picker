@@ -6,7 +6,7 @@
 
 use std::fmt::Write;
 
-use haven_api::{ActionSpec, Config, Issue, IssueKind, Os, Scope, Severity};
+use haven_api::{ActionSpec, Config, Issue, IssueKind, MenuCentre, Os, Scope, Severity};
 use haven_config::{STARTER_CONFIG_TOML, builtin_default, parse};
 
 /// A menu `main` with `n` plain slots (`s0`, `s1`, ...) followed by `extra` raw TOML.
@@ -729,4 +729,40 @@ fn app_hook_hotkeys_parses_on_off_and_rejects_invalid() {
             .any(|i| i.kind == IssueKind::Type && i.path == "apps.game.exe.hook_hotkeys"),
         "{issues:?}"
     );
+}
+
+#[test]
+fn the_centre_of_a_menu_is_empty_unless_it_says_music() {
+    let centre = |line: &str| {
+        let (cfg, issues) = ok(&menu_with(4, &format!("[menus.other]\n{line}\n")));
+        assert!(issues.iter().all(|i| i.kind != IssueKind::UnknownKey), "{issues:?}");
+        cfg.menus["other"].centre
+    };
+    assert_eq!(centre(""), MenuCentre::Empty);
+    assert_eq!(centre("centre = \"empty\""), MenuCentre::Empty);
+    assert_eq!(centre("centre = \"music\""), MenuCentre::Music);
+    assert_eq!(centre("center = \"music\""), MenuCentre::Music);
+}
+
+#[test]
+fn a_wrong_centre_is_reported_like_a_wrong_position() {
+    for line in ["centre = \"clock\"", "centre = 1", "center = \"clock\"", "centre = \"music\"\ncenter = \"music\""] {
+        let issues = rejected(&format!("[menus.main]\n{line}\n"));
+        assert_eq!(kinds(&issues), [IssueKind::Type], "{line}");
+        assert!(issues[0].path.starts_with("menus.main"), "{line}: {issues:?}");
+    }
+}
+
+#[test]
+fn a_smaller_wheel_has_no_centre_of_its_own() {
+    let extra = "[[menus.main.slots]]\nid = \"more\"\n[menus.main.slots.action]\ntype = \"submenu\"\n\
+                 centre = \"music\"\nitems = [{ id = \"a\", action = { type = \"builtin\", name = \"back\" } }]\n";
+    let (_, issues) = ok(&menu_with(4, extra));
+    let unknown: Vec<&str> = issues
+        .iter()
+        .filter(|i| i.kind == IssueKind::UnknownKey)
+        .map(|i| i.path.as_str())
+        .collect();
+    assert_eq!(unknown.len(), 1, "{issues:?}");
+    assert!(unknown[0].ends_with("action.centre"), "{issues:?}");
 }

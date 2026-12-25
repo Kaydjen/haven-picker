@@ -24,6 +24,9 @@ pub use methods::{
     ActionInvokeParams, InitializeParams, InitializeResult, InvokeContext, SearchDone,
     SearchItem, SearchQueryParams, SearchResultParams,
 };
+pub use reserved::{
+    HubInput, ImageRef, Surface, UiContent, UiInput, UiInputParams, UiInputResult, UiUpdate,
+};
 pub use rpc::{Id, Message, Notification, ParseError, Request, Response, RpcError};
 
 /// Version of the wire protocol spoken by this build (`initialize` handshake guard).

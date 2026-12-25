@@ -3,7 +3,7 @@
 use std::sync::PoisonError;
 use std::time::Instant;
 
-use haven_api::{MonitorId, PlatformEvent, Point, UiEvent};
+use haven_api::{HubMouse, MonitorId, PlatformEvent, Point, UiEvent};
 use smithay_client_toolkit::delegate_pointer;
 use smithay_client_toolkit::reexports::client::protocol::wl_pointer::WlPointer;
 use smithay_client_toolkit::reexports::client::protocol::wl_surface::WlSurface;
@@ -15,16 +15,14 @@ use smithay_client_toolkit::shell::WaylandSurface;
 
 use super::State;
 use crate::claims::MouseMode;
+use crate::hubmouse::{HubButtons, LEFT, Report};
 use crate::panel::{At, EDGE_SCROLL, HitRegion, Modifiers, Out, Panel, Shape, keep_inside};
 use crate::scene::PANEL;
-
-/// `BTN_LEFT` and `BTN_RIGHT`.
-const LEFT: u32 = 0x110;
-const RIGHT: u32 = 0x111;
 
 #[derive(Default)]
 pub(super) struct Mouse {
     pub panel: Panel,
+    pub hub: HubButtons,
     /// The cursor last asked for; unknown after the pointer enters a surface.
     pub shape: Option<Shape>,
     /// The scrolling of a held text selection is running.
@@ -131,6 +129,18 @@ impl State {
         }
     }
 
+    fn post_hub(&mut self, input: HubMouse) {
+        let at = self.events.now();
+        self.post(PlatformEvent::HubMouse { input, at });
+    }
+
+    /// Ends a press on the player, if one is owed its release.
+    pub(super) fn end_hub_press(&mut self) {
+        if let Some(input) = self.mouse.hub.end() {
+            self.post_hub(input);
+        }
+    }
+
     fn post_ui(&mut self, event: UiEvent) {
         let at = self.events.now();
         self.post(PlatformEvent::Ui { event, at });
@@ -228,12 +238,11 @@ impl State {
             self.post_ui(UiEvent::CardDismissed { card });
         }
         let at = self.events.now();
-        match self.input.claims.mouse {
-            MouseMode::Armed if button == LEFT => self.post(PlatformEvent::MouseClick(at)),
-            MouseMode::Observe if button == LEFT || button == RIGHT => {
-                self.post(PlatformEvent::OutsideClick(at));
-            }
-            _ => {}
+        match self.mouse.hub.press(self.input.claims.mouse, button) {
+            Some(Report::Click) => self.post(PlatformEvent::MouseClick(at)),
+            Some(Report::Outside) => self.post(PlatformEvent::OutsideClick(at)),
+            Some(Report::Hub(input)) => self.post(PlatformEvent::HubMouse { input, at }),
+            None => {}
         }
     }
 }
@@ -247,6 +256,17 @@ impl PointerHandler for State {
         events: &[PointerEvent],
     ) {
         for event in events {
+            // Before anything looks at the surface: the release of a press on the player counts
+            // wherever it comes, and after a leave with the button held none comes.
+            // A new left press also ends an earlier one whose release never came.
+            if matches!(
+                event.kind,
+                PointerEventKind::Press { button: LEFT, .. }
+                    | PointerEventKind::Release { button: LEFT, .. }
+                    | PointerEventKind::Leave { .. }
+            ) {
+                self.end_hub_press();
+            }
             if self.pin_pointer(event) {
                 continue;
             }
@@ -310,6 +330,21 @@ impl PointerHandler for State {
                         vertical.absolute,
                     );
                     self.act(out);
+                }
+                PointerEventKind::Axis { vertical, .. }
+                    if self.input.claims.mouse == MouseMode::Hub =>
+                {
+                    let input = self.mouse.hub.wheel(
+                        vertical.value120,
+                        vertical.discrete,
+                        vertical.absolute,
+                    );
+                    if let Some(input) = input {
+                        self.post_hub(input);
+                    }
+                    if vertical.stop {
+                        self.mouse.hub.drop_wheel();
+                    }
                 }
                 _ => {}
             }

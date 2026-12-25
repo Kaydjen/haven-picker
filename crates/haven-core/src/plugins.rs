@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use haven_api::{
-    DimKind, LogLevel, PluginId, RequestId, SearchId, Stamp, ToastKind, TrayLevel, Value,
+    DimKind, LogLevel, MUSIC_PLUGIN, PluginId, RequestId, SearchId, Stamp, ToastKind, TrayLevel, Value,
 };
 
 use haven_protocol::DeadlineOverrides;
@@ -87,6 +87,8 @@ pub(crate) enum InFlight {
     Invoke,
     Activate,
     Search(SearchId),
+    /// A `ui.input`, from this opening of a menu. It fails into the log only.
+    Hub(u64),
 }
 
 #[derive(Debug)]
@@ -256,7 +258,7 @@ impl State {
             .or_insert_with(PluginSup::new)
     }
 
-    fn config_disabled(&self, id: &PluginId) -> bool {
+    pub(crate) fn config_disabled(&self, id: &PluginId) -> bool {
         self.config
             .plugins
             .entries
@@ -306,8 +308,15 @@ impl State {
                 if disabled {
                     self.set_plugin_state(&id, PluginState::Disabled);
                 }
+                if id.as_str() == MUSIC_PLUGIN {
+                    self.sync_music_plugin();
+                }
             }
+            // The player's plugin starts only for a menu that shows it.
+            PluginFact::Prestart if id.as_str() == MUSIC_PLUGIN && !self.player.wanted => {}
             PluginFact::Prestart => self.ensure_started(&id),
+            PluginFact::HubUpdate(content) => self.hub_update(&id, at, *content),
+            PluginFact::HubClose { req } => self.hub_close(&id, req),
             PluginFact::Ready => self.on_ready(&id),
             PluginFact::Exited { code } => self.on_exited(&id, code, at),
             PluginFact::Response { req } => self.on_response(&id, req),
@@ -321,7 +330,7 @@ impl State {
         }
     }
 
-    fn ensure_started(&mut self, id: &PluginId) {
+    pub(crate) fn ensure_started(&mut self, id: &PluginId) {
         let Some(sup) = self.plugins.map.get(id) else {
             return;
         };
@@ -413,7 +422,7 @@ impl State {
         };
         if matches!(
             sup.inflight.get(&req),
-            Some(InFlight::Invoke | InFlight::Activate)
+            Some(InFlight::Invoke | InFlight::Activate | InFlight::Hub(_))
         ) {
             sup.inflight.remove(&req);
             self.cancel_timer(&TimerKind::RequestDeadline(req));
@@ -434,6 +443,9 @@ impl State {
         self.cancel_timer(&TimerKind::SearchSoft(req));
         match kind {
             InFlight::Search(search) => self.search_plugin_done(id, search),
+            InFlight::Hub(_) => {
+                self.log(LogLevel::Warn, "plugin", format!("{id}: ui.input failed: {msg}"));
+            }
             InFlight::Invoke | InFlight::Activate => {
                 let origin = self.req_origins.remove(&req);
                 let text = match &origin {
@@ -485,6 +497,11 @@ impl State {
                 let grace = self.sup(id).deadlines.kill_grace_ms;
                 self.set_timer(TimerKind::RequestGrace(req), grace);
             }
+            InFlight::Hub(_) => {
+                self.log(LogLevel::Warn, "plugin", format!("{id}: ui.input got no answer"));
+                let grace = self.sup(id).deadlines.kill_grace_ms;
+                self.set_timer(TimerKind::RequestGrace(req), grace);
+            }
         }
     }
 
@@ -519,6 +536,9 @@ impl State {
                     );
                 }
                 InFlight::Search(search) => self.search_plugin_done(id, search),
+                InFlight::Hub(_) => {
+                    self.log(LogLevel::Warn, "plugin", format!("{id} {why}; ui.input was lost"));
+                }
             }
         }
         self.search_plugin_crashed(id);
@@ -660,6 +680,10 @@ impl State {
             PluginCall::Invoke { .. } => InFlight::Invoke,
             PluginCall::Activate { .. } => InFlight::Activate,
             PluginCall::Search { search, .. } => InFlight::Search(*search),
+            // `HubShown` is a notification and is not sent through here.
+            PluginCall::HubInput { .. } | PluginCall::HubShown(_) => {
+                InFlight::Hub(self.player.opening)
+            }
         };
         let timer = match kind {
             InFlight::Search(_) => TimerKind::SearchSoft(req),
@@ -834,13 +858,7 @@ impl State {
             let disabled = self.config_disabled(&id);
             let state = self.plugin_state(&id);
             if disabled && state != Some(PluginState::Disabled) {
-                self.drop_inflight(&id, "was disabled");
-                self.fail_queue(&id, "was disabled");
-                self.cancel_timer(&TimerKind::PluginBackoff(id.clone()));
-                if self.sup(&id).spawned {
-                    self.kill(&id);
-                }
-                self.sup(&id).spawned = false;
+                self.stop_plugin(&id, "was disabled");
                 self.set_plugin_state(&id, PluginState::Disabled);
             } else if !disabled && state == Some(PluginState::Disabled) {
                 let sup = self.sup(&id);
@@ -849,6 +867,21 @@ impl State {
                 self.set_plugin_state(&id, PluginState::NotSpawned);
             }
         }
+    }
+
+    /// Ends the process, if any, and forgets what waited for it; it may be started again.
+    pub(crate) fn stop_plugin(&mut self, id: &PluginId, why: &str) {
+        if !self.plugins.map.contains_key(id) {
+            return;
+        }
+        self.drop_inflight(id, why);
+        self.fail_queue(id, why);
+        self.cancel_timer(&TimerKind::PluginBackoff(id.clone()));
+        if self.sup(id).spawned {
+            self.kill(id);
+        }
+        self.sup(id).spawned = false;
+        self.set_plugin_state(id, PluginState::NotSpawned);
     }
 
     /// A configuration reload gives plugins that crashed too often a fresh start.

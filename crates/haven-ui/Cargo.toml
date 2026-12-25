@@ -15,12 +15,19 @@ tiny-skia = "0.11.4"
 fontdue = "0.9.5"
 resvg = { version = "0.45.1", default-features = false }
 png = "0.17.16"
+# covers of the music player (versions already in the lock file)
+zune-jpeg = "0.5"
+image-webp = "0.2"
+base64 = "0.22"
 slint = { version = "1.19.1", default-features = false, features = [
     "std",
     "compat-1-2",
     "renderer-software",
     "software-renderer-systemfonts",
 ] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [build-dependencies]
 slint-build = "1.19.1"

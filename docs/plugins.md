@@ -5,11 +5,11 @@ few basic actions. Everything else (translating text, searching, showing a card)
 plugins. This guide is enough to write one without reading haven's source.
 
 Reference code: `crates/haven-protocol` (protocol and manifest), `haven-host` (process host),
-`haven-plugin-sdk` (Rust SDK), `plugins/demo` (an example using every call). Features the manifest
+`haven-plugin-sdk` (Rust SDK), `plugins/demo` (an example using every `host.*` call). Features the manifest
 accepts but the application does not act on yet are marked **not supported yet**.
 
-Contents: 1 Kinds - 2 Quick start - 3 plugin.toml - 4 Protocol v0 - 5 Host API - 6 Reserved -
-7 Other languages - 8 Porting a tray app - 9 Troubleshooting
+Contents: 1 Kinds - 2 Quick start - 3 plugin.toml - 4 Protocol v0 - 5 Host API (5.5 the centre
+of the wheel) - 6 Reserved - 7 Other languages - 8 Porting a tray app - 9 Troubleshooting
 
 ---
 
@@ -249,7 +249,7 @@ Unknown keys are ignored. The settings the user gives live in `config.toml` unde
 | `keyword` | string | none | Search scope word: `"d "` + text searches only this plugin (Tab in search scopes it too). |
 | `prestart` | bool | `true` if `[search]` exists, else `false` | Start shortly after haven starts. Lazy plugins start on first use (an action waits for the start, up to 10 s). Only `rpc` plugins are started. |
 | `keep_open_on_blur` | bool | `false` | Keep the unpinned search panel open (unfocused, without keyboard capture) when clicking outside or switching windows. Overridable per plugin under `[plugins.<id>]` in `config.toml`. |
-| `capabilities` | list of strings | `[]` | Host API groups you ask for (section 5). All of them are granted; the user cannot restrict them yet. `initialize.capabilities_granted` lists them. Valid: `toast open clipboard selection paste perform menu card log`. An unknown name makes the manifest invalid. |
+| `capabilities` | list of strings | `[]` | Host API groups you ask for (section 5). All of them are granted; the user cannot restrict them yet. `initialize.capabilities_granted` lists them. Valid: `toast open clipboard selection paste perform menu card log hub`. An unknown name makes the manifest invalid. |
 
 `[rpc]` (rpc plugins only):
 
@@ -401,7 +401,8 @@ Result (must carry the same `protocol_version`):
 ```
 
 `capabilities` here lists what you **offer** (`"actions"`, `"search"`), not what you may call.
-`subscriptions` and `surfaces` are reserved (section 6); send empty lists or omit them.
+`subscriptions` is reserved (section 6); send an empty list or omit it. `surfaces` is `["hub"]`
+for a plugin that handles the input of the centre of the wheel (5.5), else empty or omitted.
 
 If you answer with an error, a malformed result or another `protocol_version`, the plugin is
 killed and marked failed with that reason.
@@ -610,7 +611,8 @@ to a cancelled request, a response with an id the host does not know.
 
 The plugin calls the host with `host.*` methods. Each belongs to a capability that must be in
 your manifest `capabilities` **and** allowed by the user; otherwise the reply is a `-32601` error
-("capability ... is not granted"). `ui.update` and `ui.input` are reserved: they answer `-32601`.
+("capability ... is not granted"). The methods of the centre of the wheel, `ui.update` and
+`ui.input`, are in 5.5.
 
 Send them as **requests** (with an `id`) when you want the answer or the confirmation. Send them
 as **notifications** (no `id`) for fire-and-forget; then no reply and no error ever comes back.
@@ -690,6 +692,71 @@ window. Rules:
 - Do not try tricks (synthetic Alt presses, minimising others). They break the user's focus.
 - On Linux the call does nothing: the compositor decides which window comes to the front.
 
+### 5.5 The centre of the wheel (`hub`)
+
+A menu with `centre = "music"` shows a player in the middle of its wheel. The bundled plugin
+`music` fills it: it is the only plugin whose content is drawn there, and it runs only while some
+usable menu has that line and `[plugins.music] enabled` is not `false`. The player is visible in
+that menu's top wheel, not in a nested wheel and not over a full screen game where haven does not
+draw. It takes the mouse only after a tap: while the hotkey is held it is just seen.
+
+**Content: `ui.update`** (plugin to core, capability `hub`), usually a notification:
+
+```json
+{"jsonrpc":"2.0","method":"ui.update","params":{"surface":"hub","content":{
+  "track":"spotify/42","title":"Song","subtitle":"Artist","state":"playing",
+  "position_ms":1500,"length_ms":215000,"rate":1.0,"can_seek":true,"volume":0.6,
+  "hint":"Click: pause","image":{"file":"C:/covers/42.png"}}}}
+```
+
+| Field | Meaning |
+|---|---|
+| `track` | Id of the track, up to 256 characters. Without it (or empty) there is nothing to show. |
+| `title`, `subtitle` | Title and artist. Cut at 200 characters. |
+| `state` | `"playing"` or `"paused"`. |
+| `position_ms`, `length_ms` | Position when you send it, and the length. haven counts on from there by itself: send again when something changes, not to move the time. |
+| `rate` | Playback speed, `1` (default) is normal. |
+| `can_seek` | `true` if the track can be moved in. Default `false`: the record cannot be turned. |
+| `volume` | `0` to `1`. |
+| `hint` | Short text naming what the mouse buttons do. |
+| `image` | `{"file": path}` or `{"bytes": base64 of an encoded image}`, at most 512 KiB of base64. |
+
+Each update replaces the whole content, so send every field each time. Updates that come faster
+than every 50 ms are merged and the newest wins. Numbers that are negative or not finite are
+ignored, a position past the length is cut to it, a too large image is left out, and a content
+with a too long `track` is not taken. The other fields of `content` are not used here. haven
+drops the content when the plugin stops, and takes none before `initialized`.
+
+**Input: `ui.input`** (core to plugin) is a request:
+
+```json
+{"jsonrpc":"2.0","id":7,"method":"ui.input","params":{"surface":"hub","kind":"seek",
+  "track":"spotify/42","position_ms":90000}}
+{"jsonrpc":"2.0","id":7,"result":{"close":false}}
+```
+
+| `kind` | When | Extra |
+|---|---|---|
+| `click` | Left button released in the centre without turning the record. | |
+| `right`, `middle` | The other buttons, pressed in the centre. | |
+| `wheel` | The mouse wheel over the centre. | `delta` in notches, up is positive. |
+| `seek` | The record was turned by hand and released. | `track`, `position_ms` |
+| `next`, `previous` | It was turned past the end or the start of the track. | |
+
+What `click`, `right`, `middle` and `wheel` do is up to the plugin and its settings. Answer
+`{"close": true}` to close the menu, for example after bringing the player to the front; `{}` or
+`{"close": false}` leaves it open. The menu never waits for the answer. An error or a missing
+answer (the `action.invoke` deadline, 4.6) is only logged. As before an action, haven gives your
+process the right to take the foreground (5.4).
+
+**Visibility.** The plugin gets the notification `menu.opened` with `{"surface":"hub"}` when the
+centre comes into view and `menu.closed` with the same params when it goes away. Nothing has to
+be listed in `subscriptions`. Use them to rest while nobody looks.
+
+In the Rust SDK: `ctx.hub_update(&content)`, `Plugin::on_hub_input` and
+`Plugin::on_hub_shown`. The last two run on one thread of their own, in the order the messages
+came.
+
 ---
 
 ## 6. Reserved for later (do not rely on these)
@@ -697,15 +764,13 @@ window. Rules:
 Names are fixed, but v0 does not implement them. Send nothing from this list and expect nothing:
 
 - **Subscriptions.** `initialize` result `subscriptions` could list `menu.opened`, `slot.hover`,
-  `slot.selected`, `menu.closed`. The core never sends these events in v0.
-- **Surfaces: `ui.update`** (plugin to core), with `surface` = `slot:<id>`, `hub`, `panel.top`,
-  `panel.bottom` or `panel.side` and `content` = `{image{file|bytes}, title, subtitle, progress,
-  state, label, icon, inputs}`. Requests get `-32601`.
-- **Hub inputs: `ui.input`** (core to plugin) with `kind` = `click`, `wheel`, `middle`, `right`
-  and an optional `delta`. Never sent in v0.
+  `slot.selected`, `menu.closed`. The core sends none of these events for a subscription; only a
+  plugin that owns the centre of the wheel hears `menu.opened` / `menu.closed` about it (5.5).
+- **Other surfaces of `ui.update`**: `slot:<id>`, `panel.top`, `panel.bottom` and `panel.side`.
+  Requests get `-32601`, and no `ui.input` comes from them.
 
-A plugin that needs a visible state today draws its own window or uses `host.card.show` /
-`host.toast`.
+A plugin that needs a visible state of its own today draws its own window or uses
+`host.card.show` / `host.toast`.
 
 ---
 

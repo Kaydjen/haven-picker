@@ -10,10 +10,11 @@ use std::sync::Arc;
 use haven_api::{ActionSpec, PluginId, RequestId, RowAction, SearchId, SearchRow};
 use haven_config::io::ConfigDirs;
 use haven_core::search::PLUGIN_ROW_CAP;
-use haven_core::{PluginCall, PluginFact, PluginSearchItem};
+use haven_core::{HubCommand, PluginCall, PluginFact, PluginSearchItem};
 use haven_host::{
     Deadlines, Host, HostError, HostEvent, SpawnSpec, discover as discover_plugins,
 };
+use haven_protocol::{HubInput, Surface, UiInput, UiInputParams, UiInputResult};
 use haven_protocol::host_api::HostRequest;
 use haven_protocol::rpc::Id;
 use haven_protocol::{
@@ -73,6 +74,8 @@ type RowSpec = (Value, BTreeMap<String, Value>);
 enum Tracked {
     Invoke(RequestId),
     Search(RequestId, u64),
+    /// A `ui.input` for the centre.
+    Hub(RequestId),
 }
 
 /// What the owner does after the bridge looked at a host event.
@@ -331,6 +334,17 @@ impl Bridge {
                     Err(e) => CallOut::Failed(e.to_string()),
                 }
             }
+            PluginCall::HubShown(visible) => match self.host.hub_visible(&hid, visible) {
+                Ok(()) => CallOut::Sent,
+                Err(e) => CallOut::Failed(e.to_string()),
+            },
+            PluginCall::HubInput { input } => match self.host.hub_input(&hid, &hub_params(input)) {
+                Ok(h) => {
+                    self.handles.insert(h, (plugin.to_string(), Tracked::Hub(req)));
+                    CallOut::Sent
+                }
+                Err(e) => CallOut::Failed(e.to_string()),
+            },
             PluginCall::Activate { search, item, action } => {
                 let row = self
                     .row_actions
@@ -371,7 +385,7 @@ impl Bridge {
 
     pub fn cancel(&mut self, plugin: &PluginId, req: RequestId) {
         let handle = self.handles.iter().find_map(|(h, (_, t))| match t {
-            Tracked::Invoke(r) | Tracked::Search(r, _) if *r == req => Some(*h),
+            Tracked::Invoke(r) | Tracked::Search(r, _) | Tracked::Hub(r) if *r == req => Some(*h),
             _ => None,
         });
         if let Some(h) = handle {
@@ -401,13 +415,21 @@ impl Bridge {
                 self.handles.retain(|_, (p, _)| *p != pid);
                 vec![Out::Fact(PluginFact::Exited { code })]
             }
-            HostEvent::Response { request, kind, .. } => {
-                match (self.handles.remove(&request).map(|(_, t)| t), kind) {
-                    (Some(Tracked::Invoke(req)), _) => {
-                        vec![Out::Fact(PluginFact::Response { req })]
+            HostEvent::Response { request, result, .. } => {
+                match self.handles.remove(&request).map(|(_, t)| t) {
+                    Some(Tracked::Invoke(req)) => vec![Out::Fact(PluginFact::Response { req })],
+                    Some(Tracked::Hub(req)) => {
+                        vec![Out::Fact(if asks_to_close(result) {
+                            PluginFact::HubClose { req }
+                        } else {
+                            PluginFact::Response { req }
+                        })]
                     }
                     _ => Vec::new(),
                 }
+            }
+            HostEvent::HubUpdate { content } => {
+                vec![Out::Fact(PluginFact::HubUpdate(content))]
             }
             HostEvent::Error {
                 request,
@@ -430,7 +452,8 @@ impl Bridge {
 
     fn error(&mut self, request: u64, kind: &RequestKind, error: &HostError) -> Vec<Out> {
         let tracked = self.handles.remove(&request).map(|(_, t)| t);
-        let Some(Tracked::Invoke(req) | Tracked::Search(req, _)) = tracked else {
+        let Some(Tracked::Invoke(req) | Tracked::Search(req, _) | Tracked::Hub(req)) = tracked
+        else {
             if matches!(kind, RequestKind::Initialize) {
                 tracing::warn!(target: "plugin", "initialize failed: {error}");
             }
@@ -515,6 +538,36 @@ impl Bridge {
     }
 }
 
+/// The result of `ui.input` is optional: anything else than `close` is a plain answer.
+fn asks_to_close(result: Value) -> bool {
+    serde_json::from_value::<UiInputResult>(result).is_ok_and(|r| r.close)
+}
+
+/// The wire form of what the mouse did to the player.
+fn hub_params(input: HubCommand) -> UiInputParams {
+    let (kind, delta, seek) = match input {
+        HubCommand::Click => (HubInput::Click, None, None),
+        HubCommand::Right => (HubInput::Right, None, None),
+        HubCommand::Middle => (HubInput::Middle, None, None),
+        HubCommand::Wheel { notches } => (HubInput::Wheel, Some(notches), None),
+        HubCommand::Seek { track, position_ms } => {
+            (HubInput::Seek, None, Some((track, position_ms)))
+        }
+        HubCommand::Next => (HubInput::Next, None, None),
+        HubCommand::Previous => (HubInput::Previous, None, None),
+    };
+    let (track, position_ms) = seek.map_or((None, None), |(t, p)| (Some(t), Some(p)));
+    UiInputParams {
+        input: UiInput {
+            surface: Surface::Hub,
+            kind,
+            delta,
+        },
+        track,
+        position_ms,
+    }
+}
+
 /// Reply to a `host.*` call that needs no work.
 pub fn ok() -> Value {
     json!({ "ok": true })
@@ -531,7 +584,11 @@ fn source_plugins_dir(exe_dir: &Path) -> Option<PathBuf> {
 }
 
 const LAUNCHER_DIR: &str = "launcher";
-const BUNDLED_PLUGINS: &[&str] = &[LAUNCHER_DIR, haven_api::CALC_PLUGIN];
+const BUNDLED_PLUGINS: &[&str] = &[
+    LAUNCHER_DIR,
+    haven_api::CALC_PLUGIN,
+    haven_api::MUSIC_PLUGIN,
+];
 
 /// The plugins of the source tree other than the bundled ones (the demo ones) are for tests only.
 fn is_test_plugin(source: &Path, dir: &Path) -> bool {
@@ -908,5 +965,28 @@ mod late_rows_tests {
         r.batch(vec![loading("x", "X again", 1.0, "again")]);
         assert_eq!(r.titles(), ["X again"]);
         assert_eq!(r.enter(), "again");
+    }
+}
+
+#[cfg(test)]
+mod hub_tests {
+    use super::*;
+
+    #[test]
+    fn mouse_commands_and_their_answer_on_the_wire() {
+        let wire = |c| serde_json::to_value(hub_params(c)).expect("params");
+        assert_eq!(
+            wire(HubCommand::Seek { track: "t".into(), position_ms: 5 }),
+            json!({"surface": "hub", "kind": "seek", "track": "t", "position_ms": 5})
+        );
+        assert_eq!(
+            wire(HubCommand::Wheel { notches: -1.0 }),
+            json!({"surface": "hub", "kind": "wheel", "delta": -1.0})
+        );
+        assert_eq!(wire(HubCommand::Previous), json!({"surface": "hub", "kind": "previous"}));
+        assert!(asks_to_close(json!({"close": true})));
+        for plain in [json!(null), json!({}), json!({"close": false}), json!("done")] {
+            assert!(!asks_to_close(plain));
+        }
     }
 }

@@ -214,6 +214,16 @@ pub trait MouseHook: Send + Sync {
     fn attach(&self, sink: Arc<dyn Sink>);
     fn arm(&self) -> PlatformResult<()>;
     fn observe_outside(&self) -> PlatformResult<()>;
+    /// `MouseHookCmd::Hub`. A backend that cannot report `HubMouse` keeps what it did without a
+    /// player: it arms when `armed`, else disarms.
+    fn arm_hub(&self, armed: bool) -> PlatformResult<()> {
+        if armed {
+            self.arm()
+        } else {
+            self.disarm();
+            Ok(())
+        }
+    }
     fn disarm(&self);
 }
 

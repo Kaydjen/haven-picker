@@ -10,6 +10,7 @@ use crate::field::{FieldId, FieldView, PinnedView};
 use crate::geom::{MonitorInfo, Point};
 use crate::ids::{MenuId, RequestId, SlotId};
 use crate::payload::ToastKind;
+use crate::player::PlayerView;
 use crate::theme::ThemeConfig;
 
 /// Menu machine state as the renderer cares about it.
@@ -81,6 +82,9 @@ pub struct MenuView {
     pub slots: Vec<SlotView>,
     /// Menu is dimmed as a whole (it cannot be opened).
     pub dim: Option<Dim>,
+    /// The centre may show the music player: the window needs room for its plate.
+    #[serde(default)]
+    pub player: bool,
 }
 
 /// A parent wheel kept as a faded trail behind the active one.
@@ -216,6 +220,9 @@ pub struct DynView {
     /// virtual-desktop coordinates); `None` = lower middle of `monitor`.
     #[serde(default)]
     pub anchor: Option<Point>,
+    /// The music player in the centre of the wheel; `None` = the centre as usual.
+    #[serde(default)]
+    pub player: Option<PlayerView>,
 }
 
 /// One frame request. `menu` is the active wheel's static part (shared, cheap to clone).

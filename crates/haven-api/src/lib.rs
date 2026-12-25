@@ -14,6 +14,7 @@ pub mod keyfilter;
 pub mod os;
 pub mod payload;
 pub mod platform;
+pub mod player;
 pub mod theme;
 pub mod time;
 pub mod value;
@@ -21,12 +22,12 @@ pub mod view;
 
 pub use action::{ActionSpec, Builtin, IfRunning, RunAction, ShellKind, StdoutMode, WindowMode};
 pub use config::{
-    AppRule, CALC_PLUGIN, CONFIG_VERSION, Config, DEFAULT_DIRECT_HOTKEY, DIRECT_SEARCH_MENU, DEFAULT_LAUNCH_AT, DEFAULT_MAX_ROWS, HookHotkeysMode, LAUNCHER_PLUGIN, SearchConfig, ExclusiveMode, FixedPosition, MAX_SLOTS, MAX_SUBMENU_DEPTH,
-    MIN_SLOTS, Menu, PluginEntry, PluginsConfig, PointerMode, PointerSource, Position, SameHotkey,
+    AppRule, CALC_PLUGIN, MUSIC_PLUGIN, CONFIG_VERSION, Config, DEFAULT_DIRECT_HOTKEY, DIRECT_SEARCH_MENU, DEFAULT_LAUNCH_AT, DEFAULT_MAX_ROWS, HookHotkeysMode, LAUNCHER_PLUGIN, SearchConfig, ExclusiveMode, FixedPosition, MAX_SLOTS, MAX_SUBMENU_DEPTH,
+    MIN_SLOTS, Menu, MenuCentre, PluginEntry, PluginsConfig, PointerMode, PointerSource, Position, SameHotkey,
     Slot, Tuning, TypingMode,
 };
 pub use event::{
-    CliCommand, Completion, Component, Failure, PinnedEvent, PinnedMouse, PlatformEvent, Sink, TimerFired, TrayCommand,
+    CliCommand, Completion, Component, Failure, PinnedEvent, PinnedMouse, HubMouse, PlatformEvent, Sink, TimerFired, TrayCommand,
     UiEvent,
 };
 pub use field::{CursorCmd, FieldId, FieldPlace, FieldView, FieldsSnapshot, MouseHookCmd, PinnedCmd, PinnedField, PinnedView, TextView};
@@ -44,6 +45,7 @@ pub use payload::{
     BindingFailure, HookCmd, HotkeySet, Inject, InjectRequest, LogEntry, LogLevel, Origin,
     OverlayCmd, Placement, PointerCmd, RowAction, TimerSpec, Toast, ToastKind, TrayLevel, TrayStatus,
 };
+pub use player::{PlayerImage, PlayerLook, PlayerTrack, PlayerTurn, PlayerView, RecordLook, TurnAim};
 pub use platform::{
     Clipboard, CursorVisibility, MouseHook, Displays, EnvWatch, ExecutableFinder, Foreground, HotkeyHost,
     Injector, KeyCapture, Launcher, Overlay, PinnedRegions, PinnedWindows, PixelBuffer, PlatformError, PlatformInfo,

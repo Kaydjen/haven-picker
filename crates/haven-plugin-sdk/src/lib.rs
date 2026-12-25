@@ -16,6 +16,10 @@
 //! stderr, see [`Ctx::log`]); a dedicated thread reads stdin so `$/cancelRequest` reaches a
 //! busy handler; each `action.invoke` and `search.query` runs on its own thread; the process
 //! ends on `exit` or when stdin closes.
+//!
+//! A plugin of the player in the centre of the wheel (the `hub` surface) sends what to show
+//! with [`Ctx::hub_update`] and takes the mouse with [`Plugin::on_hub_input`]. Its hub handlers
+//! run one after another on one thread of their own, in the order the host sent them.
 
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
@@ -32,7 +36,8 @@ use haven_protocol::methods::{CancelParams, SettingsChangedParams, feature, meth
 use haven_protocol::rpc::{Id, Message, Notification, Request, Response, RpcError};
 use haven_protocol::{
     ActionInvokeParams, Capability, InitializeParams, InitializeResult, PROTOCOL_VERSION,
-    SearchDone, SearchItem, SearchQueryParams, SearchResultParams,
+    SearchDone, SearchItem, SearchQueryParams, SearchResultParams, Surface, UiContent,
+    UiInputParams, UiInputResult, UiUpdate,
 };
 use serde_json::{Value, json};
 
@@ -196,6 +201,12 @@ impl Ctx {
         .map(|v| str_of(&v, "clicked"))
     }
 
+    /// Replaces what the centre of the wheel shows (needs the `hub` capability). Without a
+    /// `track` there is nothing to show. Returns at once; the host answers nothing.
+    pub fn hub_update(&self, content: &UiContent) {
+        send(&hub_notification(content));
+    }
+
     /// Logs to stderr (the host keeps it in the plugin's log file). If the `log` capability was
     /// granted the line also goes to the host log.
     pub fn log(&self, level: LogLevel, message: &str) {
@@ -211,6 +222,15 @@ impl Ctx {
 fn toast_notification(text: &str, kind: ToastKind) -> Message {
     let req = HostRequest::Toast { text: text.to_owned(), kind };
     Message::Notification(Notification::new(req.method(), req.params()))
+}
+
+/// `ui.update` of the centre as a notification.
+fn hub_notification(content: &UiContent) -> Message {
+    let params = UiUpdate { surface: Surface::Hub, content: content.clone() };
+    Message::Notification(Notification::new(
+        method::UI_UPDATE,
+        serde_json::to_value(params).unwrap_or_default(),
+    ))
 }
 
 /// Logs one line to stderr without a [`Ctx`].
@@ -264,6 +284,14 @@ type SearchFn = dyn Fn(&Ctx, SearchQueryParams, &SearchSink, &CancelToken) -> Re
     + Send
     + Sync;
 type SettingsFn = dyn Fn(&Ctx, Value) + Send + Sync;
+type HubInputFn = dyn Fn(&Ctx, UiInputParams) -> Result<UiInputResult, RpcError> + Send + Sync;
+type HubShownFn = dyn Fn(&Ctx, bool) + Send + Sync;
+
+/// What waits for the hub thread.
+enum HubEvent {
+    Input(Id, UiInputParams),
+    Shown(bool),
+}
 
 /// Builder and run loop of a plugin.
 pub struct Plugin {
@@ -272,6 +300,8 @@ pub struct Plugin {
     on_invoke: Option<Arc<InvokeFn>>,
     on_search: Option<Arc<SearchFn>>,
     on_settings: Option<Arc<SettingsFn>>,
+    on_hub_input: Option<Arc<HubInputFn>>,
+    on_hub_shown: Option<Arc<HubShownFn>>,
 }
 
 impl Plugin {
@@ -282,6 +312,8 @@ impl Plugin {
             on_invoke: None,
             on_search: None,
             on_settings: None,
+            on_hub_input: None,
+            on_hub_shown: None,
         }
     }
 
@@ -330,6 +362,25 @@ impl Plugin {
         self
     }
 
+    /// Handles `ui.input` of the centre: a click, another button, the wheel or a finished
+    /// turn. Return `close: true` to close the menu. Announces the `hub` surface.
+    #[must_use]
+    pub fn on_hub_input(
+        mut self,
+        f: impl Fn(&Ctx, UiInputParams) -> Result<UiInputResult, RpcError> + Send + Sync + 'static,
+    ) -> Self {
+        self.on_hub_input = Some(Arc::new(f));
+        self
+    }
+
+    /// Told when the centre comes into view (`true`) and when it goes away, so that the plugin
+    /// can rest in between.
+    #[must_use]
+    pub fn on_hub_shown(mut self, f: impl Fn(&Ctx, bool) + Send + Sync + 'static) -> Self {
+        self.on_hub_shown = Some(Arc::new(f));
+        self
+    }
+
     /// Runs the loop until `exit` or end of stdin. Returns the process exit code.
     pub fn run(self) -> i32 {
         let ctx = Ctx(Arc::new(Inner {
@@ -339,6 +390,8 @@ impl Plugin {
             init: OnceLock::new(),
         }));
         let this = Arc::new(self);
+        let hub = (this.on_hub_input.is_some() || this.on_hub_shown.is_some())
+            .then(|| this.start_hub(&ctx));
         let stdin = io::stdin();
         for line in stdin.lock().lines() {
             let Ok(line) = line else { break };
@@ -351,9 +404,9 @@ impl Plugin {
                         let _ = tx.send(r.outcome);
                     }
                 }
-                Ok(Message::Request(r)) => this.on_request(&ctx, r),
+                Ok(Message::Request(r)) => this.on_request(&ctx, hub.as_ref(), r),
                 Ok(Message::Notification(n)) => {
-                    if !this.on_notification(&ctx, &n) {
+                    if !this.on_notification(&ctx, hub.as_ref(), &n) {
                         break;
                     }
                 }
@@ -368,7 +421,40 @@ impl Plugin {
         0
     }
 
-    fn on_request(self: &Arc<Self>, ctx: &Ctx, req: Request) {
+    /// The thread of the hub handlers: they may call the host, which the reading thread must
+    /// not wait for.
+    fn start_hub(self: &Arc<Self>, ctx: &Ctx) -> Sender<HubEvent> {
+        let (tx, rx) = mpsc::channel();
+        let (this, ctx) = (self.clone(), ctx.clone());
+        let spawned = thread::Builder::new().name("hub".to_owned()).spawn(move || {
+            for event in rx {
+                match event {
+                    HubEvent::Input(id, params) => {
+                        let outcome = match &this.on_hub_input {
+                            Some(f) => guarded(|| f(&ctx, params))
+                                .map(|r| serde_json::to_value(r).unwrap_or_default()),
+                            None => Err(RpcError::method_not_found("this plugin takes no input")),
+                        };
+                        send(&Message::Response(Response { id, outcome }));
+                    }
+                    HubEvent::Shown(shown) => {
+                        if let Some(f) = &this.on_hub_shown {
+                            let _ = guarded(|| {
+                                f(&ctx, shown);
+                                Ok(())
+                            });
+                        }
+                    }
+                }
+            }
+        });
+        if let Err(e) = spawned {
+            log_stderr(LogLevel::Error, &format!("cannot start the hub thread: {e}"));
+        }
+        tx
+    }
+
+    fn on_request(self: &Arc<Self>, ctx: &Ctx, hub: Option<&Sender<HubEvent>>, req: Request) {
         let Request { id, method: name, params } = req;
         match name.as_str() {
             method::INITIALIZE => {
@@ -411,6 +497,18 @@ impl Plugin {
                     send(&Message::Response(Response { id, outcome }));
                 });
             }
+            method::UI_INPUT => {
+                let Some(hub) = hub else {
+                    return reply_err(id, RpcError::method_not_found("this plugin takes no input"));
+                };
+                let args = match serde_json::from_value::<UiInputParams>(params) {
+                    Ok(a) => a,
+                    Err(e) => return reply_err(id, RpcError::invalid_params(e.to_string())),
+                };
+                if hub.send(HubEvent::Input(id.clone(), args)).is_err() {
+                    reply_err(id, RpcError::internal("the hub thread is gone"));
+                }
+            }
             other => reply_err(id, RpcError::method_not_found(format!("unknown method {other}"))),
         }
     }
@@ -440,13 +538,18 @@ impl Plugin {
             name: self.name.clone(),
             capabilities,
             subscriptions: Vec::new(),
-            surfaces: Vec::new(),
+            surfaces: self.on_hub_input.iter().map(|_| Surface::Hub.into()).collect(),
         })
         .unwrap_or_default())
     }
 
     /// Returns false to stop the loop.
-    fn on_notification(&self, ctx: &Ctx, n: &Notification) -> bool {
+    fn on_notification(
+        &self,
+        ctx: &Ctx,
+        hub: Option<&Sender<HubEvent>>,
+        n: &Notification,
+    ) -> bool {
         match n.method.as_str() {
             method::EXIT => return false,
             method::CANCEL => {
@@ -454,6 +557,11 @@ impl Plugin {
                     if let Some(t) = relock(ctx.0.tokens.lock()).get(&p.id) {
                         t.cancel();
                     }
+                }
+            }
+            method::MENU_OPENED | method::MENU_CLOSED => {
+                if let Some(hub) = hub {
+                    let _ = hub.send(HubEvent::Shown(n.method == method::MENU_OPENED));
                 }
             }
             method::SETTINGS_CHANGED => {
@@ -538,6 +646,17 @@ mod tests {
         };
         let parsed = parse_host_request(&n.method, &n.params).expect("parses");
         assert_eq!(parsed, HostRequest::Toast { text: "hi".into(), kind: ToastKind::Warn });
+    }
+
+    #[test]
+    fn a_hub_update_is_a_notification_with_the_hub_surface() {
+        let content = UiContent { track: Some("t".into()), ..UiContent::default() };
+        let Message::Notification(n) = hub_notification(&content) else {
+            panic!("an update must have no id");
+        };
+        assert_eq!(n.method, method::UI_UPDATE);
+        let update: UiUpdate = serde_json::from_value(n.params).expect("parses");
+        assert_eq!((update.surface, update.content), (Surface::Hub, content));
     }
 
     #[test]

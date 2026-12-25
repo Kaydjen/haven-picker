@@ -223,6 +223,7 @@ impl State {
         }
         self.m.hot = None;
         self.m.latch = false;
+        self.m.astray = false;
         self.m.settle_until = self.now.plus_ms(u64::from(self.config.tuning.settle_ms));
     }
 
@@ -240,7 +241,10 @@ impl State {
     /// Bare Ctrl.
     pub(crate) fn ctrl_tap(&mut self) {
         match self.m.mode {
-            MenuMode::Sticky if self.m.field_shown => self.enter_field_phase(),
+            // Where the player takes the click, Ctrl opens an empty field too.
+            MenuMode::Sticky if self.m.field_shown || self.player_shown() => {
+                self.enter_field_phase();
+            }
             MenuMode::Search => self.back_to_wheel_phase(),
             _ => {}
         }
@@ -248,6 +252,9 @@ impl State {
 
     /// A left click while the menu is open and the mouse hook is armed.
     pub(crate) fn on_mouse_click(&mut self) {
+        if self.click_player() {
+            return;
+        }
         if self.m.mode == MenuMode::Sticky && self.m.typing_ok && self.m.field_shown {
             self.enter_field_phase();
         }
@@ -690,7 +697,13 @@ impl State {
 
     /// Mouse hook and cursor follow the phase.
     pub(crate) fn sync_mouse(&mut self) {
-        let want = if self.m.typing_ok {
+        // With the pointer in the hole of a shown player (or the button held on it, or not back
+        // from a turn yet), the mouse is the player's.
+        let want = if self.player_shown() && (self.m.press.is_some() || self.on_record()) {
+            MouseHookCmd::Hub {
+                armed: self.m.typing_ok,
+            }
+        } else if self.m.typing_ok {
             match self.m.mode {
                 MenuMode::Sticky if self.m.kind == Kind::Wheel => MouseHookCmd::Arm,
                 MenuMode::Search if self.m.field_focused => MouseHookCmd::ObserveOutside,
