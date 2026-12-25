@@ -1,6 +1,6 @@
 //! One window for one instance: a second start hands its page to the first and ends.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -14,6 +14,9 @@ use interprocess::local_socket::{
 /// How long a running window gets to answer before it counts as hung.
 const ANSWER: Duration = Duration::from_secs(2);
 const MAX_PAGE_BYTES: u64 = 64;
+
+/// Sent in place of a page: the window is asked to close. Not the name of a page.
+pub const CLOSE: &str = "close-window";
 
 fn name(socket: &str) -> std::io::Result<Name<'_>> {
     socket.to_ns_name::<GenericNamespaced>()
@@ -73,6 +76,31 @@ fn tell(socket: &str, page: &str) -> bool {
                 Ok(reply)
             };
             let _ = done.send(ask().is_ok_and(|reply| reply.trim() == "ok"));
+        });
+    asked.is_ok() && answer.recv_timeout(ANSWER).unwrap_or(false)
+}
+
+/// Asks the window of `socket` to close. `true` only when it is certain that no window is there;
+/// after asking one, call again to see whether it has gone.
+pub fn close(socket: &str) -> bool {
+    let (done, answer) = mpsc::channel();
+    let socket = socket.to_owned();
+    let asked = thread::Builder::new()
+        .name("settings-close".into())
+        .spawn(move || {
+            let gone = match name(&socket).and_then(Stream::connect) {
+                Ok(stream) => {
+                    let _ = (&stream).write_all(format!("{CLOSE}\n").as_bytes());
+                    let mut reply = String::new();
+                    let _ = BufReader::new((&stream).take(MAX_PAGE_BYTES)).read_line(&mut reply);
+                    false
+                }
+                Err(e) => matches!(
+                    e.kind(),
+                    ErrorKind::NotFound | ErrorKind::ConnectionRefused
+                ),
+            };
+            let _ = done.send(gone);
         });
     asked.is_ok() && answer.recv_timeout(ANSWER).unwrap_or(false)
 }
@@ -148,7 +176,10 @@ mod tests {
         assert_eq!(asked.recv_timeout(ANSWER).unwrap(), "look");
         assert!(matches!(claim(&socket, ""), Claim::Told));
         assert_eq!(asked.recv_timeout(ANSWER).unwrap(), "");
+        assert!(!close(&socket), "the window is still there");
+        assert_eq!(asked.recv_timeout(ANSWER).unwrap(), CLOSE);
         drop(server);
+        assert!(close(&socket), "no window");
         assert!(matches!(claim(&socket, ""), Claim::Window(Some(_))));
     }
 }

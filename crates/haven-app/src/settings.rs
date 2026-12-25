@@ -238,11 +238,32 @@ impl haven_settings::Host for PipeHost {
         // Without a running haven no hotkey is in the way.
         let _ = self.ask(&Request::PauseHotkeys { seconds });
     }
+
+    fn play_line(&self) -> Option<String> {
+        #[cfg(target_os = "linux")]
+        let exe = crate::guard_linux::own_exe().ok()?;
+        #[cfg(not(target_os = "linux"))]
+        let exe = std::env::current_exe().ok()?;
+        Some(steam_line(&exe))
+    }
+}
+
+/// The launch options that run a game of Steam through `haven play`.
+fn steam_line(exe: &Path) -> String {
+    format!("\"{}\" play %command%", exe.display())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_line_for_steam_keeps_a_path_with_spaces_in_one_piece() {
+        assert_eq!(
+            steam_line(Path::new("/opt/my tools/haven")),
+            "\"/opt/my tools/haven\" play %command%"
+        );
+    }
 
     #[test]
     fn only_an_early_failure_counts_and_the_window_says_why() {

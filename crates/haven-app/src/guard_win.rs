@@ -26,7 +26,7 @@ pub struct Launch {
     pub timings: Timings,
 }
 
-fn guard_mutex_name(id: &InstanceId) -> String {
+pub(crate) fn guard_mutex_name(id: &InstanceId) -> String {
     format!("{}-guard", id.lock_name())
 }
 

@@ -205,12 +205,20 @@ pub const BEHAVIOUR: &[Group] = &[
         title: "Games and full screen",
         windows_only: false,
         section: "tuning",
-        settings: &[set(
-            "pause_in_fullscreen",
-            "Pause in games",
-            "While a program fills the whole screen, haven's hotkeys and menus are off. They return when you switch to another window. A game can still see that haven is running.",
-            Kind::Switch(false),
-        )],
+        settings: &[
+            set(
+                "pause_in_fullscreen",
+                "Pause in games",
+                "While a program fills the whole screen, haven's hotkeys and menus are off. They return when you switch to another window. A game can still see that haven is running.",
+                Kind::Switch(false),
+            ),
+            set(
+                "play_mode",
+                "Play mode",
+                "haven closes before a game starts and comes back after it. This works only for games that have the Steam line below, and is no guarantee against a ban.",
+                Kind::Switch(true),
+            ),
+        ],
     },
     Group {
         title: "Calmer motion",

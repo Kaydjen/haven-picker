@@ -185,6 +185,11 @@
 #   protection can see that. Keys and text that any program sends into a game can count
 #   as cheating there and can get the account banned.
 
+# play_mode = true
+#   For games started with "haven play" in front of their start command (see
+#   "haven play --help"): haven is closed while such a game runs and started again
+#   after it. Other games are not touched. false = haven stays open.
+
 # --------------------------------------------------------------------------------------
 #  [theme]  How the menus look
 #

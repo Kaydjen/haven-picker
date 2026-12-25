@@ -290,6 +290,28 @@ component Ctl inherits HorizontalLayout {
         }
     }
     if item.control == "hot": Recorder { item: root.item; }
+    if item.control == "copy": VerticalLayout {
+        alignment: center;
+        Button {
+            text: item.value;
+            accessible-label: item.value + ": " + item.label;
+            run => {
+                line.select-all();
+                line.copy();
+                line.clear-selection();
+                Act.send("copied", "", "");
+            }
+            line := TextInput {
+                x: -10px;
+                y: -10px;
+                width: 1px;
+                height: 1px;
+                visible: false;
+                enabled: false;
+                text: item.value2;
+            }
+        }
+    }
     if item.control == "button": VerticalLayout {
         alignment: center;
         Button {

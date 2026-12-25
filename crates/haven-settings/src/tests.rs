@@ -95,6 +95,10 @@ impl Host for Haven {
         Ok(())
     }
 
+    fn play_line(&self) -> Option<String> {
+        Some("\"/opt/haven\" play %command%".into())
+    }
+
     fn programs(&self) -> Vec<String> {
         vec!["game.exe".into(), "editor".into()]
     }
@@ -345,6 +349,34 @@ fn programs_are_added_set_and_removed() {
     assert!(!apps(&w).contains_key("editor"), "{}", w.file());
     // Nothing of the file as it was is lost.
     assert!(difference(FILE, &w.file()).0.is_empty(), "{}", w.file());
+}
+
+#[test]
+fn both_switches_for_games_are_written_and_the_steam_line_can_be_copied() {
+    let tuning = |w: &Window| parse(&w.file(), Os::Linux).unwrap().config.tuning;
+    let mut w = Window::open(FILE);
+    assert!(!tuning(&w).pause_in_fullscreen && tuning(&w).play_mode);
+    w.does("toggle", "tuning/pause_in_fullscreen", "1");
+    w.does("toggle", "tuning/play_mode", "0");
+    assert!(tuning(&w).pause_in_fullscreen && !tuning(&w).play_mode, "{}", w.file());
+    w.app.show(Page::Behaviour);
+    let items = w.view().items;
+    let at = items.iter().position(|i| i.id == "play-line").unwrap();
+    assert_eq!(items[at - 1].id, "tuning/play_mode");
+    assert_eq!(items[at].value2, "\"/opt/haven\" play %command%");
+    assert!(items[at].last && !items[at - 1].last);
+    for words in ["steam", "line for steam", "launch options"] {
+        w.does("search", "", words);
+        let items = w.view().items;
+        let row = items.iter().find(|i| i.id == "play-line").expect(words);
+        assert_eq!(row.group, "Behaviour");
+        assert_eq!(items.iter().filter(|i| i.last).count(), 1, "{words}");
+    }
+    w.does("jump", "play-line", "");
+    let view = w.view();
+    assert!(!view.searching && view.page == Page::Behaviour);
+    w.does("search", "", "dead_zone");
+    assert!(!w.view().items.iter().any(|i| i.id == "play-line"));
 }
 
 #[test]

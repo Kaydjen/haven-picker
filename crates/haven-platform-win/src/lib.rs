@@ -37,6 +37,8 @@ mod foreground;
 #[cfg(windows)]
 mod guard;
 #[cfg(windows)]
+mod job;
+#[cfg(windows)]
 mod host;
 #[cfg(windows)]
 mod hotkeys;
@@ -87,6 +89,8 @@ pub use finder::WinExeFinder;
 pub use foreground::WinForeground;
 #[cfg(windows)]
 pub use guard::{HUNG_EXIT_CODE, ProcessHandle, Vitals, end_last_at_shutdown, message_box, session_ending};
+#[cfg(windows)]
+pub use job::{TreeJob, process_alive};
 #[cfg(windows)]
 pub use hotkeys::WinHotkeys;
 #[cfg(windows)]

@@ -82,7 +82,7 @@ fn code_of(status: ExitStatus) -> i32 {
 /// What to run, checked: the program exists and the folder to run it in too.
 struct Job<'a> {
     program: PathBuf,
-    args: &'a [String],
+    args: Vec<OsString>,
     cwd: Option<PathBuf>,
     env: &'a BTreeMap<String, String>,
 }
@@ -90,7 +90,7 @@ struct Job<'a> {
 impl<'a> Job<'a> {
     fn new(
         program: &str,
-        args: &'a [String],
+        args: &[String],
         cwd: Option<&str>,
         env: &'a BTreeMap<String, String>,
     ) -> io::Result<Self> {
@@ -111,7 +111,7 @@ impl<'a> Job<'a> {
         let program = resolve(program, cwd.as_deref(), path.as_deref())?;
         Ok(Self {
             program,
-            args,
+            args: args.iter().map(OsString::from).collect(),
             cwd,
             env,
         })
@@ -220,7 +220,7 @@ fn systemd_run(job: &Job, wait: bool) -> Command {
     }
     cmd.arg("--")
         .arg(&job.program)
-        .args(job.args)
+        .args(&job.args)
         .stdin(Stdio::null())
         .stdout(Stdio::null());
     cmd
@@ -235,7 +235,7 @@ fn setsid(job: &Job, wait: bool) -> Command {
         cmd.arg("--wait");
     }
     cmd.arg(&job.program)
-        .args(job.args)
+        .args(&job.args)
         .envs(job.env)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -287,6 +287,31 @@ pub fn spawn(
     } else {
         Err(io::Error::other(format!("`{program}` did not start")))
     }
+}
+
+/// Like [`spawn`], but only ever in a unit of the systemd user manager, never `setsid`: for a
+/// caller whose own process tree and process group must not hold the program. The loader
+/// variables (`LD_*`) that the caller was started with reach neither `systemd-run` nor the
+/// program. The arguments need not be UTF-8.
+pub fn spawn_unit(program: &Path, args: &[OsString]) -> io::Result<()> {
+    let env = BTreeMap::new();
+    let program = program
+        .to_str()
+        .ok_or_else(|| io::Error::other("the path of the program is not UTF-8"))?;
+    let mut job = Job::new(program, &[], None, &env)?;
+    job.args = args.to_vec();
+    let mut cmd = systemd_run(&job, false);
+    for (name, _) in std::env::vars_os() {
+        if name.as_bytes().starts_with(b"LD_") {
+            cmd.env_remove(name);
+        }
+    }
+    let out = cmd.stderr(Stdio::piped()).output()?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let why = String::from_utf8_lossy(&out.stderr);
+    Err(io::Error::other(why.trim().to_owned()))
 }
 
 /// Like [`spawn`], for a caller that wants to know how the program ended. A program that cannot

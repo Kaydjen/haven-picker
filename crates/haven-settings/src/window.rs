@@ -63,6 +63,8 @@ enum Msg {
     FloatSide(u32),
     /// The user wants the window gone.
     CloseAsked,
+    /// Another program asks the window to close; nothing unsaved is dropped for it.
+    Dismiss,
     Close,
 }
 
@@ -144,8 +146,18 @@ fn open(
     };
     let _server = guard.and_then(|g| {
         let send = send.clone();
+        let weak = window.as_weak();
         g.serve(move |page| {
-            let _ = send.send(Msg::Raise(page.to_owned()));
+            if page == single::CLOSE {
+                let send = send.clone();
+                // As the close button does: what was typed last goes first.
+                let _ = weak.upgrade_in_event_loop(move |window| {
+                    window.global::<ui::Act>().invoke_flush();
+                    let _ = send.send(Msg::Dismiss);
+                });
+            } else {
+                let _ = send.send(Msg::Raise(page.to_owned()));
+            }
         })
         .ok()
     });
@@ -358,6 +370,13 @@ fn work(
                 Msg::Ui(c) => toast = app.command(&c).or(toast),
                 Msg::CloseAsked => {
                     if app.ask_close() {
+                        leave = true;
+                    } else {
+                        toast = Some("Not closed: something is not saved.".to_owned());
+                    }
+                }
+                Msg::Dismiss => {
+                    if app.nothing_unsaved() {
                         leave = true;
                     } else {
                         toast = Some("Not closed: something is not saved.".to_owned());

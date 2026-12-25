@@ -177,6 +177,11 @@ impl<H: Host> App<H> {
         said
     }
 
+    /// Whether the window can close without losing anything.
+    pub fn nothing_unsaved(&self) -> bool {
+        self.unsaved().is_none()
+    }
+
     /// What would be lost if the window closed now.
     fn unsaved(&self) -> Option<&'static str> {
         if self.doc.failure().is_some() {
@@ -684,6 +689,11 @@ impl<H: Host> App<H> {
 
     /// Goes to the page of a row and marks it.
     fn jump(&mut self, id: &str) {
+        if id == PLAY_LINE {
+            self.show(Page::Behaviour);
+            self.hit = Some(id.to_owned());
+            return;
+        }
         let Some(entry) = self.entry(id) else {
             return;
         };
@@ -886,13 +896,18 @@ impl<H: Host> App<H> {
             } else {
                 out.push(heading(g.title));
             }
-            self.card(
-                file,
-                g.settings
-                    .iter()
-                    .map(|s| Entry::new(label, &[g.section], *s)),
-                out,
-            );
+            let mut rows: Vec<Item> = g
+                .settings
+                .iter()
+                .filter_map(|s| self.row(file, &Entry::new(label, &[g.section], *s)))
+                .collect();
+            if g.settings.iter().any(|s| s.key == "play_mode")
+                && let Some(line) = self.host.play_line()
+            {
+                rows.push(play_line(line));
+            }
+            close_card(&mut rows);
+            out.append(&mut rows);
         }
     }
 
@@ -1037,6 +1052,22 @@ impl<H: Host> App<H> {
             })
             .collect();
         self.gathered(file, found, &mut view.items);
+        if let Some(line) = self.host.play_line() {
+            // Not a setting of the file, so it is not among the entries.
+            let mut item = play_line(line);
+            let text = format!("Behaviour {} {}", item.label, item.desc).to_lowercase();
+            if words.iter().all(|w| text.contains(w.as_str())) {
+                "Behaviour".clone_into(&mut item.group);
+                let rows = &mut view.items;
+                let after = rows.iter().position(|i| i.id == "tuning/play_mode");
+                rows.insert(after.map_or(rows.len(), |at| at + 1), item);
+                for row in rows.iter_mut() {
+                    row.first = false;
+                    row.last = false;
+                }
+                close_card(rows);
+            }
+        }
         view.title = match view.items.len() {
             0 => "Nothing found".to_owned(),
             1 => "1 setting found".to_owned(),
@@ -1484,6 +1515,22 @@ pub(crate) fn note(text: &str) -> Item {
     Item {
         kind: ItemKind::Note,
         label: text.to_owned(),
+        ..Item::default()
+    }
+}
+
+const PLAY_LINE: &str = "play-line";
+
+/// The row under "Play mode" that hands out the line for Steam.
+fn play_line(line: String) -> Item {
+    Item {
+        kind: ItemKind::Row,
+        id: PLAY_LINE.to_owned(),
+        control: Control::Copy,
+        label: "Line for Steam".to_owned(),
+        desc: "Copy it. In Steam, right-click the game, choose Properties and paste it under Launch options. It counts for that game only.".to_owned(),
+        value: "Copy".to_owned(),
+        value2: line,
         ..Item::default()
     }
 }

@@ -21,6 +21,9 @@ pub trait Host: Send {
     /// Asks a running haven to let go of its hotkeys for `seconds`, so that they can be
     /// recorded; 0 ends it.
     fn pause_hotkeys(&self, seconds: u64);
+    /// What goes into Steam's launch options so that haven is closed while the game runs;
+    /// `None` where that cannot be done.
+    fn play_line(&self) -> Option<String>;
 }
 
 impl Host for Box<dyn Host> {
@@ -54,5 +57,9 @@ impl Host for Box<dyn Host> {
 
     fn pause_hotkeys(&self, seconds: u64) {
         (**self).pause_hotkeys(seconds);
+    }
+
+    fn play_line(&self) -> Option<String> {
+        (**self).play_line()
     }
 }

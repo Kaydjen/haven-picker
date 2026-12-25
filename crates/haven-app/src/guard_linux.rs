@@ -44,7 +44,7 @@ pub struct Launch {
 }
 
 /// The binary to start haven and its guard from.
-fn own_exe() -> io::Result<PathBuf> {
+pub(crate) fn own_exe() -> io::Result<PathBuf> {
     let exe = std::env::current_exe()?;
     if exe.exists() {
         return Ok(exe);

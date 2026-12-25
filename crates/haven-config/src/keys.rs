@@ -26,6 +26,7 @@ pub const TUNING: &[&str] = &[
     "same_hotkey",
     "hide_cursor",
     "pause_in_fullscreen",
+    "play_mode",
 ];
 /// Keys accepted in this table.
 pub const MENU: &[&str] = &[

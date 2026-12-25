@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::process;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
+use std::time::Duration;
 
 use haven_api::{
     PlatformEvent, PluginId, Sink, ToastKind, Tray, TrayCommand, TrayLevel, TrayStatus,
@@ -22,6 +23,8 @@ const ITEM_PATH: &str = "/StatusNotifierItem";
 const ITEM_INTERFACE: &str = "org.kde.StatusNotifierItem";
 const MENU_PATH: &str = "/MenuBar";
 const MENU_INTERFACE: &str = "com.canonical.dbusmenu";
+/// For a process that waits to end: a desktop without notifications must not hold it.
+const NOTIFY_PATIENCE: Duration = Duration::from_secs(3);
 const ICON_SIZE: i32 = 32;
 /// The menu id of the first plugin; the fixed entries are below.
 const PLUGIN_BASE: i32 = 100;
@@ -467,7 +470,8 @@ fn notify(bus: &Connection, kind: ToastKind, text: &str) -> zbus::Result<()> {
 
 /// One error notification, for a process without a tray (the guard).
 pub fn notify_user(text: &str) -> Result<(), String> {
-    Connection::session()
+    connection::Builder::session()
+        .and_then(|b| b.method_timeout(NOTIFY_PATIENCE).build())
         .and_then(|bus| notify(&bus, ToastKind::Error, text))
         .map_err(|e| e.to_string())
 }

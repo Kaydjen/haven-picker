@@ -23,6 +23,6 @@ mod linux;
 mod win;
 
 #[cfg(target_os = "linux")]
-pub use linux::{Spawned, find_program, open, spawn, spawn_watched};
+pub use linux::{Spawned, find_program, open, spawn, spawn_unit, spawn_watched};
 #[cfg(windows)]
 pub use win::{Spawned, helper_main, open, pass_foreground, spawn};

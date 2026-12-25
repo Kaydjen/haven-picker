@@ -19,6 +19,12 @@ pub mod ipc;
 pub mod logging;
 pub mod owner;
 pub mod pause;
+#[cfg(any(windows, target_os = "linux"))]
+pub mod play;
+#[cfg(target_os = "linux")]
+mod play_linux;
+#[cfg(windows)]
+mod play_win;
 pub mod plugins;
 pub mod render;
 pub mod scheduler;

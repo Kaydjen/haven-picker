@@ -44,6 +44,9 @@ struct Cli {
     /// Fail on purpose, `crash:MS` or `hang:MS` (tests)
     #[arg(long, hide = true, value_name = "KIND:MS")]
     fault: Option<String>,
+    /// How soon an end of `play` counts as a quick one, in milliseconds (tests)
+    #[arg(long, hide = true, value_name = "MS")]
+    play_short_ms: Option<u64>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -68,6 +71,19 @@ enum Command {
     },
     /// Start haven at sign-in, or no longer (Linux)
     Autostart { action: Autostart },
+    /// Run a game or another program with haven closed
+    #[cfg(any(windows, target_os = "linux"))]
+    #[command(long_about = haven_app::play::HELP)]
+    Play {
+        /// The program and its arguments, passed on as they are
+        #[arg(
+            required = true,
+            trailing_var_arg = true,
+            allow_hyphen_values = true,
+            value_name = "PROGRAM"
+        )]
+        line: Vec<OsString>,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -99,6 +115,16 @@ fn main() -> ExitCode {
         Some(Command::Quit) => command(&id, &Request::Quit),
         Some(Command::Autostart { action }) => autostart(&cli, action),
         Some(Command::Settings { page }) => settings(&cli, page),
+        #[cfg(any(windows, target_os = "linux"))]
+        Some(Command::Play { ref line }) => std::process::exit(haven_app::play::run(
+            haven_app::play::Call {
+                id,
+                line: line.clone(),
+                config_dir: cli.config_dir.clone(),
+                restart_args: restart_args(&cli),
+                short: cli.play_short_ms.map(Duration::from_millis),
+            },
+        )),
     }
 }
 

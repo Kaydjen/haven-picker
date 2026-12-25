@@ -96,6 +96,8 @@ pub struct Tuning {
     pub hide_cursor: bool,
     /// Pause haven while a full-screen program is in front: hotkeys let go, nothing is sent.
     pub pause_in_fullscreen: bool,
+    /// `haven play <program>` closes haven while the program runs.
+    pub play_mode: bool,
 }
 
 impl Default for Tuning {
@@ -116,6 +118,7 @@ impl Default for Tuning {
             same_hotkey: SameHotkey::Close,
             hide_cursor: true,
             pause_in_fullscreen: false,
+            play_mode: true,
         }
     }
 }
