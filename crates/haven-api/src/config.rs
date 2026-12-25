@@ -105,6 +105,8 @@ pub struct Tuning {
     pub reduce_motion: bool,
     pub animations: Animations,
     pub same_hotkey: SameHotkey,
+    /// The mouse's back and forward buttons go to the previous and the next menu.
+    pub side_buttons: bool,
     /// Hide the mouse cursor while a menu is open (the hub dot shows the direction).
     pub hide_cursor: bool,
     /// Pause haven while a full-screen program is in front: hotkeys let go, nothing is sent.
@@ -129,6 +131,7 @@ impl Default for Tuning {
             reduce_motion: false,
             animations: Animations::Auto,
             same_hotkey: SameHotkey::Close,
+            side_buttons: true,
             hide_cursor: true,
             pause_in_fullscreen: PauseIn::Off,
             play_mode: true,

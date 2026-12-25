@@ -12,6 +12,8 @@ pub const WM_RBUTTONUP: u32 = 0x0205;
 pub const WM_MBUTTONDOWN: u32 = 0x0207;
 pub const WM_MBUTTONUP: u32 = 0x0208;
 pub const WM_MOUSEWHEEL: u32 = 0x020A;
+pub const WM_XBUTTONDOWN: u32 = 0x020B;
+pub const WM_XBUTTONUP: u32 = 0x020C;
 
 /// Wheel units of one notch.
 const NOTCH: f32 = 120.0;
@@ -21,6 +23,8 @@ const WHEEL_STEP: i32 = 30;
 const LEFT: u8 = 1;
 const RIGHT: u8 = 2;
 const MIDDLE: u8 = 4;
+const BACK: u8 = 8;
+const FORWARD: u8 = 16;
 
 /// What the hook is installed for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +68,7 @@ pub enum Report {
     Click,
     Outside,
     Hub(HubMouse),
+    Side { forward: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -85,9 +90,11 @@ fn swallow(report: Option<Report>) -> Verdict {
 }
 
 /// One message of the low-level mouse hook. `mouse_data` is that of `MSLLHOOKSTRUCT`;
-/// `on_panel` (the pointer is over haven's clickable panel) is only asked when it matters.
+/// `side`: the back and forward buttons are caught too. `on_panel` (the pointer is over haven's
+/// clickable panel) is only asked when it matters.
 pub fn decide(
     mode: HookMode,
+    side: bool,
     held: &mut Held,
     msg: u32,
     mouse_data: u32,
@@ -100,6 +107,14 @@ pub fn decide(
         WM_LBUTTONUP => release(held, LEFT),
         WM_RBUTTONUP => release(held, RIGHT),
         WM_MBUTTONUP => release(held, MIDDLE),
+        WM_XBUTTONDOWN => match x_button(mouse_data) {
+            Some(button) => side_press(mode, side, held, button, on_panel),
+            None => PASS,
+        },
+        WM_XBUTTONUP => match x_button(mouse_data) {
+            Some(button) => release(held, button),
+            None => PASS,
+        },
         WM_MOUSEWHEEL if mode == HookMode::Hub && !on_panel() => wheel(held, mouse_data),
         _ => PASS,
     }
@@ -142,6 +157,34 @@ fn press(
     swallow(Some(report))
 }
 
+/// The high word names the side button: 1 is back, 2 is forward.
+fn x_button(mouse_data: u32) -> Option<u8> {
+    match mouse_data >> 16 {
+        1 => Some(BACK),
+        2 => Some(FORWARD),
+        _ => None,
+    }
+}
+
+fn side_press(
+    mode: HookMode,
+    side: bool,
+    held: &mut Held,
+    button: u8,
+    on_panel: impl FnOnce() -> bool,
+) -> Verdict {
+    // As in `press`.
+    held.swallowed &= !button;
+    let asked = side && matches!(mode, HookMode::Swallow | HookMode::Hub);
+    if !asked || on_panel() {
+        return PASS;
+    }
+    held.swallowed |= button;
+    swallow(Some(Report::Side {
+        forward: button == FORWARD,
+    }))
+}
+
 fn release(held: &mut Held, button: u8) -> Verdict {
     if held.swallowed & button == 0 {
         return PASS;
@@ -182,12 +225,12 @@ mod tests {
     ];
 
     fn send(mode: HookMode, held: &mut Held, msg: u32) -> Verdict {
-        decide(mode, held, msg, 0, || false)
+        decide(mode, false, held, msg, 0, || false)
     }
 
     fn turn(held: &mut Held, delta: i16) -> Verdict {
         let data = u32::from(delta as u16) << 16;
-        decide(HookMode::Hub, held, WM_MOUSEWHEEL, data, || false)
+        decide(HookMode::Hub, false, held, WM_MOUSEWHEEL, data, || false)
     }
 
     fn hub(input: HubMouse) -> Verdict {
@@ -271,8 +314,61 @@ mod tests {
         let mut held = Held::default();
         for mode in MODES {
             for msg in [WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEWHEEL] {
-                assert_eq!(decide(mode, &mut held, msg, 120 << 16, || true), PASS);
+                assert_eq!(decide(mode, false, &mut held, msg, 120 << 16, || true), PASS);
             }
+        }
+        assert!(held.idle());
+    }
+
+    /// Back and forward: `mouse_data` of each and whether it is forward.
+    const SIDES: [(u32, bool); 2] = [(1 << 16, false), (2 << 16, true)];
+
+    fn x(mode: HookMode, side: bool, held: &mut Held, msg: u32, data: u32) -> Verdict {
+        decide(mode, side, held, msg, data, || false)
+    }
+
+    #[test]
+    fn side_buttons_are_taken_only_when_asked() {
+        for side in [false, true] {
+            for mode in MODES {
+                for (data, forward) in SIDES {
+                    let mut held = Held::default();
+                    let down = x(mode, side, &mut held, WM_XBUTTONDOWN, data);
+                    let up = x(mode, side, &mut held, WM_XBUTTONUP, data);
+                    if side && matches!(mode, HookMode::Swallow | HookMode::Hub) {
+                        assert_eq!(down, swallow(Some(Report::Side { forward })), "{mode:?}");
+                        assert_eq!(up, swallow(None), "{mode:?}");
+                    } else {
+                        assert_eq!((down, up), (PASS, PASS), "{mode:?} {side}");
+                    }
+                    assert!(held.idle());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_swallowed_side_press_keeps_its_release() {
+        for later in MODES {
+            for (data, _) in SIDES {
+                let mut held = Held::default();
+                x(HookMode::Swallow, true, &mut held, WM_XBUTTONDOWN, data);
+                assert!(!held.idle());
+                let up = x(later, false, &mut held, WM_XBUTTONUP, data);
+                assert_eq!(up, swallow(None), "{later:?}");
+                assert_eq!(x(later, false, &mut held, WM_XBUTTONUP, data), PASS);
+                assert!(held.idle());
+            }
+        }
+    }
+
+    #[test]
+    fn side_buttons_over_the_panel_and_unknown_ones_pass() {
+        let mut held = Held::default();
+        for mode in MODES {
+            let down = decide(mode, true, &mut held, WM_XBUTTONDOWN, 1 << 16, || true);
+            assert_eq!(down, PASS);
+            assert_eq!(x(mode, true, &mut held, WM_XBUTTONDOWN, 3 << 16), PASS);
         }
         assert!(held.idle());
     }

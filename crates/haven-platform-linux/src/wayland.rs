@@ -88,7 +88,8 @@ pub(crate) enum Command {
     SetMode(FilterMode),
     Disarm,
     Pointer(bool),
-    Mouse(MouseMode),
+    /// The mode, and whether the side buttons are caught.
+    Mouse(MouseMode, bool),
     /// What of the panel takes the mouse.
     Regions(Vec<HitRegion>),
     CursorHidden(bool),
@@ -330,8 +331,9 @@ impl State {
                 self.reconcile();
             }
             Command::Pointer(on) => self.feed(on),
-            Command::Mouse(mode) => {
+            Command::Mouse(mode, side) => {
                 self.input.claims.mouse = mode;
+                self.mouse.hub.side = side;
                 if mode != MouseMode::Hub {
                     self.mouse.hub.drop_wheel();
                 }

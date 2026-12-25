@@ -708,15 +708,22 @@ impl State {
 
     /// Mouse hook and cursor follow the phase.
     pub(crate) fn sync_mouse(&mut self) {
+        // The side buttons are taken only while they have somewhere to go.
+        let side = self.config.tuning.side_buttons
+            && self.cycle.len() > 1
+            && self.m.typing_ok
+            && self.m.mode == MenuMode::Sticky
+            && self.m.kind == Kind::Wheel;
         // With the pointer in the hole of a shown player (or the button held on it, or not back
         // from a turn yet), the mouse is the player's.
         let want = if self.player_shown() && (self.m.press.is_some() || self.on_record()) {
             MouseHookCmd::Hub {
                 armed: self.m.typing_ok,
+                side,
             }
         } else if self.m.typing_ok {
             match self.m.mode {
-                MenuMode::Sticky if self.m.kind == Kind::Wheel => MouseHookCmd::Arm,
+                MenuMode::Sticky if self.m.kind == Kind::Wheel => MouseHookCmd::Arm { side },
                 MenuMode::Search if self.m.field_focused => MouseHookCmd::ObserveOutside,
                 _ => MouseHookCmd::Disarm,
             }

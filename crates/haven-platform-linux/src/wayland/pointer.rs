@@ -242,6 +242,9 @@ impl State {
             Some(Report::Click) => self.post(PlatformEvent::MouseClick(at)),
             Some(Report::Outside) => self.post(PlatformEvent::OutsideClick(at)),
             Some(Report::Hub(input)) => self.post(PlatformEvent::HubMouse { input, at }),
+            Some(Report::Side { forward }) => {
+                self.post(PlatformEvent::SideButton { forward, at });
+            }
             None => {}
         }
     }

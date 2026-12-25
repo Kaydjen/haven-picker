@@ -212,13 +212,14 @@ pub trait Clipboard: Send + Sync {
 /// `PlatformEvent::MouseClick`.
 pub trait MouseHook: Send + Sync {
     fn attach(&self, sink: Arc<dyn Sink>);
-    fn arm(&self) -> PlatformResult<()>;
+    /// `side`: the back and forward buttons as well (`PlatformEvent::SideButton`).
+    fn arm(&self, side: bool) -> PlatformResult<()>;
     fn observe_outside(&self) -> PlatformResult<()>;
     /// `MouseHookCmd::Hub`. A backend that cannot report `HubMouse` keeps what it did without a
     /// player: it arms when `armed`, else disarms.
-    fn arm_hub(&self, armed: bool) -> PlatformResult<()> {
+    fn arm_hub(&self, armed: bool, side: bool) -> PlatformResult<()> {
         if armed {
-            self.arm()
+            self.arm(side)
         } else {
             self.disarm();
             Ok(())

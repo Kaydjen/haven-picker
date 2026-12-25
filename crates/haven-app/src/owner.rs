@@ -599,8 +599,8 @@ impl Owner {
                 self.hide_cursor();
             }
             Effect::MouseHook(cmd) => match cmd {
-                haven_api::MouseHookCmd::Arm => {
-                    if let Err(err) = b.mouse.arm() {
+                haven_api::MouseHookCmd::Arm { side } => {
+                    if let Err(err) = b.mouse.arm(side) {
                         self.effect_failed(Component::Pointer, "mouse_hook", err);
                     }
                 }
@@ -609,8 +609,8 @@ impl Owner {
                         self.effect_failed(Component::Pointer, "mouse_hook", err);
                     }
                 }
-                haven_api::MouseHookCmd::Hub { armed } => {
-                    if let Err(err) = b.mouse.arm_hub(armed) {
+                haven_api::MouseHookCmd::Hub { armed, side } => {
+                    if let Err(err) = b.mouse.arm_hub(armed, side) {
                         self.effect_failed(Component::Pointer, "mouse_hook", err);
                     }
                 }

@@ -336,7 +336,7 @@ impl KeyCapture for Null {
 impl MouseHook for Null {
     fn attach(&self, _: Arc<dyn Sink>) {}
 
-    fn arm(&self) -> PlatformResult<()> {
+    fn arm(&self, _: bool) -> PlatformResult<()> {
         Ok(())
     }
 

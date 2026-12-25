@@ -24,6 +24,7 @@ pub const TUNING: &[&str] = &[
     "reduce_motion",
     "animations",
     "same_hotkey",
+    "side_buttons",
     "hide_cursor",
     "pause_in_fullscreen",
     "play_mode",

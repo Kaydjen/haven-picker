@@ -109,13 +109,14 @@ pub enum CursorCmd {
 /// Arm or disarm the low-level mouse hook (used for clicks while the menu is open).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MouseHookCmd {
-    Arm,
+    /// `side`: the back and forward buttons are caught too, as `PlatformEvent::SideButton`.
+    Arm { side: bool },
     ObserveOutside,
     /// A player is shown and takes the mouse: report the left button down and up, the right and
     /// middle buttons down and the wheel notches as `PlatformEvent::HubMouse`, and swallow them.
     /// `armed`: what `Arm` would have been without the player (see `MouseHook::arm_hub`).
     /// A backend swallows the release of a button whose press it swallowed, whatever the
     /// command is by then.
-    Hub { armed: bool },
+    Hub { armed: bool, side: bool },
     Disarm,
 }

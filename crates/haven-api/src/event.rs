@@ -198,6 +198,8 @@ pub enum PlatformEvent {
     /// The mouse for the player in the centre, while the mouse hook command is
     /// `MouseHookCmd::Hub`.
     HubMouse { input: HubMouse, at: Stamp },
+    /// The mouse's forward or back button, while the mouse hook command asks for them.
+    SideButton { forward: bool, at: Stamp },
     /// Mouse wheel over the result list, in lines (positive = down).
     ListScroll { lines: i32, at: Stamp },
     /// A pinned field's window.
@@ -241,6 +243,7 @@ impl PlatformEvent {
             | Self::OutsideClick(at)
             | Self::ListScroll { at, .. }
             | Self::HubMouse { at, .. }
+            | Self::SideButton { at, .. }
             | Self::Pinned { at, .. }
             | Self::Env { at, .. }
             | Self::Tray { at, .. }

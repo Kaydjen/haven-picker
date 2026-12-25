@@ -339,7 +339,7 @@ fn click_switches_to_the_field_phase_and_the_mouse_hook_follows_the_menu() {
     // a sticky wheel with typing allowed arms the mouse hook
     assert!(effects_have(&s.all, |e| matches!(
         e,
-        Effect::MouseHook(MouseHookCmd::Arm)
+        Effect::MouseHook(MouseHookCmd::Arm { side: true })
     )));
     s.type_str("x");
     s.ctrl_tap();
@@ -361,7 +361,7 @@ fn click_switches_to_the_field_phase_and_the_mouse_hook_follows_the_menu() {
     let fx = s.ctrl_tap();
     assert!(effects_have(&fx, |e| matches!(
         e,
-        Effect::MouseHook(MouseHookCmd::Arm)
+        Effect::MouseHook(MouseHookCmd::Arm { side: true })
     )));
     s.take();
     s.tap("main");

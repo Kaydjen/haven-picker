@@ -22,22 +22,22 @@ impl MouseHook for LinuxMouseHook {
         self.wayland.attach(sink);
     }
 
-    fn arm(&self) -> PlatformResult<()> {
-        self.wayland.send(Command::Mouse(MouseMode::Armed));
+    fn arm(&self, side: bool) -> PlatformResult<()> {
+        self.wayland.send(Command::Mouse(MouseMode::Armed, side));
         Ok(())
     }
 
     fn observe_outside(&self) -> PlatformResult<()> {
-        self.wayland.send(Command::Mouse(MouseMode::Observe));
+        self.wayland.send(Command::Mouse(MouseMode::Observe, false));
         Ok(())
     }
 
-    fn arm_hub(&self, _armed: bool) -> PlatformResult<()> {
-        self.wayland.send(Command::Mouse(MouseMode::Hub));
+    fn arm_hub(&self, _armed: bool, side: bool) -> PlatformResult<()> {
+        self.wayland.send(Command::Mouse(MouseMode::Hub, side));
         Ok(())
     }
 
     fn disarm(&self) {
-        self.wayland.send(Command::Mouse(MouseMode::Off));
+        self.wayland.send(Command::Mouse(MouseMode::Off, false));
     }
 }

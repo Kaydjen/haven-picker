@@ -24,9 +24,9 @@ pub enum Call {
     Arm(FilterMode),
     SetMode(FilterMode),
     Disarm,
-    MouseHookArm,
+    MouseHookArm { side: bool },
     MouseHookObserveOutside,
-    MouseHookHub { armed: bool },
+    MouseHookHub { armed: bool, side: bool },
     MouseHookDisarm,
     PointerStart(PointerMode),
     PointerStop,
@@ -345,8 +345,8 @@ impl HotkeyHost for FakePlatform {
 impl MouseHook for FakePlatform {
     fn attach(&self, _: Arc<dyn Sink>) {}
 
-    fn arm(&self) -> PlatformResult<()> {
-        self.record(Call::MouseHookArm);
+    fn arm(&self, side: bool) -> PlatformResult<()> {
+        self.record(Call::MouseHookArm { side });
         Ok(())
     }
 
@@ -355,8 +355,8 @@ impl MouseHook for FakePlatform {
         Ok(())
     }
 
-    fn arm_hub(&self, armed: bool) -> PlatformResult<()> {
-        self.record(Call::MouseHookHub { armed });
+    fn arm_hub(&self, armed: bool, side: bool) -> PlatformResult<()> {
+        self.record(Call::MouseHookHub { armed, side });
         Ok(())
     }
 

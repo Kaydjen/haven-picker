@@ -170,6 +170,11 @@
 #     "close"  closes the menu.
 #     "ignore" nothing happens; close it with Esc or by choosing an item.
 
+# side_buttons = true
+#   true = while a menu is open as a quick press, the mouse's side buttons go through
+#   your menus: forward to the next one, back to the previous one. false = the side
+#   buttons stay with the program underneath.
+
 # hide_cursor = true
 #   true = the mouse pointer is hidden while a menu is open. A small dot in the middle
 #   of the wheel shows the direction instead. false = the normal mouse pointer stays

@@ -1,7 +1,8 @@
 //! `MouseHook`: a `WH_MOUSE_LL` hook on its own thread, installed on `arm` and removed on
 //! `disarm`. While armed the left button press is swallowed (and its release, so no app sees half
 //! a click) and reported as `MouseClick`. With `arm_hub` all three buttons and the wheel are
-//! swallowed and reported as `HubMouse`. A click inside the clickable panel window is let
+//! swallowed and reported as `HubMouse`. Where asked for, the back and forward buttons are too,
+//! as `SideButton`. A click inside the clickable panel window is let
 //! through (it belongs to the panel) and not reported. A hook that is disarmed while a swallowed
 //! button is held stays until that release. What a message means is decided in `mousecore`; the
 //! callback does nothing else.
@@ -32,6 +33,7 @@ thread_local! {
     static CTX: RefCell<Option<HookCtx>> = const { RefCell::new(None) };
     static HOOK: Cell<HHOOK> = const { Cell::new(ptr::null_mut()) };
     static MODE: Cell<HookMode> = const { Cell::new(HookMode::Swallow) };
+    static SIDE: Cell<bool> = const { Cell::new(false) };
     static HELD: Cell<Held> = Cell::new(Held::default());
 }
 
@@ -59,6 +61,7 @@ fn post(report: Report) {
             Report::Click => PlatformEvent::MouseClick(at),
             Report::Outside => PlatformEvent::OutsideClick(at),
             Report::Hub(input) => PlatformEvent::HubMouse { input, at },
+            Report::Side { forward } => PlatformEvent::SideButton { forward, at },
         });
     });
 }
@@ -79,7 +82,9 @@ unsafe extern "system" fn ll_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT 
         let data = unsafe { &*(lp as *const MSLLHOOKSTRUCT) };
         let mode = MODE.with(Cell::get);
         let mut held = HELD.with(Cell::get);
-        let verdict = decide(mode, &mut held, wp as u32, data.mouseData, || on_panel(data));
+        let side = SIDE.with(Cell::get);
+        let verdict =
+            decide(mode, side, &mut held, wp as u32, data.mouseData, || on_panel(data));
         HELD.with(|h| h.set(held));
         if let Some(report) = verdict.report {
             post(report);
@@ -103,8 +108,9 @@ struct State {
 }
 
 impl State {
-    fn install(&mut self, mode: HookMode) -> PlatformResult<()> {
+    fn install(&mut self, mode: HookMode, side: bool) -> PlatformResult<()> {
         set_mode(mode);
+        SIDE.with(|s| s.set(side));
         if !HOOK.with(Cell::get).is_null() {
             return Ok(());
         }
@@ -126,16 +132,16 @@ impl State {
         Ok(())
     }
 
-    fn arm(&mut self) -> PlatformResult<()> {
-        self.install(HookMode::Swallow)
+    fn arm(&mut self, side: bool) -> PlatformResult<()> {
+        self.install(HookMode::Swallow, side)
     }
 
     fn observe_outside(&mut self) -> PlatformResult<()> {
-        self.install(HookMode::ObserveOutside)
+        self.install(HookMode::ObserveOutside, false)
     }
 
-    fn arm_hub(&mut self) -> PlatformResult<()> {
-        self.install(HookMode::Hub)
+    fn arm_hub(&mut self, side: bool) -> PlatformResult<()> {
+        self.install(HookMode::Hub, side)
     }
 
     fn disarm(_: &mut Self) {
@@ -199,9 +205,9 @@ impl MouseHook for WinMouseHook {
         self.sink.set(sink);
     }
 
-    fn arm(&self) -> PlatformResult<()> {
+    fn arm(&self, side: bool) -> PlatformResult<()> {
         self.thread
-            .call(State::arm)
+            .call(move |s: &mut State| s.arm(side))
             .map_err(|e| PlatformError::new(e.kind, format!("mouse hook: {}", e.detail)))?
     }
 
@@ -211,9 +217,9 @@ impl MouseHook for WinMouseHook {
             .map_err(|e| PlatformError::new(e.kind, format!("mouse hook: {}", e.detail)))?
     }
 
-    fn arm_hub(&self, _armed: bool) -> PlatformResult<()> {
+    fn arm_hub(&self, _armed: bool, side: bool) -> PlatformResult<()> {
         self.thread
-            .call(State::arm_hub)
+            .call(move |s: &mut State| s.arm_hub(side))
             .map_err(|e| PlatformError::new(e.kind, format!("mouse hook: {}", e.detail)))?
     }
 

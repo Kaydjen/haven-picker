@@ -1051,6 +1051,7 @@ pub const WITHOUT_ROW: &[(&str, &str)] = &[
     ),
     ("theme.motion.hover_ms", "no longer used"),
     ("theme.motion.list_in_ms", "has no effect yet"),
+    ("tuning.side_buttons", "no row yet"),
     ("menus.*.theme", "the page Look, \"For <menu> only\""),
     (
         "menus.*.slots",

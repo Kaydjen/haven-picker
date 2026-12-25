@@ -5,7 +5,7 @@
 use haven_api::config::Menu;
 use haven_api::{
     Capabilities, CliCommand, Config, HubMouse, Key, KeyEvent, MenuCentre, MenuId, PlatformEvent,
-    Point, SameHotkey, ViewMode,
+    MouseHookCmd, Point, SameHotkey, ViewMode,
 };
 use haven_core::{Effect, MenuMode, Msg, PluginCall, PluginFact};
 use haven_protocol::UiContent;
@@ -350,4 +350,91 @@ fn a_late_close_from_the_player_leaves_the_next_wheel_open() {
     s.plugin_fact("music", PluginFact::HubClose { req });
     assert_eq!(shown(&s), "other");
     assert_eq!(s.state.mode(), MenuMode::Sticky);
+}
+
+fn side(s: &mut Sim, forward: bool) -> Vec<Effect> {
+    let at = s.stamp();
+    s.send(Msg::Platform(PlatformEvent::SideButton { forward, at }))
+}
+
+/// What the mouse hook was last told.
+fn mouse_told(s: &Sim) -> Option<MouseHookCmd> {
+    s.all.iter().rev().find_map(|e| match e {
+        Effect::MouseHook(c) => Some(*c),
+        _ => None,
+    })
+}
+
+fn asks_for_sides(s: &Sim) -> bool {
+    matches!(
+        mouse_told(s),
+        Some(MouseHookCmd::Arm { side: true } | MouseHookCmd::Hub { side: true, .. })
+    )
+}
+
+#[test]
+fn the_side_buttons_go_forward_and_back() {
+    // Whatever the second press is.
+    for choice in [SameHotkey::Close, SameHotkey::Ignore, SameHotkey::Next] {
+        let mut cfg = config();
+        cfg.tuning.same_hotkey = choice;
+        let mut s = open_with(cfg);
+        assert_eq!(mouse_told(&s), Some(MouseHookCmd::Arm { side: true }));
+        assert_eq!(names(&side(&mut s, true)), ["other (2 of 3)"], "{choice:?}");
+        side(&mut s, false);
+        assert_eq!(shown(&s), "main");
+        side(&mut s, false);
+        assert_eq!(shown(&s), "zed");
+        assert!(asks_for_sides(&s));
+    }
+}
+
+#[test]
+fn the_side_buttons_are_not_asked_for_when_off_or_with_one_menu() {
+    let mut off = config();
+    off.tuning.side_buttons = false;
+    let mut one = config();
+    one.menus.retain(|name, _| name == "main");
+    for cfg in [off, one] {
+        let mut s = open_with(cfg);
+        assert_eq!(mouse_told(&s), Some(MouseHookCmd::Arm { side: false }));
+        // One that was on its way changes nothing.
+        side(&mut s, true);
+        assert_eq!(shown(&s), "main");
+    }
+}
+
+#[test]
+fn a_search_does_not_take_the_side_buttons() {
+    let mut s = open();
+    s.text("a");
+    assert_eq!(s.state.mode(), MenuMode::Search);
+    assert!(!asks_for_sides(&s), "{:?}", mouse_told(&s));
+    side(&mut s, true);
+    assert_eq!(s.state.mode(), MenuMode::Search);
+    assert_eq!(shown(&s), "main");
+}
+
+#[test]
+fn a_held_hotkey_does_not_take_the_side_buttons() {
+    let mut s = Sim::with_config(Capabilities::default(), config(), 1.0);
+    s.press("main");
+    assert_eq!(s.state.mode(), MenuMode::Hold);
+    assert!(!asks_for_sides(&s), "{:?}", mouse_told(&s));
+    side(&mut s, true);
+    assert_eq!(shown(&s), "main");
+}
+
+#[test]
+fn with_the_hand_on_the_record_the_side_buttons_do_nothing() {
+    let mut s = music_open();
+    s.aim(0.0, 30.0);
+    mouse(&mut s, HubMouse::LeftDown);
+    side(&mut s, true);
+    assert_eq!(shown(&s), "main");
+    // Still caught: a press must not reach the program underneath.
+    assert!(asks_for_sides(&s), "{:?}", mouse_told(&s));
+    mouse(&mut s, HubMouse::LeftUp);
+    side(&mut s, true);
+    assert_eq!(shown(&s), "other");
 }

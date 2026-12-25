@@ -730,7 +730,7 @@ fn the_mouse_hook_follows_the_sticky_wheel() {
     h.fake.release("main");
     h.until("the menu stays open", || h.state()["open_menu"] == "main");
     assert!(
-        h.fake.wait(WAIT, |c| c.iter().any(|c| matches!(c, Call::MouseHookArm))),
+        h.fake.wait(WAIT, |c| c.iter().any(|c| matches!(c, Call::MouseHookArm { .. }))),
         "the hook was not armed"
     );
     // Closing the menu takes the hook away.

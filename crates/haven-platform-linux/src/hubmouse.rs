@@ -8,6 +8,12 @@ use crate::claims::MouseMode;
 pub(crate) const LEFT: u32 = 0x110;
 pub(crate) const RIGHT: u32 = 0x111;
 const MIDDLE: u32 = 0x112;
+/// The side buttons. Mice name them `BTN_SIDE` and `BTN_EXTRA`, some `BTN_BACK` and
+/// `BTN_FORWARD`.
+const SIDE: u32 = 0x113;
+const EXTRA: u32 = 0x114;
+const FORWARD: u32 = 0x115;
+const BACK: u32 = 0x116;
 
 /// `value120` of one notch.
 const NOTCH_120: f32 = 120.0;
@@ -20,10 +26,13 @@ pub(crate) enum Report {
     Click,
     Outside,
     Hub(HubMouse),
+    Side { forward: bool },
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct HubButtons {
+    /// The side buttons are caught.
+    pub side: bool,
     /// `LeftDown` was reported and its `LeftUp` is owed.
     held: bool,
     /// Scrolled distance not yet a whole notch, down positive.
@@ -33,6 +42,15 @@ pub(crate) struct HubButtons {
 impl HubButtons {
     /// One report at most for one press, by the mode at the time of the press.
     pub fn press(&mut self, mode: MouseMode, button: u32) -> Option<Report> {
+        let forward = match button {
+            SIDE | BACK => Some(false),
+            EXTRA | FORWARD => Some(true),
+            _ => None,
+        };
+        if let Some(forward) = forward {
+            let asked = self.side && matches!(mode, MouseMode::Armed | MouseMode::Hub);
+            return asked.then_some(Report::Side { forward });
+        }
         match mode {
             MouseMode::Armed if button == LEFT => Some(Report::Click),
             MouseMode::Observe if button == LEFT || button == RIGHT => Some(Report::Outside),
@@ -121,6 +139,26 @@ mod tests {
             assert_eq!(b.press(MouseMode::Hub, button), Some(Report::Hub(input)));
         }
         assert_eq!(b.press(MouseMode::Hub, 0x113), None);
+    }
+
+    #[test]
+    fn side_buttons_are_taken_only_when_asked() {
+        let buttons = [(SIDE, false), (EXTRA, true), (FORWARD, true), (BACK, false)];
+        for side in [false, true] {
+            for mode in MODES {
+                let mut b = HubButtons {
+                    side,
+                    ..HubButtons::default()
+                };
+                let taken = side && matches!(mode, MouseMode::Armed | MouseMode::Hub);
+                for (button, forward) in buttons {
+                    let want = taken.then_some(Report::Side { forward });
+                    assert_eq!(b.press(mode, button), want, "{mode:?} {side} {button:#x}");
+                }
+                // No release is reported for them.
+                assert_eq!(b.end(), None);
+            }
+        }
     }
 
     #[test]

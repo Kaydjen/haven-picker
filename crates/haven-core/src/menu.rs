@@ -364,6 +364,14 @@ impl State {
 
     // ---- switch ----
 
+    pub(crate) fn on_side_button(&mut self, forward: bool, at: Stamp) {
+        if self.m.mode == MenuMode::Closed || !self.config.tuning.side_buttons {
+            return;
+        }
+        self.m.last_input = at;
+        self.switch_menu(if forward { 1 } else { -1 }, at);
+    }
+
     /// The wheel of the menu `step` places further replaces the open one, at the same place.
     /// Only in a tapped wheel, and not with the hand on the record.
     pub(crate) fn switch_menu(&mut self, step: i32, at: Stamp) {

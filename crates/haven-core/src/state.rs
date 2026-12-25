@@ -408,6 +408,7 @@ impl State {
             },
             PlatformEvent::MouseClick(_) => self.on_mouse_click(),
             PlatformEvent::HubMouse { input, at } => self.on_hub_mouse(input, at),
+            PlatformEvent::SideButton { forward, at } => self.on_side_button(forward, at),
             PlatformEvent::OutsideClick(at) => self.on_outside_click(at),
             PlatformEvent::ListScroll { lines, .. } => self.search_scroll(lines),
             PlatformEvent::Pinned { id, event, at } => self.on_pinned(id, event, at),

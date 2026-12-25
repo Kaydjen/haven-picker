@@ -416,14 +416,14 @@ fn the_hole_follows_the_scale_of_the_menu_and_the_monitor() {
     let mut s = sim_with(Capabilities::default(), cfg, 1.5);
     s.tap("main");
     let fx = update(&mut s, content("a"));
-    assert_eq!(mouse_hook(&fx), [MouseHookCmd::Hub { armed: true }]);
+    assert_eq!(mouse_hook(&fx), [MouseHookCmd::Hub { armed: true, side: true }]);
     let edge = DEFAULT_INNER_RADIUS * 3.0;
     let fx = s.aim(0.0, edge + 1.0);
     assert!(!player(&s).expect("player").in_hole);
-    assert_eq!(mouse_hook(&fx), [MouseHookCmd::Arm]);
+    assert_eq!(mouse_hook(&fx), [MouseHookCmd::Arm { side: true }]);
     let fx = s.aim(0.0, edge - 1.0);
     assert!(player(&s).expect("player").in_hole);
-    assert_eq!(mouse_hook(&fx), [MouseHookCmd::Hub { armed: true }]);
+    assert_eq!(mouse_hook(&fx), [MouseHookCmd::Hub { armed: true, side: true }]);
 }
 
 // ---- rule 5: clicks ----
@@ -632,7 +632,7 @@ fn nothing_gets_hot_while_the_record_is_held() {
     assert!(Sim::runs(&s.all).is_empty());
     assert_eq!(mode(&s), ViewMode::Sticky);
     // The hand is far outside, the mouse is still the player's.
-    assert_eq!(mouse_hook(&s.all).last(), Some(&MouseHookCmd::Hub { armed: true }));
+    assert_eq!(mouse_hook(&s.all).last(), Some(&MouseHookCmd::Hub { armed: true, side: true }));
     assert_eq!(release(&mut s).len(), 1);
     // Over an item with the button up: one more pixel starts nothing.
     s.advance(500);
