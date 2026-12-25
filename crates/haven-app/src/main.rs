@@ -13,7 +13,9 @@ use haven_app::backend::Backend;
 use haven_app::instance::InstanceId;
 use haven_app::ipc::{Request, send};
 use haven_app::logging;
+use haven_app::settings::{WindowCommand, run_window};
 use haven_config::io::{ConfigDirs, Env, resolve_config_dir};
+use haven_settings::Page;
 
 #[derive(Parser)]
 #[command(name = "haven", version, about = "Hotkey radial menu")]
@@ -58,6 +60,12 @@ enum Command {
     Reload,
     /// Stop the running instance
     Quit,
+    /// Open the settings window
+    Settings {
+        /// behaviour, look, search, programs, plugins, general, changed or config
+        #[arg(value_parser = parse_page)]
+        page: Option<Page>,
+    },
     /// Start haven at sign-in, or no longer (Linux)
     Autostart { action: Autostart },
 }
@@ -90,6 +98,7 @@ fn main() -> ExitCode {
         Some(Command::Reload) => command(&id, &Request::Reload),
         Some(Command::Quit) => command(&id, &Request::Quit),
         Some(Command::Autostart { action }) => autostart(&cli, action),
+        Some(Command::Settings { page }) => settings(&cli, page),
     }
 }
 
@@ -115,6 +124,9 @@ fn start(cli: &Cli, id: InstanceId) -> ExitCode {
     options.trace_latency = cli.trace_latency;
     options.fault = cli.fault.as_deref().and_then(parse_fault);
     options.stop_on_signals = true;
+    if !cli.headless {
+        options.window = WindowCommand::of_this_process(&options.config_dir, cli.instance.as_deref());
+    }
     #[cfg(windows)]
     if !cli.headless || cli.supervised {
         options.supervision = Some(std::sync::Arc::new(
@@ -145,6 +157,31 @@ fn start(cli: &Cli, id: InstanceId) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// `haven settings`: the window runs in this process.
+fn settings(cli: &Cli, page: Option<Page>) -> ExitCode {
+    let done = resolve_config_dir(
+        cli.config_dir.as_deref(),
+        &Env::from_process(),
+        Os::current(),
+    )
+    .map_err(|e| e.to_string())
+    .and_then(|dir| run_window(dir, cli.instance.as_deref(), page));
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("haven: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn parse_page(name: &str) -> Result<Page, String> {
+    Page::from_name(name).ok_or_else(|| {
+        let names: Vec<&str> = Page::ALL.iter().map(|p| p.name()).collect();
+        format!("pages: {}", names.join(", "))
+    })
 }
 
 fn command(id: &InstanceId, request: &Request) -> ExitCode {

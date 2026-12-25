@@ -177,14 +177,15 @@ it (or give a path in `exe`). haven scans, in this priority order: the directory
 (`%APPDATA%\haven` on Windows, `~/.config/haven` on Linux), and `plugins\` next to `haven.exe`.
 On Linux the same names apply with `/` and without `.exe`.
 
-Two plugins are bundled and start with haven: the app launcher (`plugins/launcher`, executable
-`launcher-plugin.exe`) and the calculator (`plugins/calc`, executable `calc-plugin.exe`). In an
+Three plugins are bundled. The app launcher (`plugins/launcher`, executable `launcher-plugin.exe`)
+and the calculator (`plugins/calc`, executable `calc-plugin.exe`) start with haven; the music player
+(`plugins/music`, executable `music-plugin.exe`) starts when a menu has `centre = "music"` (5.5). In an
 installed layout put each plugin's folder (`plugin.toml` and its `.exe`) in `plugins\` next to
 `haven.exe`. In a source checkout `cargo build` is enough: it builds `haven.exe` and the bundled
 plugin executables into `target\<profile>`, and `haven.exe` also scans the `plugins` folder of the
 checkout (found by walking up from the program's folder) and takes each plugin's program from its
-own folder. When `target` is somewhere else, copy `plugins\launcher` and `plugins\calc` next to
-`haven.exe` together with their executables.
+own folder. When `target` is somewhere else, copy `plugins\launcher`, `plugins\calc` and
+`plugins\music` next to `haven.exe` together with their executables.
 
 The launcher has two settings, written in `config.toml` under `[plugins.launcher]` (see
 `config-reference.toml`): `folders` (your own folders with portable programs, separated by `;`)
@@ -304,7 +305,8 @@ greeting = "hi"      # one of your [[settings]]
 `config.toml` holds only what the user changed; the file `config-reference.toml` next to it lists
 every setting of haven (the `[plugins]` section at its end shows this table) and is rewritten by
 haven at every start. Describe your own settings in your plugin's README: the reference cannot
-know them.
+know them. The settings window shows rows for the bundled plugins only; for yours it has the page
+with the file itself.
 
 `[deadlines]` (all optional, milliseconds; see section 4.6 for what they do). haven honours them:
 both the process host and the supervisor use your values. A value outside the allowed range is

@@ -20,6 +20,7 @@ use haven_app::backend::Backend;
 use haven_app::error::AppError;
 use haven_app::instance::InstanceId;
 use haven_app::ipc::{Request, Response, send};
+use haven_app::settings::WindowCommand;
 use haven_testkit::FakePlatform;
 use serde_json::Value;
 use tempfile::TempDir;
@@ -108,12 +109,17 @@ impl Harness {
         config: &str,
         customize: impl FnOnce(&FakePlatform, &mut Backend),
     ) -> Self {
-        Self::start_inner(config, None, |_| {}, customize)
+        Self::start_inner(config, None, |_| {}, customize, None)
     }
 
     /// Like `start_with`, with a `state/fields.toml` left by an earlier run.
     pub fn start_saved(config: &str, fields: Option<&str>, setup: impl FnOnce(&FakePlatform)) -> Self {
-        Self::start_inner(config, fields, setup, |_, _| {})
+        Self::start_inner(config, fields, setup, |_, _| {}, None)
+    }
+
+    /// An instance that opens its settings window with this command.
+    pub fn start_with_window(config: &str, window: WindowCommand) -> Self {
+        Self::start_inner(config, None, |_| {}, |_, _| {}, Some(window))
     }
 
     fn start_inner(
@@ -121,6 +127,7 @@ impl Harness {
         fields: Option<&str>,
         setup: impl FnOnce(&FakePlatform),
         customize: impl FnOnce(&FakePlatform, &mut Backend),
+        window: Option<WindowCommand>,
     ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("config.toml"), config).unwrap();
@@ -150,6 +157,7 @@ impl Harness {
         options.prestart_delay = Duration::from_secs(3600);
         options.note_time = Duration::from_millis(1500);
         options.cursor_refresh = Duration::from_millis(50);
+        options.window = window;
         let mut b = backend(&fake);
         customize(&fake, &mut b);
         let thread = thread::spawn(move || run_with(&options, b));

@@ -1,0 +1,81 @@
+// The hotkey of a row: recorded from the keyboard, cleared or typed.
+
+import { Item, Act, Nav, Button, Link, Field, Dim } from "common.slint";
+
+export component Recorder inherits FocusScope {
+    in property <Item> item;
+    property <bool> rec: item.value2 == "rec";
+
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
+    preferred-width: body.preferred-width;
+    min-width: body.min-width;
+    height: body.preferred-height;
+
+    function hear(event: KeyEvent) -> EventResult {
+        if (!self.rec) {
+            return reject;
+        }
+        Act.command("rec-key", self.item.id, (event.modifiers.control ? "C" : "")
+            + (event.modifiers.alt ? "A" : "")
+            + (event.modifiers.shift ? "S" : "")
+            + (event.modifiers.meta ? "M" : "")
+            + "|" + event.text);
+        accept
+    }
+
+    capture-key-pressed(event) => { self.hear(event) }
+    key-pressed(event) => { self.hear(event) }
+    // The window asks whether what holds the keys is still there.
+    property <int> asked: Nav.asked;
+    changed asked => {
+        if (self.has-focus) {
+            Nav.answered = Nav.asked;
+        }
+    }
+    changed has-focus => {
+        Nav.holding = self.has-focus;
+        if (!self.has-focus && self.rec) {
+            Act.command("rec-stop", self.item.id, "");
+        }
+    }
+
+    body := VerticalLayout {
+        spacing: 6px;
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            Button {
+                text: root.rec ? "Press the keys" : root.item.value != "" ? root.item.value : "Not set";
+                accessible-label: root.item.label + ": " + self.text;
+                current: root.rec;
+                run => {
+                    Act.send("rec-start", root.item.id, "");
+                    root.focus();
+                }
+            }
+            if root.item.value != "" && !root.rec: Button {
+                quiet: true;
+                text: "Clear";
+                accessible-label: root.item.label + ": clear";
+                run => { Act.send("rec-clear", root.item.id, ""); }
+            }
+        }
+        if root.rec: Dim { text: "Esc cancels. Backspace turns the hotkey off."; }
+        if !root.rec: HorizontalLayout {
+            alignment: start;
+            Link {
+                text: "Type it instead";
+                run => { Act.send("rec-type", root.item.id, ""); }
+            }
+        }
+        if root.item.value2 == "type": Field {
+            width: 230px;
+            name: root.item.label;
+            placeholder: "Ctrl+Space";
+            command: "set";
+            id: root.item.id;
+            value: root.item.unit != "" ? root.item.unit : root.item.value;
+        }
+    }
+}

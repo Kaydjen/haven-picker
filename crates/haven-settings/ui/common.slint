@@ -1,0 +1,947 @@
+// Data, colours and the small controls of the settings window.
+
+export struct Opt {
+    id: string,
+    label: string,
+    // SVG path commands on a 24 x 24 field; empty for none.
+    icon: string,
+}
+
+export struct Item {
+    kind: string,
+    id: string,
+    control: string,
+    label: string,
+    desc: string,
+    group: string,
+    icon: string,
+    back: string,
+    value: string,
+    value2: string,
+    on: bool,
+    number: float,
+    lo: float,
+    hi: float,
+    step: float,
+    unit: string,
+    options: [Opt],
+    swatch: color,
+    error: string,
+    hit: bool,
+    first: bool,
+    last: bool,
+    in-file: bool,
+}
+
+export struct Banner {
+    text: string,
+    soft: bool,
+    button: string,
+    command: string,
+    id: string,
+}
+
+export struct Line {
+    number: int,
+    key: string,
+    middle: string,
+    rest: string,
+    cls: string,
+    marked: bool,
+}
+
+export struct Ref {
+    id: string,
+    code: string,
+    about: string,
+    in-file: bool,
+    can-add: bool,
+    marked: bool,
+}
+
+export struct Picture {
+    id: string,
+    name: string,
+    picture: image,
+}
+
+// The pictures haven brings, for the icon of an item.
+export global Pictures {
+    in property <[Picture]> list;
+}
+
+export global Look {
+    in property <string> font;
+    in property <string> mono: "Noto Sans Mono";
+    out property <color> bg: #0b0b0b;
+    out property <color> side: #060606;
+    out property <color> card: #141414;
+    out property <color> up: #222222;
+    out property <color> up-hover: #2a2a2a;
+    out property <color> line: #1c1c1c;
+    out property <color> ink: #eeeef0;
+    out property <color> dim: #a0a1a8;
+    out property <color> red: #e5353b;
+    out property <color> red-text: #ff7277;
+    out property <color> field: #0c0c0c;
+    out property <color> field-edge: #353535;
+}
+
+// The box with the full words of a row or a button, shown above it when the pointer has rested
+// on it for a moment. What is nearer to the pointer wins: a button in a row over the row.
+export global Tip {
+    in-out property <string> row;
+    in-out property <string> row-text;
+    in-out property <string> near;
+    in-out property <string> near-text;
+    // Counts the changes of what is under the pointer: each starts the wait anew.
+    in-out property <int> serial;
+    in-out property <bool> open;
+    // Pressed or typed: quiet until the pointer goes to something else.
+    in-out property <bool> quiet;
+    out property <string> text: self.near != "" ? self.near-text : self.row-text;
+    // Its place, told by the owner when it opens.
+    in-out property <length> at-x;
+    in-out property <length> at-y;
+    in-out property <length> at-height;
+
+    function anew() {
+        self.open = false;
+        self.quiet = false;
+        self.serial += 1;
+    }
+    public function enter-row(owner: string, text: string) {
+        self.row = owner;
+        self.row-text = text;
+        self.anew();
+    }
+    public function leave-row(owner: string) {
+        if (self.row == owner) {
+            self.row = "";
+            self.row-text = "";
+            self.anew();
+        }
+    }
+    public function enter(owner: string, text: string) {
+        self.near = owner;
+        self.near-text = text;
+        self.anew();
+    }
+    public function leave(owner: string) {
+        if (self.near == owner) {
+            self.near = "";
+            self.near-text = "";
+            self.anew();
+        }
+    }
+    public function hush() {
+        self.open = false;
+        self.quiet = true;
+    }
+    public function place(x: length, y: length, height: length) {
+        self.at-x = x;
+        self.at-y = y;
+        self.at-height = height;
+    }
+}
+
+// Every action goes through here, so that text still in a field is sent first.
+export global Act {
+    callback command(string, string, string);
+    in-out property <string> pending-id;
+    in-out property <string> pending-value;
+    in-out property <string> pending-name;
+
+    public function hold(name: string, id: string, value: string) {
+        self.pending-name = name;
+        self.pending-id = id;
+        self.pending-value = value;
+        Tip.hush();
+    }
+
+    public function flush() {
+        Tip.hush();
+        if (self.pending-name != "") {
+            self.command(self.pending-name, self.pending-id, self.pending-value);
+            self.pending-name = "";
+        }
+    }
+
+    public function send(name: string, id: string, value: string) {
+        self.flush();
+        self.command(name, id, value);
+    }
+}
+
+// A control reached with the keyboard asks to be scrolled into view.
+export global Nav {
+    in-out property <length> at;
+    in-out property <length> height;
+    // Tells which of the columns that scroll on their own holds it.
+    in-out property <length> from-left;
+    in-out property <int> serial;
+    // A control that goes away with the keyboard on it leaves no one to take the keys, and says
+    // nothing. So the holder is asked to answer after each change of what is shown.
+    in-out property <bool> holding;
+    in-out property <int> asked;
+    in-out property <int> answered;
+    in-out property <int> changes;
+
+    public function reveal(at: length, height: length) {
+        self.at = at;
+        self.height = height;
+        self.serial += 1;
+    }
+}
+
+export component Body inherits Text {
+    color: Look.ink;
+    font-family: Look.font;
+    font-size: 15px;
+    vertical-alignment: center;
+}
+
+export component Dim inherits Body {
+    color: Look.dim;
+    font-size: 13px;
+    wrap: word-wrap;
+}
+
+export component Icon inherits Path {
+    width: 18px;
+    height: 18px;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    stroke: Look.ink;
+    stroke-width: 1.35px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    fill: transparent;
+}
+
+// What can be pressed: by pointer, Enter or space. The ring shows for the keyboard only.
+export component Press inherits Rectangle {
+    in property <bool> enabled: true;
+    // What it does in full words, for a pointer that rests on it.
+    in property <string> tip;
+    out property <bool> hover: touch.has-hover && self.enabled;
+    out property <bool> ringed;
+    callback run();
+    callback key(string) -> bool;
+
+    forward-focus: scope;
+    accessible-role: button;
+    accessible-action-default => { self.run(); }
+
+    property <int> asked: Nav.asked;
+    changed asked => {
+        if (scope.has-focus) {
+            Nav.answered = Nav.asked;
+        }
+    }
+
+    scope := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        width: 0px;
+        focus-gained(reason) => {
+            Nav.holding = true;
+            // A list or a picker that closes hands the focus back as it was.
+            if (reason != FocusReason.popup-activation && reason != FocusReason.window-activation) {
+                root.ringed = reason == FocusReason.tab-navigation;
+            }
+            if (reason == FocusReason.tab-navigation) {
+                Nav.from-left = root.absolute-position.x;
+                Nav.reveal(root.absolute-position.y, root.height);
+            }
+        }
+        focus-lost(reason) => {
+            Nav.holding = false;
+            if (reason != FocusReason.popup-activation && reason != FocusReason.window-activation) {
+                root.ringed = false;
+            }
+        }
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.run();
+                return accept;
+            }
+            if (root.key(event.text)) {
+                return accept;
+            }
+            reject
+        }
+    }
+
+    property <bool> tip-open: Tip.open;
+    changed tip-open => {
+        if (self.tip-open && self.tip != "" && Tip.near == self.accessible-label) {
+            Tip.place(self.absolute-position.x, self.absolute-position.y, self.height);
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        changed has-hover => {
+            if (root.tip != "") {
+                if (self.has-hover) {
+                    Tip.enter(root.accessible-label, root.tip);
+                } else {
+                    Tip.leave(root.accessible-label);
+                }
+            }
+        }
+        clicked => { root.run(); }
+    }
+
+    @children
+
+    if root.ringed: Rectangle {
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        border-width: 2px;
+        border-color: Look.red;
+        border-radius: 10px;
+    }
+}
+
+export component Button inherits Press {
+    in property <string> text;
+    in property <string> icon;
+    // Only the drawing is seen; the text is for the box and for a screen reader.
+    in property <bool> bare;
+    in property <bool> small;
+    in property <bool> quiet;
+    // What the button opens is shown.
+    in property <bool> current;
+    border-width: self.current ? 1px : 0px;
+    border-color: #8a8b92;
+    accessible-checked: self.current;
+    accessible-label: self.text;
+    height: self.small ? 28px : 36px;
+    min-width: self.bare ? self.height
+        : label.preferred-width + (self.small ? 20px : 28px) + (self.icon != "" ? 23px : 0px);
+    preferred-width: self.min-width;
+    border-radius: 8px;
+    background: self.quiet ? (self.hover ? Look.up : transparent) : self.hover ? Look.up-hover : Look.up;
+    opacity: self.enabled ? 1 : 0.5;
+
+    if root.icon != "": Icon {
+        x: root.bare ? (parent.width - self.width) / 2 : (parent.width - label.preferred-width - 23px) / 2;
+        width: 16px;
+        height: 16px;
+        commands: root.icon;
+    }
+
+    label := Body {
+        x: root.icon != "" ? (parent.width - self.width) / 2 + 11.5px : (parent.width - self.width) / 2;
+        width: self.preferred-width;
+        visible: !root.bare;
+        text: root.text;
+        font-size: root.small ? 13px : 14px;
+    }
+}
+
+// Underlined text that does something.
+export component Link inherits Press {
+    in property <string> text;
+    // A name that leads somewhere is underlined only under the pointer.
+    in property <bool> plain;
+    accessible-label: self.text;
+    min-width: label.preferred-width;
+    preferred-width: self.min-width;
+    height: label.preferred-height + 4px;
+
+    label := Body {
+        x: 0px;
+        text: root.text;
+        font-size: 13px;
+        color: root.hover ? Look.ink : Look.dim;
+    }
+
+    if !root.plain || root.hover: Rectangle {
+        x: 0px;
+        y: parent.height - 3px;
+        width: label.preferred-width;
+        height: 1px;
+        background: label.color;
+    }
+}
+
+export component Switch inherits Press {
+    in property <bool> on;
+    accessible-role: switch;
+    accessible-checked: self.on;
+    width: 42px;
+    height: 24px;
+    border-radius: 12px;
+    background: self.on ? Look.red : #3a3a3a;
+
+    Rectangle {
+        x: root.on ? 21px : 3px;
+        y: 3px;
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        background: white;
+        animate x { duration: 120ms; }
+    }
+}
+
+export component Segmented inherits Rectangle {
+    in property <[Opt]> options;
+    in property <string> value;
+    in property <string> name;
+    callback chosen(string);
+
+    height: 36px;
+    min-width: row.preferred-width;
+    preferred-width: self.min-width;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: Look.field-edge;
+    background: Look.field;
+
+    row := HorizontalLayout {
+        padding: 3px;
+        spacing: 2px;
+        for option in root.options: Press {
+            accessible-label: root.name + ": " + option.label;
+            accessible-checked: root.value == option.id;
+            min-width: text.preferred-width + 18px;
+            border-radius: 6px;
+            background: root.value == option.id ? #303030 : self.hover ? #1d1d1d : transparent;
+            run => { root.chosen(option.id); }
+            text := Body {
+                text: option.label;
+                font-size: 14px;
+                horizontal-alignment: center;
+                color: root.value == option.id ? white : #c0c1c6;
+            }
+        }
+    }
+}
+
+// One line of text; taken on Enter or when the field is left.
+export component Field inherits Rectangle {
+    in property <string> value;
+    in property <string> placeholder;
+    in property <string> name;
+    // Command and row the text is for; without a command the field only reports.
+    in property <string> command;
+    in property <string> id;
+    in property <string> prefix;
+    in property <bool> numeric;
+    in property <bool> mono;
+    in property <bool> enabled: true;
+    out property <string> text <=> input.text;
+    callback edited(string);
+    callback entered(string);
+    callback escaped();
+
+    min-width: 60px;
+    height: 36px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: input.has-focus ? Look.red : Look.field-edge;
+    background: Look.field;
+    forward-focus: input;
+
+    public function clear() {
+        input.text = "";
+    }
+
+    public function enter() {
+        input.focus();
+    }
+
+    property <int> asked: Nav.asked;
+    changed asked => {
+        if (input.has-focus) {
+            Nav.answered = Nav.asked;
+        }
+    }
+
+    function commit() {
+        if (Act.pending-id == root.id && Act.pending-name == root.command) {
+            Act.flush();
+        }
+    }
+
+    changed value => { input.text = self.value; }
+
+    if input.text == "": Dim {
+        x: 10px;
+        width: parent.width - 20px;
+        text: root.placeholder;
+        wrap: no-wrap;
+        overflow: elide;
+        horizontal-alignment: root.numeric ? right : left;
+    }
+
+    Rectangle {
+        x: 10px;
+        width: parent.width - 20px;
+        clip: true;
+
+        // Redo is not one of the keys a TextInput takes everywhere: keep the window from acting
+        // on it while a field is typed in.
+        FocusScope {
+            focus-on-click: false;
+            focus-on-tab-navigation: false;
+            key-pressed(event) => {
+                if (event.modifiers.control && (event.text == "z" || event.text == "Z" || event.text == "y")) {
+                    return accept;
+                }
+                reject
+            }
+
+            input := TextInput {
+                text: root.value;
+                width: max(parent.width, self.preferred-width);
+                x: min(0px, max(parent.width - self.width, parent.width / 2 - self.cursor-position-x));
+                y: 0px;
+                height: parent.height;
+                single-line: true;
+                enabled: root.enabled;
+                color: Look.ink;
+                selection-background-color: Look.red;
+                selection-foreground-color: white;
+                font-family: root.mono ? Look.mono : Look.font;
+                font-size: root.mono ? 13px : 14px;
+                vertical-alignment: center;
+                horizontal-alignment: root.numeric ? right : left;
+                accessible-role: text-input;
+                accessible-label: root.name;
+                property <length> cursor-position-x;
+                cursor-position-changed(p) => { self.cursor-position-x = p.x; }
+                edited => {
+                    if (root.command != "") {
+                        Act.hold(root.command, root.id, root.prefix + self.text);
+                    }
+                    root.edited(self.text);
+                }
+                accepted => {
+                    root.commit();
+                    root.entered(self.text);
+                }
+                changed has-focus => {
+                    Nav.holding = self.has-focus;
+                    if (self.has-focus) {
+                        Nav.from-left = root.absolute-position.x;
+                        Nav.reveal(root.absolute-position.y, root.height);
+                    } else {
+                        root.commit();
+                    }
+                }
+                key-pressed(event) => {
+                    if (event.text == Key.Escape) {
+                        // What was typed and not sent yet is dropped.
+                        if (root.command != "" && Act.pending-name == root.command && Act.pending-id == root.id) {
+                            Act.pending-name = "";
+                            self.text = root.value;
+                        }
+                        root.escaped();
+                    }
+                    reject
+                }
+            }
+        }
+    }
+}
+
+export component Slider inherits Press {
+    in property <float> value;
+    in property <float> lo;
+    in property <float> hi;
+    in property <float> step;
+    callback moved(float);
+    callback let-go(float);
+
+    property <float> now: self.value;
+    property <float> part: max(0, min(1, (self.now - self.lo) / max(0.0001, self.hi - self.lo)));
+    changed value => {
+        // While it is dragged the hand decides: what comes back is already old.
+        if (!drag.pressed) {
+            self.now = self.value;
+        }
+    }
+
+    function snap(v: float) -> float {
+        return max(self.lo, min(self.hi, self.lo + round((v - self.lo) / self.step) * self.step));
+    }
+
+    function step-by(by: float) {
+        self.now = self.snap(self.now + by * self.step);
+        self.let-go(self.now);
+    }
+
+    width: 130px;
+    height: 24px;
+    accessible-role: slider;
+    accessible-value: self.now;
+    accessible-value-minimum: self.lo;
+    accessible-value-maximum: self.hi;
+    key(k) => {
+        if (k == Key.LeftArrow || k == Key.DownArrow) {
+            self.step-by(-1);
+            return true;
+        }
+        if (k == Key.RightArrow || k == Key.UpArrow) {
+            self.step-by(1);
+            return true;
+        }
+        return false;
+    }
+
+    Rectangle {
+        x: 0px;
+        width: parent.width;
+        height: 4px;
+        border-radius: 2px;
+        background: #3a3a3a;
+    }
+
+    Rectangle {
+        x: 0px;
+        width: 8px + (parent.width - 16px) * root.part;
+        height: 4px;
+        border-radius: 2px;
+        background: Look.red;
+    }
+
+    Rectangle {
+        x: (parent.width - 16px) * root.part;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: Look.ink;
+    }
+
+    drag := TouchArea {
+        function follow() {
+            root.now = root.snap(root.lo + (self.mouse-x - 8px) / (self.width - 16px) * (root.hi - root.lo));
+            root.moved(root.now);
+        }
+        mouse-cursor: pointer;
+        moved => {
+            if (self.pressed) {
+                self.follow();
+            }
+        }
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                Act.flush();
+                self.follow();
+            }
+            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.up) {
+                self.follow();
+                root.let-go(root.now);
+            }
+        }
+    }
+}
+
+export component Dropdown inherits Press {
+    in property <[Opt]> options;
+    in property <string> value;
+    in property <string> name;
+    callback chosen(string);
+
+    property <int> at;
+    property <string> shown;
+
+    for option[i] in root.options: Rectangle {
+        property <bool> current: option.id == root.value;
+        function take() {
+            if (self.current) {
+                root.at = i;
+                root.shown = option.label;
+            }
+        }
+        width: 0px;
+        height: 0px;
+        init => { self.take(); }
+        changed current => { self.take(); }
+    }
+
+    function step-by(by: int) {
+        if (self.at + by >= 0 && self.at + by < self.options.length) {
+            self.chosen(self.options[self.at + by].id);
+        }
+    }
+
+    accessible-role: combobox;
+    accessible-label: self.name;
+    accessible-value: self.shown;
+    height: 36px;
+    min-width: max(150px, text.preferred-width + 40px);
+    preferred-width: self.min-width;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Look.field-edge;
+    background: self.hover ? #161616 : Look.field;
+    run => {
+        Tip.hush();
+        list.show();
+    }
+    key(k) => {
+        if (k == Key.UpArrow || k == Key.LeftArrow) {
+            self.step-by(-1);
+            return true;
+        }
+        if (k == Key.DownArrow || k == Key.RightArrow) {
+            self.step-by(1);
+            return true;
+        }
+        return false;
+    }
+
+    text := Body {
+        x: 10px;
+        width: parent.width - 36px;
+        text: root.shown;
+        font-size: 14px;
+        overflow: elide;
+    }
+
+    Body {
+        x: parent.width - 24px;
+        width: 16px;
+        text: "\u{25BE}";
+        color: Look.dim;
+    }
+
+    list := PopupWindow {
+        // Wide enough for its longest entry, and never past the right end of the field.
+        x: root.width - self.width;
+        y: root.height + 4px;
+        width: max(root.width, entries.preferred-width);
+        height: entries.preferred-height;
+
+        property <int> lit: root.at;
+
+        Rectangle {
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: #444444;
+            background: #1b1b1b;
+        }
+
+        keys := FocusScope {
+            init => { self.focus(); }
+            key-pressed(event) => {
+                if (event.text == Key.UpArrow) {
+                    list.lit = max(0, list.lit - 1);
+                    return accept;
+                }
+                if (event.text == Key.DownArrow) {
+                    list.lit = min(root.options.length - 1, list.lit + 1);
+                    return accept;
+                }
+                if (event.text == Key.Return || event.text == " ") {
+                    root.chosen(root.options[list.lit].id);
+                    list.close();
+                    return accept;
+                }
+                if (event.text == Key.Escape) {
+                    list.close();
+                    return accept;
+                }
+                reject
+            }
+        }
+
+        entries := VerticalLayout {
+            padding: 4px;
+            for option[i] in root.options: Rectangle {
+                height: 30px;
+                border-radius: 5px;
+                background: list.lit == i ? #303030 : transparent;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    Body {
+                        text: option.label;
+                        font-size: 14px;
+                        overflow: elide;
+                        vertical-alignment: center;
+                    }
+                }
+                TouchArea {
+                    changed has-hover => {
+                        if (self.has-hover) {
+                            list.lit = i;
+                        }
+                    }
+                    clicked => { root.chosen(option.id); }
+                }
+            }
+        }
+    }
+}
+
+// The swatch of a colour and, on request, a square to pick one from.
+export component Swatch inherits Press {
+    in property <color> value;
+    in property <string> name;
+    // "hue,saturation,value", each from 0.
+    callback picked(string);
+
+    property <float> hue;
+    property <float> sat;
+    property <float> val;
+
+    function load() {
+        self.hue = self.value.to-hsv().hue;
+        self.sat = self.value.to-hsv().saturation;
+        self.val = self.value.to-hsv().value;
+    }
+
+    function give() {
+        self.picked(self.hue + "," + self.sat + "," + self.val);
+    }
+
+    accessible-label: self.name + ": pick a colour";
+    width: 38px;
+    height: 36px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Look.field-edge;
+    background: Look.field;
+    run => {
+        Tip.hush();
+        self.load();
+        picker.show();
+    }
+
+    Rectangle {
+        x: 4px;
+        y: 4px;
+        width: parent.width - 8px;
+        height: parent.height - 8px;
+        border-radius: 5px;
+        background: root.value;
+    }
+
+    picker := PopupWindow {
+        x: root.width - self.width;
+        y: root.height + 4px;
+        width: 220px;
+        height: 182px;
+        close-policy: close-on-click-outside;
+
+        Rectangle {
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: #444444;
+            background: #1b1b1b;
+        }
+
+        FocusScope {
+            width: 0px;
+            init => { self.focus(); }
+            key-pressed(event) => {
+                if (event.text == Key.LeftArrow) {
+                    root.sat = max(0, root.sat - 0.02);
+                } else if (event.text == Key.RightArrow) {
+                    root.sat = min(1, root.sat + 0.02);
+                } else if (event.text == Key.UpArrow) {
+                    root.val = min(1, root.val + 0.02);
+                } else if (event.text == Key.DownArrow) {
+                    root.val = max(0, root.val - 0.02);
+                } else if (event.text == Key.PageUp) {
+                    root.hue = mod(root.hue + 6, 360);
+                } else if (event.text == Key.PageDown) {
+                    root.hue = mod(root.hue + 354, 360);
+                } else if (event.text == Key.Return) {
+                    picker.close();
+                    return accept;
+                } else if (event.text == Key.Escape) {
+                    picker.close();
+                    return accept;
+                } else {
+                    return reject;
+                }
+                root.give();
+                accept
+            }
+        }
+
+        square := Rectangle {
+            x: 10px;
+            y: 10px;
+            width: 200px;
+            height: 130px;
+            background: @linear-gradient(90deg, white 0%, hsv(root.hue, 1, 1) 100%);
+            Rectangle {
+                background: @linear-gradient(180deg, transparent 0%, black 100%);
+            }
+            Rectangle {
+                x: root.sat * parent.width - 6px;
+                y: (1 - root.val) * parent.height - 6px;
+                width: 12px;
+                height: 12px;
+                border-radius: 6px;
+                border-width: 2px;
+                border-color: white;
+            }
+            TouchArea {
+                function follow() {
+                    root.sat = max(0, min(1, self.mouse-x / self.width));
+                    root.val = 1 - max(0, min(1, self.mouse-y / self.height));
+                }
+                moved => {
+                    if (self.pressed) {
+                        self.follow();
+                    }
+                }
+                pointer-event(event) => {
+                    if (event.kind == PointerEventKind.down) {
+                        self.follow();
+                    }
+                    if (event.kind == PointerEventKind.up) {
+                        root.give();
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            x: 10px;
+            y: 152px;
+            width: 200px;
+            height: 18px;
+            background: @linear-gradient(90deg, #ff0000 0%, #ffff00 16.6%, #00ff00 33.3%, #00ffff 50%, #0000ff 66.6%, #ff00ff 83.3%, #ff0000 100%);
+            Rectangle {
+                x: root.hue / 360 * parent.width - 3px;
+                width: 6px;
+                height: parent.height + 4px;
+                y: -2px;
+                border-width: 2px;
+                border-color: white;
+            }
+            TouchArea {
+                function follow() {
+                    root.hue = max(0, min(359, self.mouse-x / self.width * 360));
+                }
+                moved => {
+                    if (self.pressed) {
+                        self.follow();
+                    }
+                }
+                pointer-event(event) => {
+                    if (event.kind == PointerEventKind.down) {
+                        self.follow();
+                    }
+                    if (event.kind == PointerEventKind.up) {
+                        root.give();
+                    }
+                }
+            }
+        }
+    }
+}

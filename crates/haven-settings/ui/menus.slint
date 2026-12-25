@@ -1,0 +1,145 @@
+// The wheel of a menu page and the buttons above it.
+
+import { Act, Nav, Look, Button, Link, Body, Dim } from "common.slint";
+
+// The wheel is clicked, dragged and walked through with the keyboard.
+export component WheelEditor inherits Rectangle {
+    in property <image> source;
+    in property <length> side;
+    height: self.side + 24px;
+    property <bool> ringed;
+
+    // The window asks whether what holds the keys is still there.
+    property <int> asked: Nav.asked;
+    changed asked => {
+        if (keys.has-focus) {
+            Nav.answered = Nav.asked;
+        }
+    }
+
+    keys := FocusScope {
+        width: 0px;
+        focus-on-click: false;
+        focus-gained(reason) => {
+            Nav.holding = true;
+            if (reason != FocusReason.window-activation) {
+                root.ringed = reason == FocusReason.tab-navigation;
+            }
+        }
+        focus-lost(reason) => {
+            Nav.holding = false;
+            if (reason != FocusReason.window-activation) {
+                root.ringed = false;
+            }
+        }
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow || event.text == Key.UpArrow) {
+                Act.send("wheel-key", "", event.modifiers.control ? "move-prev" : "prev");
+            } else if (event.text == Key.RightArrow || event.text == Key.DownArrow) {
+                Act.send("wheel-key", "", event.modifiers.control ? "move-next" : "next");
+            } else if (event.text == Key.Return) {
+                Act.send("wheel-key", "", "enter");
+            } else if (event.text == Key.Delete) {
+                Act.send("wheel-key", "", "delete");
+            } else if (event.text == Key.Backspace || event.text == Key.Escape) {
+                Act.send("wheel-key", "", "up");
+            } else {
+                return reject;
+            }
+            accept
+        }
+    }
+
+    picture := Image {
+        x: (parent.width - self.width) / 2;
+        y: 12px;
+        width: root.side;
+        height: root.side;
+        source: root.source;
+        accessible-role: image;
+        accessible-label: "The wheel. Arrows choose an item, Ctrl and arrows move it, Enter opens a smaller wheel, Delete removes the item.";
+
+        touch := TouchArea {
+            property <bool> dragging;
+            function at() -> string {
+                (self.mouse-x / self.width * 2 - 1) + "," + (self.mouse-y / self.height * 2 - 1)
+            }
+            mouse-cursor: self.dragging ? grabbing : pointer;
+            pointer-event(event) => {
+                if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                    self.dragging = false;
+                    keys.focus();
+                    Act.send("wheel-press", "", self.at());
+                }
+                if (event.button == PointerEventButton.left && event.kind == PointerEventKind.up) {
+                    self.dragging = false;
+                    Act.send("wheel-drop", "", self.at());
+                }
+            }
+            moved => {
+                if (self.pressed && (self.dragging
+                    || abs(self.mouse-x - self.pressed-x) > 8px
+                    || abs(self.mouse-y - self.pressed-y) > 8px)) {
+                    self.dragging = true;
+                    Act.command("wheel-drag", "", self.at());
+                }
+            }
+            double-clicked => { Act.send("wheel-double", "", self.at()); }
+        }
+    }
+
+    if root.ringed: Rectangle {
+        x: picture.x;
+        y: picture.y;
+        width: picture.width;
+        height: picture.height;
+        border-width: 2px;
+        border-color: Look.red;
+        border-radius: 10px;
+    }
+}
+
+export component MenuButtons inherits HorizontalLayout {
+    in property <bool> centre;
+    in property <bool> can-add;
+    in property <bool> locked;
+    alignment: start;
+    spacing: 8px;
+    Button {
+        text: "Centre and hotkey";
+        icon: "M12 4 A8 8 0 1 0 12 20 A8 8 0 1 0 12 4 M12 10 A2 2 0 1 0 12 14 A2 2 0 1 0 12 10";
+        tip: "The hotkey of this menu, what its centre shows, and its size.";
+        current: root.centre;
+        enabled: !root.locked;
+        run => { Act.send("menu-centre", "", ""); }
+    }
+    Button {
+        text: "Add item";
+        icon: "M12 5 L12 19 M5 12 L19 12";
+        tip: "Puts one more item on the wheel. A wheel holds up to 12.";
+        enabled: root.can-add && !root.locked;
+        run => { Act.send("menu-add", "", ""); }
+    }
+}
+
+// The way back out of a smaller wheel.
+export component Crumb inherits HorizontalLayout {
+    in property <string> up;
+    in property <string> here;
+    alignment: start;
+    spacing: 8px;
+    Link {
+        text: root.up;
+        accessible-label: "Back to " + root.up;
+        run => { Act.send("menu-up", "", ""); }
+    }
+    Dim {
+        text: "/";
+        vertical-alignment: center;
+    }
+    Body {
+        text: root.here;
+        font-weight: 600;
+        font-size: 14px;
+    }
+}

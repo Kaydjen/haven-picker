@@ -198,7 +198,7 @@ impl State {
                 AppendMenuW(menu, MF_STRING | MF_DISABLED, 0, wide(&self.status.tooltip).as_ptr());
                 AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
             }
-            item(ID_OPEN_CONFIG, "Open config");
+            item(ID_OPEN_CONFIG, "Settings");
             item(ID_CONFIG_REFERENCE, "Config reference");
             item(ID_RELOAD, "Reload");
             item(ID_SHOW_LOG, "Show log");

@@ -30,6 +30,15 @@ pub enum Request {
     State,
     Reload,
     Quit,
+    /// Start a plugin that stopped or failed once more.
+    RestartPlugin {
+        plugin: String,
+    },
+    /// Take no hotkeys for `seconds`, so that a window can record one; asking again renews the
+    /// pause, 0 ends it.
+    PauseHotkeys {
+        seconds: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

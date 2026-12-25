@@ -16,6 +16,7 @@ use crate::inbox::{Inbound, Inbox, Trace};
 use crate::instance::{InstanceId, InstanceLock, PlatformLock};
 use crate::ipc::IpcServer;
 use crate::owner::{Owner, OwnerInit};
+use crate::settings::WindowCommand;
 
 #[derive(Debug, Clone)]
 pub struct RunOptions {
@@ -39,6 +40,8 @@ pub struct RunOptions {
     /// Quit on SIGTERM, SIGINT and SIGHUP (Linux; only for a process that is haven and
     /// nothing else).
     pub stop_on_signals: bool,
+    /// Opens the settings window; without it `config.toml` is opened.
+    pub window: Option<WindowCommand>,
 }
 
 /// What haven tells the guard process that watches it.
@@ -74,6 +77,7 @@ impl RunOptions {
             supervision: None,
             fault: None,
             stop_on_signals: false,
+            window: None,
         }
     }
 }
@@ -157,6 +161,7 @@ fn serve(options: &RunOptions, backend: Backend) -> Result<RunOutcome, AppError>
         note_time: options.note_time,
         cursor_refresh: options.cursor_refresh,
         supervision: options.supervision.clone(),
+        window: options.window.clone(),
     })
     .map_err(AppError::Start)?;
     let server = IpcServer::start(&options.instance, inbox.clone())?;

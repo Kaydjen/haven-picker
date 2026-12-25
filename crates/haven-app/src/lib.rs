@@ -21,6 +21,7 @@ pub mod owner;
 pub mod plugins;
 pub mod render;
 pub mod scheduler;
+pub mod settings;
 #[cfg(target_os = "linux")]
 mod signals;
 pub mod state;

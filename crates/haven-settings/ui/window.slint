@@ -1,0 +1,1213 @@
+// The settings window: sidebar, the open page and the message at the bottom.
+
+import { ScrollView, ListView } from "std-widgets.slint";
+import { Item, Opt, Banner, Line, Ref, Look, Act, Nav, Tip, Body, Dim, Press, Button, Link, Field, Segmented, Dropdown, Icon, Pictures, Picture } from "common.slint";
+import { Entry } from "rows.slint";
+import { WheelEditor, MenuButtons, Crumb } from "menus.slint";
+export { Item, Opt, Banner, Line, Ref, Act, Look, Nav, Pictures, Picture }
+
+export struct Mock {
+    bg: color,
+    fg: color,
+    radius: length,
+    width: length,
+    height: length,
+    padding: length,
+    font-size: length,
+    row-height: length,
+    selected: color,
+    placeholder: color,
+    placeholder-text: string,
+    outline: color,
+    outline-unfocused: color,
+    outline-width: length,
+    pinned-radius: length,
+    pin: color,
+}
+
+component NavItem inherits Press {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> current;
+    in property <string> count;
+    in property <string> badge;
+    in property <bool> narrow;
+    height: 38px;
+    border-radius: 8px;
+    background: self.current ? #1c1c1c : self.hover ? #111111 : transparent;
+    accessible-label: self.text;
+    accessible-checked: self.current;
+    min-width: row.preferred-width;
+
+    row := HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                commands: root.icon;
+                stroke: root.current ? white : #c9cace;
+            }
+        }
+        Body {
+            text: root.text;
+            font-size: 14px;
+            color: root.current ? white : #c9cace;
+            horizontal-stretch: 1;
+        }
+        if root.count != "": Dim {
+            text: root.count;
+            wrap: no-wrap;
+        }
+        if root.badge != "": Dim {
+            text: root.badge;
+            color: Look.red-text;
+            wrap: no-wrap;
+        }
+    }
+
+    if root.current: Rectangle {
+        x: 0px;
+        y: 9px;
+        width: 3px;
+        height: parent.height - 18px;
+        border-radius: 2px;
+        background: Look.red;
+    }
+}
+
+component BannerBox inherits Rectangle {
+    in property <Banner> banner;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: banner.soft ? #5a4020 : #6b2629;
+    background: banner.soft ? #241a10 : #2b1416;
+
+    HorizontalLayout {
+        padding: 12px;
+        padding-left: 16px;
+        spacing: 12px;
+        Body {
+            text: banner.text;
+            font-size: 14px;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+            min-width: 0px;
+        }
+        if banner.button != "": VerticalLayout {
+            alignment: center;
+            Button {
+                text: banner.button;
+                run => { Act.send(banner.command, banner.id, ""); }
+            }
+        }
+    }
+}
+
+export component SettingsWindow inherits Window {
+    title: "haven settings";
+    background: Look.bg;
+    min-width: 400px;
+    min-height: 420px;
+    preferred-width: 1280px;
+    preferred-height: 860px;
+    default-font-family: Look.font;
+
+    in property <string> page: "behaviour";
+    in property <string> heading;
+    in property <string> intro;
+    in property <bool> searching;
+    in property <string> search-text;
+    in property <string> filter-text;
+    in property <[Item]> items;
+    in property <[Banner]> banners;
+    in property <bool> locked;
+    in property <int> changed-count;
+    in property <bool> broken;
+    in property <bool> can-undo;
+    in property <bool> can-redo;
+    in property <string> status;
+    in property <bool> status-bad;
+    in property <string> quiet;
+    in property <[string]> tabs;
+    in property <[string]> tab-icons;
+    in property <int> tab;
+    in property <[Opt]> scopes;
+    in property <string> scope;
+    in property <string> preview;
+    in property <image> preview-image;
+    in property <string> preview-caption;
+    // The caption is the resting one of "try", with its two words in their colours.
+    in property <bool> preview-resting;
+    in property <Mock> mock;
+    in property <bool> reset-all;
+    in property <string> folder;
+    in property <[Line]> lines;
+    // Characters in the longest line of the file.
+    in property <int> columns;
+    in property <[Ref]> refs;
+    in property <int> marked-line;
+    in property <string> file-text;
+    in property <string> toast;
+    in property <int> toast-serial;
+    in property <bool> toast-undo;
+    // The menus of the file and the one whose page is shown.
+    in property <[string]> menus;
+    in property <string> menu;
+    // Counts the pages and menus opened: each starts at the top.
+    in property <int> fresh;
+    // The page has the wheel that is edited, and what stands above it.
+    in property <bool> editor;
+    in property <string> editor-up;
+    in property <string> editor-here;
+    in property <bool> editor-can-add;
+    in property <bool> editor-centre;
+    // A hotkey is being recorded: every key belongs to the recorder.
+    in property <bool> recording;
+
+    // Side of the square the wheel is drawn in.
+    out property <length> preview-side: root.preview == "edit"
+        ? min(560px, (root.two ? root.page-width - 408px : root.page-width) - 24px)
+        : root.two ? 380px - 24px : min(436px, root.page-width - 24px);
+    callback preview-sized();
+
+    property <bool> narrow: self.width <= 720px;
+    property <bool> two: self.width >= 1060px;
+    property <bool> config: self.page == "config" && !self.searching;
+    property <length> side-width: self.narrow ? 0px : 236px;
+    property <length> top-height: self.narrow ? 52px : 0px;
+    property <length> page-width: min(
+        root.width - root.side-width - 56px,
+        root.preview != "" || root.page == "config" ? 1124px : 804px);
+    property <string> ring: "M12 4 A8 8 0 1 0 12 20 A8 8 0 1 0 12 4 M12 9 A3 3 0 1 0 12 15 A3 3 0 1 0 12 9";
+    property <string> plus: "M12 5 L12 19 M5 12 L19 12";
+    property <bool> toast-shown;
+    property <[{ id: string, label: string, icon: string, tip: string }]> settings-pages: [
+        { id: "behaviour", label: "Behaviour", icon: "M5 3 L11 19 L13.3 12.3 L20 10 Z", tip: "How menus open, how items are chosen, and when a menu closes." },
+        { id: "look", label: "Look", icon: "M12 3 A9 9 0 1 0 12 21 A9 9 0 1 0 12 3 M12 3 A9 9 0 0 1 12 21 M12 6 L18 6 M12 9 L20.5 9 M12 12 L21 12 M12 15 L20.5 15 M12 18 L18 18", tip: "Colours, sizes, fonts and animations." },
+        { id: "search", label: "Search field", icon: "M10.5 4.3 A6.2 6.2 0 1 0 10.5 16.7 A6.2 6.2 0 1 0 10.5 4.3 M15.2 15.2 L21 21", tip: "The field you type in to find programs and results." },
+        { id: "programs", label: "Programs", icon: "M8 4 L16 4 Q20 4 20 8 L20 16 Q20 20 16 20 L8 20 Q4 20 4 16 L4 8 Q4 4 8 4 Z M4 9 L20 9", tip: "Special rules while one program is in front, such as a game." },
+        { id: "plugins", label: "Plugins", icon: "M9 3 L9 8 M15 3 L15 8 M6 8 L18 8 L18 11 A6 6 0 0 1 6 11 Z M12 17 L12 21", tip: "The music player, the calculator, the launcher and other add-ons." },
+        { id: "general", label: "General", icon: "M12 8.8 A3.2 3.2 0 1 0 12 15.2 A3.2 3.2 0 1 0 12 8.8 M12 2.8 L12 5.8 M12 18.2 L12 21.2 M2.8 12 L5.8 12 M18.2 12 L21.2 12 M5.5 5.5 L7.6 7.6 M16.4 16.4 L18.5 18.5 M18.5 5.5 L16.4 7.6 M7.6 16.4 L5.5 18.5", tip: "Start with the computer, the log and the config folder." },
+    ];
+    property <[{ id: string, label: string, icon: string, tip: string }]> file-pages: [
+        { id: "changed", label: "Changed", icon: "M4 20 L8 19 L19 8 L16 5 L5 16 Z", tip: "Every setting that differs from how haven comes." },
+        { id: "config", label: "config.toml", icon: "M6 3 L14 3 L18 7 L18 21 L6 21 Z M9 12 L15 12 M9 16 L15 16", tip: "The file that holds all your settings." },
+    ];
+
+    changed preview-side => { self.preview-sized(); }
+    init => { self.preview-sized(); }
+    changed toast-serial => {
+        self.toast-shown = true;
+        toast-timer.restart();
+    }
+    changed search-text => {
+        if (self.search-text == "" && search-box.text != "") {
+            search-box.clear();
+        }
+        if (self.search-text == "" && top-search.text != "") {
+            top-search.clear();
+        }
+    }
+    changed page => {
+        flick.content-y = 0px;
+    }
+    changed fresh => {
+        flick.content-y = 0px;
+    }
+
+    toast-timer := Timer {
+        interval: root.toast-undo ? 6s : 4s;
+        running: root.toast-shown;
+        triggered => {
+            root.toast-shown = false;
+            Nav.changes += 1;
+        }
+    }
+
+    // Brings what the keyboard reached into view.
+    property <int> reveal: Nav.serial;
+    changed reveal => {
+        if (!self.config) {
+            if (Nav.at < flick.absolute-position.y + 8px) {
+                flick.content-y = min(0px, flick.content-y + (flick.absolute-position.y + 8px - Nav.at));
+            } else if (Nav.at + Nav.height > flick.absolute-position.y + flick.height - 8px) {
+                flick.content-y -= Nav.at + Nav.height - (flick.absolute-position.y + flick.height - 8px);
+            }
+        }
+    }
+
+    public function focus-search() {
+        if (root.narrow) {
+            top-search.enter();
+        } else {
+            search-box.enter();
+        }
+    }
+
+    forward-focus: keys;
+
+    // The keys come back to the window when what held them is gone. It is asked a moment after
+    // the change, when the page has been built anew.
+    property <int> changes: Nav.changes;
+    changed changes => {
+        ask-timer.running = true;
+    }
+    ask-timer := Timer {
+        interval: 60ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            Nav.asked += 1;
+            answer-timer.running = true;
+        }
+    }
+    answer-timer := Timer {
+        interval: 60ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if (Nav.holding && Nav.answered != Nav.asked) {
+                Nav.holding = false;
+                keys.focus();
+            }
+        }
+    }
+
+    // A banner that appeared is at the top of the page.
+    property <int> banner-count: root.banners.length;
+    changed banner-count => {
+        flick.content-y = 0px;
+    }
+
+    // The pointer has rested: the full words appear.
+    property <int> tips: Tip.serial;
+    changed tips => {
+        // Restarting does nothing to a timer that does not run.
+        if (tip-timer.running) {
+            tip-timer.restart();
+        } else {
+            tip-timer.running = true;
+        }
+    }
+    tip-timer := Timer {
+        interval: 400ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            Tip.open = Tip.text != "" && !Tip.quiet;
+        }
+    }
+    // What the box belongs to has moved away under it.
+    property <length> scrolled: flick.content-y + side-scroll.content-y;
+    changed scrolled => { Tip.open = false; }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if (!root.recording && event.modifiers.control && event.text == "f") {
+                root.focus-search();
+                return accept;
+            }
+            reject
+        }
+        key-pressed(event) => {
+            // A text field keeps these keys for its own text, so they arrive here only outside one.
+            if (event.modifiers.control && (event.text == "z" || event.text == "Z" || event.text == "y")) {
+                Act.send(event.text == "y" || event.modifiers.shift ? "redo" : "undo", "", "");
+                return accept;
+            }
+            if (event.text == Key.Escape && root.searching) {
+                search-box.clear();
+                top-search.clear();
+                Act.send("search", "", "");
+                return accept;
+            }
+            reject
+        }
+
+        // The sidebar of a wide window.
+        if !root.narrow: Rectangle {
+            x: 0px;
+            y: 0px;
+            width: root.side-width;
+            height: parent.height;
+            background: Look.side;
+        }
+
+        side := VerticalLayout {
+            x: 0px;
+            y: 0px;
+            width: root.narrow ? 0px : root.side-width;
+            height: root.narrow ? 0px : parent.height;
+            visible: !root.narrow;
+            padding: 10px;
+            spacing: 2px;
+
+            search-box := Field {
+                name: "Find a setting";
+                placeholder: "Find a setting";
+                enabled: !root.narrow;
+                edited(t) => { Act.send("search", "", t); }
+                escaped => {
+                    self.clear();
+                    Act.send("search", "", "");
+                }
+            }
+            side-scroll := Flickable {
+                vertical-stretch: 1;
+                min-height: 0px;
+                content-width: self.width;
+                content-height: max(self.height, pages.preferred-height);
+                public function show-entry(at: length, height: length) {
+                    if (at < self.absolute-position.y) {
+                        self.content-y += self.absolute-position.y - at;
+                    } else if (at + height > self.absolute-position.y + self.height) {
+                        self.content-y -= at + height - self.absolute-position.y - self.height;
+                    }
+                }
+                pages := VerticalLayout {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: self.preferred-height;
+                    alignment: start;
+                    spacing: 2px;
+                    VerticalLayout {
+                        padding-top: 12px;
+                        padding-bottom: 4px;
+                        padding-left: 11px;
+                        Dim { text: "Menus"; }
+                    }
+                    for name in root.menus: NavItem {
+                        text: name;
+                        icon: root.ring;
+                        current: root.page == "menu" && root.menu == name && !root.searching;
+                        enabled: !root.narrow;
+                        run => { Act.send("menu-open", name, ""); }
+                        changed ringed => {
+                            if (self.ringed) {
+                                side-scroll.show-entry(self.absolute-position.y, self.height);
+                            }
+                        }
+                    }
+                    NavItem {
+                        text: "New menu";
+                        tip: "Adds one more wheel. Give it a hotkey of its own to open it.";
+                        icon: root.plus;
+                        enabled: !root.narrow;
+                        run => { Act.send("menu-new", "", ""); }
+                    }
+                    VerticalLayout {
+                        padding-top: 12px;
+                        padding-bottom: 4px;
+                        padding-left: 11px;
+                        Dim { text: "Settings"; }
+                    }
+                    for entry in root.settings-pages: NavItem {
+                        text: entry.label;
+                        tip: entry.tip;
+                        icon: entry.icon;
+                        current: root.page == entry.id && !root.searching;
+                        enabled: !root.narrow;
+                        run => { Act.send("page", entry.id, ""); }
+                    }
+                    VerticalLayout {
+                        padding-top: 12px;
+                        padding-bottom: 4px;
+                        padding-left: 11px;
+                        Dim { text: "Your file"; }
+                    }
+                    for entry in root.file-pages: NavItem {
+                        text: entry.label;
+                        tip: entry.tip;
+                        icon: entry.icon;
+                        current: root.page == entry.id && !root.searching;
+                        count: entry.id == "changed" && root.changed-count > 0 ? root.changed-count : "";
+                        badge: entry.id == "config" && root.broken ? "error" : "";
+                        enabled: !root.narrow;
+                        run => { Act.send("page", entry.id, ""); }
+                    }
+                }
+            }
+            Rectangle {
+                height: 1px;
+                background: #1c1c1c;
+            }
+            VerticalLayout {
+                padding: 11px;
+                padding-bottom: 2px;
+                spacing: 8px;
+                Dim {
+                    text: root.status;
+                    color: root.status-bad ? Look.red-text : Look.dim;
+                }
+                if root.quiet != "": Dim { text: root.quiet; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Button {
+                        small: true;
+                        text: "Undo";
+                        icon: "M8 5 L4 9 L8 13 M4 9 L14 9 A5 5 0 0 1 14 19 L9 19";
+                        enabled: root.can-undo && !root.narrow;
+                        run => { Act.send("undo", "", ""); }
+                    }
+                    Button {
+                        small: true;
+                        text: "Redo";
+                        icon: "M16 5 L20 9 L16 13 M20 9 L10 9 A5 5 0 0 0 10 19 L15 19";
+                        enabled: root.can-redo && !root.narrow;
+                        run => { Act.send("redo", "", ""); }
+                    }
+                }
+            }
+        }
+
+        // The top bar of a narrow window.
+        if root.narrow: Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: root.top-height;
+            background: Look.side;
+        }
+
+        top := Flickable {
+            x: 0px;
+            y: 0px;
+            width: root.narrow ? parent.width : 0px;
+            height: root.top-height;
+            visible: root.narrow;
+            content-width: max(self.width, bar.preferred-width);
+
+            bar := HorizontalLayout {
+                padding: 7px;
+                spacing: 2px;
+                top-search := Field {
+                    width: 150px;
+                    name: "Find a setting";
+                    placeholder: "Find a setting";
+                    enabled: root.narrow;
+                    edited(t) => { Act.send("search", "", t); }
+                    escaped => {
+                        self.clear();
+                        Act.send("search", "", "");
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        small: true;
+                        text: "Undo";
+                        enabled: root.can-undo && root.narrow;
+                        run => { Act.send("undo", "", ""); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        small: true;
+                        text: "Redo";
+                        enabled: root.can-redo && root.narrow;
+                        run => { Act.send("redo", "", ""); }
+                    }
+                }
+                for name in root.menus: NavItem {
+                    narrow: true;
+                    text: name;
+                    icon: root.ring;
+                    current: root.page == "menu" && root.menu == name && !root.searching;
+                    enabled: root.narrow;
+                    run => { Act.send("menu-open", name, ""); }
+                }
+                NavItem {
+                    narrow: true;
+                    text: "New menu";
+                    icon: root.plus;
+                    enabled: root.narrow;
+                    run => { Act.send("menu-new", "", ""); }
+                }
+                for entry in root.settings-pages: NavItem {
+                    narrow: true;
+                    text: entry.label;
+                    icon: entry.icon;
+                    current: root.page == entry.id && !root.searching;
+                    badge: entry.id == "config" && root.broken ? "error" : "";
+                    enabled: root.narrow;
+                    run => { Act.send("page", entry.id, ""); }
+                }
+                for entry in root.file-pages: NavItem {
+                    narrow: true;
+                    text: entry.label;
+                    icon: entry.icon;
+                    current: root.page == entry.id && !root.searching;
+                    badge: entry.id == "config" && root.broken ? "error" : "";
+                    enabled: root.narrow;
+                    run => { Act.send("page", entry.id, ""); }
+                }
+            }
+        }
+
+        // Every page but config.toml.
+        flick := ScrollView {
+            x: root.side-width;
+            y: root.top-height;
+            width: parent.width - root.side-width;
+            height: parent.height - root.top-height;
+            visible: !root.config;
+            content-width: self.visible-width;
+            content-height: max(self.visible-height, head.preferred-height + 24px
+                + max(list.preferred-height + (root.two || root.preview == "" ? 0px : stage.height + 16px),
+                      root.preview != "" && root.two ? stage.height : 0px) + 60px);
+
+            head := VerticalLayout {
+                x: 28px;
+                y: 24px;
+                width: root.page-width;
+                height: self.preferred-height;
+                spacing: 12px;
+
+                for banner in root.banners: BannerBox { banner: banner; }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Body {
+                        text: root.heading;
+                        font-size: 24px;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                        min-width: 0px;
+                        horizontal-stretch: 1;
+                    }
+                    if root.scopes.length > 1: Dim {
+                        text: "For";
+                        wrap: no-wrap;
+                    }
+                    if root.scopes.length > 1: VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        Dropdown {
+                            name: "For which menu";
+                            options: root.scopes;
+                            value: root.scope;
+                            chosen(v) => { Act.send("scope", "", v); }
+                            horizontal-stretch: 0;
+                        }
+                    }
+                    if root.editor && root.two: VerticalLayout {
+                        alignment: center;
+                        MenuButtons {
+                            centre: root.editor-centre;
+                            can-add: root.editor-can-add;
+                            locked: root.locked;
+                        }
+                    }
+                    if root.reset-all: VerticalLayout {
+                        alignment: center;
+                        Button {
+                            text: "Set all back to default";
+                            enabled: !root.locked;
+                            run => { Act.send("reset-all", "", ""); }
+                        }
+                    }
+                }
+                if root.editor && !root.two: MenuButtons {
+                    centre: root.editor-centre;
+                    can-add: root.editor-can-add;
+                    locked: root.locked;
+                }
+                if root.editor && root.editor-up != "": Crumb {
+                    up: root.editor-up;
+                    here: root.editor-here;
+                }
+                if root.intro != "": Dim { text: root.intro; }
+                if root.narrow && (root.status-bad || root.quiet != ""): Dim {
+                    text: root.status-bad ? root.status : root.quiet;
+                    color: root.status-bad ? Look.red-text : Look.dim;
+                }
+                if root.tabs.length > 0: Flickable {
+                    height: 36px;
+                    content-width: max(self.width, tab-row.preferred-width);
+                    tab-row := HorizontalLayout {
+                        alignment: start;
+                        spacing: 4px;
+                        for name[i] in root.tabs: Press {
+                            height: 34px;
+                            min-width: words.preferred-width + 47px;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: root.tab == i ? #3a3a3a : transparent;
+                            background: root.tab == i ? Look.up : self.hover ? #161616 : transparent;
+                            accessible-label: name;
+                            accessible-checked: root.tab == i;
+                            run => { Act.send("tab", "", i); }
+                            Icon {
+                                x: 12px;
+                                width: 16px;
+                                height: 16px;
+                                commands: root.tab-icons[i];
+                                stroke: words.color;
+                            }
+                            words := Body {
+                                x: 35px;
+                                text: name;
+                                font-size: 14px;
+                                color: root.tab == i ? white : #c0c1c6;
+                            }
+                        }
+                    }
+                }
+            }
+
+            stage := Rectangle {
+                property <length> natural: head.y + head.height + (list.opens-section ? 32px : 16px);
+                // The wheel of a menu is on the left and takes what its settings leave.
+                property <bool> edit: root.preview == "edit";
+                x: root.two && !self.edit ? 28px + root.page-width - 380px : 28px;
+                y: root.two ? max(self.natural, -flick.content-y + 20px) : self.natural;
+                width: self.edit ? (root.two ? root.page-width - 408px : root.page-width)
+                    : root.two ? 380px : min(460px, root.page-width);
+                // A file that was broken from the start leaves nothing to draw.
+                property <bool> empty: root.preview == "" || (root.broken && root.preview-image.width == 0);
+                height: self.empty ? 0px : inside.preferred-height;
+                visible: !self.empty;
+                border-radius: 14px;
+                background: @linear-gradient(180deg, #343434 0%, #1d1d1d 100%);
+                clip: true;
+                opacity: root.broken ? 0.45 : 1;
+                // How much the drawn field has to shrink to fit.
+                property <float> k: min(1, (self.width - 32px) / max(1px, root.mock.width));
+
+                inside := VerticalLayout {
+                    if root.preview == "try" || root.preview == "wheel": VerticalLayout {
+                        padding: 12px;
+                        alignment: start;
+                        HorizontalLayout {
+                            alignment: center;
+                            Image {
+                                width: root.preview-side;
+                                height: root.preview-side;
+                                source: root.preview-image;
+                                accessible-role: image;
+                                accessible-label: "Preview of the wheel";
+                                TouchArea {
+                                    function tell() {
+                                        Act.command("pointer", "", (self.mouse-x / self.width * 2 - 1) + "," + (self.mouse-y / self.height * 2 - 1));
+                                    }
+                                    moved => { self.tell(); }
+                                    changed mouse-x => {
+                                        if (self.has-hover) {
+                                            self.tell();
+                                        }
+                                    }
+                                    changed mouse-y => {
+                                        if (self.has-hover) {
+                                            self.tell();
+                                        }
+                                    }
+                                    changed has-hover => {
+                                        if (!self.has-hover) {
+                                            Act.command("pointer", "", "");
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if root.preview == "edit": WheelEditor {
+                        source: root.preview-image;
+                        side: root.preview-side;
+                    }
+                    if root.preview == "field": VerticalLayout {
+                        padding: 16px;
+                        alignment: start;
+                        HorizontalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: root.mock.width * stage.k;
+                                height: (root.mock.height + root.mock.row-height * 3) * stage.k + 12px;
+                                border-radius: root.mock.radius * stage.k;
+                                background: root.mock.bg;
+                                VerticalLayout {
+                                    padding-bottom: 6px;
+                                    alignment: start;
+                                    Rectangle {
+                                        height: root.mock.height * stage.k;
+                                        Text {
+                                            x: root.mock.padding * stage.k;
+                                            width: parent.width - 2 * self.x;
+                                            height: parent.height;
+                                            text: root.mock.placeholder-text;
+                                            color: root.mock.placeholder;
+                                            font-size: root.mock.font-size * stage.k;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                    }
+                                    for row[i] in [
+                                        { name: "Konsole", about: "Terminal" },
+                                        { name: "Kontact", about: "Mail and calendar" },
+                                        { name: "Konqueror", about: "Browser" },
+                                    ]: Rectangle {
+                                        height: root.mock.row-height * stage.k;
+                                        Rectangle {
+                                            x: 6px;
+                                            width: parent.width - 12px;
+                                            border-radius: 8px;
+                                            background: i == 0 ? root.mock.selected : transparent;
+                                        }
+                                        HorizontalLayout {
+                                            padding-left: root.mock.padding * stage.k;
+                                            padding-right: root.mock.padding * stage.k;
+                                            spacing: 10px;
+                                            Text {
+                                                text: row.name;
+                                                color: root.mock.fg;
+                                                font-size: root.mock.font-size * stage.k * 0.83;
+                                                vertical-alignment: center;
+                                            }
+                                            Text {
+                                                text: row.about;
+                                                color: root.mock.placeholder;
+                                                font-size: root.mock.font-size * stage.k * 0.72;
+                                                vertical-alignment: center;
+                                                horizontal-alignment: right;
+                                                horizontal-stretch: 1;
+                                                overflow: elide;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if root.preview == "pinned": VerticalLayout {
+                        padding: 16px;
+                        spacing: 12px;
+                        alignment: start;
+                        for field[i] in [
+                            { text: "12 * 7", focused: true },
+                            { text: "kon", focused: false },
+                        ]: HorizontalLayout {
+                            alignment: center;
+                                Rectangle {
+                                width: root.mock.width * stage.k;
+                                height: root.mock.height * stage.k;
+                                border-radius: root.mock.pinned-radius * stage.k;
+                                background: root.mock.bg;
+                                border-width: root.mock.outline-width;
+                                border-color: field.focused ? root.mock.outline : root.mock.outline-unfocused;
+                                HorizontalLayout {
+                                    padding-left: root.mock.padding * stage.k;
+                                    padding-right: 12px;
+                                    spacing: 8px;
+                                    Text {
+                                        text: field.text;
+                                        color: root.mock.fg;
+                                        font-size: root.mock.font-size * stage.k;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Icon {
+                                            commands: "M9 3 L15 3 L14 10 L17 13 L17 15 L7 15 L7 13 L10 10 Z M12 15 L12 21";
+                                            stroke: root.mock.pin;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if root.preview-caption != "" && (root.preview == "try" || root.preview == "wheel" || root.preview == "edit"): Rectangle {
+                        background: #0d0d0d;
+                        VerticalLayout {
+                            padding: 10px;
+                            padding-left: 14px;
+                            if !root.preview-resting || root.preview != "try": Dim { text: root.preview-caption; }
+                            if root.preview-resting && root.preview == "try": StyledText {
+                                text: @markdown("Move the mouse out from the centre to try it. <font color='#ffffff'>White</font> is the safe zone, <font color='#ff7277'>red</font> is where an item starts.");
+                                default-color: Look.dim;
+                                default-font-family: Look.font;
+                                default-font-size: 13px;
+                                accessible-role: text;
+                                accessible-label: root.preview-caption;
+                            }
+                        }
+                    }
+                }
+            }
+
+            list := VerticalLayout {
+                // A heading brings its own space above.
+                property <bool> opens-section: root.items.length > 0 && root.items[0].kind == "heading";
+                x: root.two && root.preview == "edit" ? 28px + root.page-width - 380px : 28px;
+                y: head.y + head.height + (self.opens-section ? 6px : 16px)
+                    + (root.two || root.preview == "" ? 0px : stage.height + 16px);
+                width: !root.two || root.preview == "" ? root.page-width
+                    : root.preview == "edit" ? 380px : root.page-width - 408px;
+                height: self.preferred-height;
+                opacity: root.locked ? 0.5 : 1;
+                for item in root.items: Entry { item: item; }
+            }
+
+            // A file with a mistake is not written to.
+            if root.locked: TouchArea {
+                x: list.x;
+                y: list.y;
+                width: list.width;
+                height: list.height;
+            }
+        }
+
+        if root.config: VerticalLayout {
+            x: root.side-width + (root.narrow ? 14px : 28px);
+            y: root.top-height + 24px;
+            width: parent.width - root.side-width - (root.narrow ? 28px : 56px);
+            height: parent.height - root.top-height - 48px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    Body {
+                        text: "config.toml";
+                        font-size: 24px;
+                        font-weight: 600;
+                        wrap: no-wrap;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    padding-left: 4px;
+                    padding-top: 4px;
+                    Dim {
+                        text: root.folder;
+                        font-family: Look.mono;
+                        wrap: no-wrap;
+                        overflow: elide;
+                        min-width: 0px;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        text: "Copy all";
+                        run => {
+                            clip.select-all();
+                            clip.copy();
+                            clip.clear-selection();
+                            Act.send("copied", "", "");
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        text: "Open in text editor";
+                        run => { Act.send("open-config", "", ""); }
+                    }
+                }
+            }
+            for banner in root.banners: BannerBox { banner: banner; }
+
+            Rectangle {
+                vertical-stretch: 1;
+                property <bool> split: root.width >= 1060px;
+                property <length> editor-width: self.split ? (self.width - 18px) * 1.35 / 2.35 : self.width;
+                property <length> editor-height: self.split ? self.height : (self.height - 18px) * 0.55;
+
+                Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.editor-width;
+                    height: parent.editor-height;
+                    border-radius: 12px;
+                    background: #070707;
+                    clip: true;
+
+                    // One character of the monospace font, to size the longest line.
+                    cell := Text {
+                        visible: false;
+                        text: "0000000000";
+                        font-family: Look.mono;
+                        font-size: 13px;
+                    }
+
+                    // The file is scrolled with the keyboard too.
+                    pane := FocusScope {
+                        property <bool> ringed;
+                        focus-on-click: false;
+                        focus-gained(reason) => { self.ringed = reason == FocusReason.tab-navigation; }
+                        focus-lost => { self.ringed = false; }
+                        function scroll(by: length) {
+                            editor.content-y = max(min(0px, editor.visible-height - editor.content-height), min(0px, editor.content-y - by));
+                        }
+                        key-pressed(event) => {
+                            if (event.text == Key.UpArrow) {
+                                self.scroll(-40px);
+                            } else if (event.text == Key.DownArrow) {
+                                self.scroll(40px);
+                            } else if (event.text == Key.PageUp) {
+                                self.scroll(20px - editor.visible-height);
+                            } else if (event.text == Key.PageDown) {
+                                self.scroll(editor.visible-height - 20px);
+                            } else if (event.text == Key.Home) {
+                                editor.content-y = 0px;
+                            } else if (event.text == Key.End) {
+                                self.scroll(editor.content-height);
+                            } else if (event.text == Key.LeftArrow) {
+                                editor.content-x = min(0px, editor.content-x + 40px);
+                            } else if (event.text == Key.RightArrow) {
+                                editor.content-x = max(min(0px, editor.visible-width - editor.content-width), editor.content-x - 40px);
+                            } else {
+                                return reject;
+                            }
+                            accept
+                        }
+                    }
+
+                    editor := ListView {
+                        x: 0px;
+                        y: 8px;
+                        width: parent.width;
+                        height: parent.height - 16px;
+                        content-width: max(self.visible-width, 72px + cell.preferred-width / 10 * root.columns);
+                        property <int> marked: root.marked-line;
+                        function bring() {
+                            if (self.marked > 0) {
+                                self.content-y = min(0px, self.visible-height / 3 - (self.marked - 1) * 20px);
+                            }
+                        }
+                        changed marked => { self.bring(); }
+                        changed visible-height => { self.bring(); }
+                        init => { self.bring(); }
+
+                        for line in root.lines: Rectangle {
+                            height: 20px;
+                            background: line.marked ? #33181a : transparent;
+                            Text {
+                                x: 0px;
+                                width: 42px;
+                                text: line.number;
+                                horizontal-alignment: right;
+                                color: #6c6d74;
+                                font-family: Look.mono;
+                                font-size: 13px;
+                            }
+                            HorizontalLayout {
+                                x: 56px;
+                                alignment: start;
+                                if line.key != "": Text {
+                                    text: line.key;
+                                    color: #b4b5bb;
+                                    font-family: Look.mono;
+                                    font-size: 13px;
+                                }
+                                if line.middle != "": Text {
+                                    text: line.middle;
+                                    color: Look.ink;
+                                    font-family: Look.mono;
+                                    font-size: 13px;
+                                }
+                                Text {
+                                    text: line.rest;
+                                    color: line.cls == "comment" ? #7d7e85 : line.cls == "header" ? white : line.cls == "string" ? #e2d3c8 : Look.ink;
+                                    font-weight: line.cls == "header" ? 700 : 400;
+                                    font-family: Look.mono;
+                                    font-size: 13px;
+                                }
+                            }
+                        }
+                    }
+
+                    if pane.ringed: Rectangle {
+                        border-width: 2px;
+                        border-color: Look.red;
+                        border-radius: 12px;
+                    }
+                }
+
+                Rectangle {
+                    x: parent.split ? parent.editor-width + 18px : 0px;
+                    y: parent.split ? 0px : parent.editor-height + 18px;
+                    width: parent.split ? parent.width - parent.editor-width - 18px : parent.width;
+                    height: parent.split ? parent.height : parent.height - parent.editor-height - 18px;
+                    border-radius: 12px;
+                    border-width: 1px;
+                    border-color: #1c1c1c;
+                    background: #141414;
+                }
+                VerticalLayout {
+                    x: parent.split ? parent.editor-width + 18px : 0px;
+                    y: parent.split ? 0px : parent.editor-height + 18px;
+                    width: parent.split ? parent.width - parent.editor-width - 18px : parent.width;
+                    height: parent.split ? parent.height : parent.height - parent.editor-height - 18px;
+                    spacing: 8px;
+                    padding: 10px;
+                    padding-left: 10px;
+
+                    Body {
+                        text: "Every setting";
+                        font-weight: 600;
+                    }
+                    filter-box := Field {
+                        name: "Filter";
+                        placeholder: "Filter";
+                        value: root.filter-text;
+                        edited(t) => { Act.send("filter", "", t); }
+                    }
+                    every := ScrollView {
+                        vertical-stretch: 1;
+                        content-width: self.visible-width;
+                        content-height: refs.preferred-height;
+                        // Brings a button the keyboard reached into view.
+                        property <int> reveal: Nav.serial;
+                        changed reveal => {
+                            if (Nav.from-left < every.absolute-position.x) {
+                                return;
+                            }
+                            if (Nav.at < every.absolute-position.y + 8px) {
+                                every.content-y = min(0px, every.content-y + (every.absolute-position.y + 8px - Nav.at));
+                            } else if (Nav.at + Nav.height > every.absolute-position.y + every.height - 8px) {
+                                every.content-y -= Nav.at + Nav.height - (every.absolute-position.y + every.height - 8px);
+                            }
+                        }
+                        refs := VerticalLayout {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.visible-width;
+                            height: self.preferred-height;
+                            alignment: start;
+                            if root.refs.length == 0: Dim { text: "No setting matches."; }
+                            for entry[i] in root.refs: Rectangle {
+                                background: entry.marked ? #33181a : transparent;
+                                border-radius: 6px;
+                                if i > 0: Rectangle {
+                                    y: 0px;
+                                    height: 1px;
+                                    background: #222222;
+                                }
+                                VerticalLayout {
+                                    padding: 6px;
+                                    padding-right: 14px;
+                                    spacing: 2px;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Body {
+                                            text: entry.code;
+                                            font-family: Look.mono;
+                                            font-size: 13px;
+                                            wrap: word-wrap;
+                                            min-width: 0px;
+                                            horizontal-stretch: 1;
+                                        }
+                                        if entry.in-file: Dim {
+                                            text: "in your file";
+                                            wrap: no-wrap;
+                                        }
+                                        if entry.can-add: Button {
+                                            small: true;
+                                            text: "Add line";
+                                            accessible-label: "Add line " + entry.code;
+                                            enabled: !root.broken;
+                                            run => { Act.send("add-line", entry.id, ""); }
+                                        }
+                                    }
+                                    Dim { text: entry.about; }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        clip := TextInput {
+            x: -10px;
+            y: -10px;
+            width: 1px;
+            height: 1px;
+            visible: false;
+            enabled: false;
+            single-line: false;
+            text: root.file-text;
+        }
+
+        if Tip.open: Rectangle {
+            x: max(8px, min(Tip.at-x, parent.width - self.width - 8px));
+            // Above; below only where there is no room.
+            y: Tip.at-y - self.height - 4px >= 4px ? Tip.at-y - self.height - 4px : Tip.at-y + Tip.at-height + 4px;
+            width: min(min(364px, parent.width - 16px), tip-full.preferred-width + 26px);
+            height: tip-words.preferred-height;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: #4a4a4a;
+            background: #262626;
+            tip-full := Text {
+                visible: false;
+                width: 0px;
+                text: Tip.text;
+                font-size: 14px;
+            }
+            tip-words := VerticalLayout {
+                padding: 9px;
+                padding-left: 12px;
+                padding-right: 12px;
+                Body {
+                    text: Tip.text;
+                    font-size: 14px;
+                    wrap: word-wrap;
+                    min-width: 0px;
+                }
+            }
+        }
+
+        if root.toast-shown: Rectangle {
+            x: root.side-width + (parent.width - root.side-width - self.width) / 2;
+            y: parent.height - self.height - 18px;
+            width: min(parent.width - root.side-width - 32px,
+                message.preferred-width + 32px + (root.toast-undo ? 80px : 0px));
+            height: inner.preferred-height;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: #444444;
+            background: #262626;
+            message := Text {
+                visible: false;
+                width: 0px;
+                text: root.toast;
+                font-size: 14px;
+            }
+            inner := HorizontalLayout {
+                padding: 11px;
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 12px;
+                Body {
+                    text: root.toast;
+                    font-size: 14px;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                }
+                if root.toast-undo: VerticalLayout {
+                    alignment: center;
+                    Button {
+                        small: true;
+                        text: "Undo";
+                        run => {
+                            root.toast-shown = false;
+                            Act.send("undo", "", "");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

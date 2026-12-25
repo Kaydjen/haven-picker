@@ -1,0 +1,611 @@
+// What a page is made of: rows of cards, headings and the few other entries.
+
+import { Item, Opt, Look, Act, Tip, Body, Dim, Press, Button, Link, Switch, Segmented, Field, Slider, Dropdown, Swatch, Icon, Pictures } from "common.slint";
+import { Recorder } from "hotkey.slint";
+export { Item, Opt }
+
+component Unit inherits Dim {
+    wrap: no-wrap;
+    min-width: 22px;
+}
+
+// The control of a row.
+component Ctl inherits HorizontalLayout {
+    in property <Item> item;
+    spacing: 8px;
+
+    if item.control == "num": HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            slider := Slider {
+                accessible-label: item.label;
+                value: item.number;
+                lo: item.lo;
+                hi: item.hi;
+                step: item.step;
+                moved(v) => { Act.command("slide", item.id, v); }
+                let-go(v) => { Act.send("slid", item.id, v); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Field {
+                width: 78px;
+                numeric: true;
+                name: item.label;
+                command: "set";
+                id: item.id;
+                value: item.value;
+            }
+        }
+        Unit { text: item.unit; }
+    }
+    if item.control == "bool": VerticalLayout {
+        alignment: center;
+        Switch {
+            accessible-label: item.label;
+            on: item.on;
+            run => { Act.send("toggle", item.id, item.on ? "0" : "1"); }
+        }
+    }
+    if item.control == "seg": VerticalLayout {
+        alignment: center;
+        Segmented {
+            options: item.options;
+            value: item.value;
+            name: item.label;
+            chosen(v) => { Act.send("choose", item.id, v); }
+        }
+    }
+    if item.control == "sel": VerticalLayout {
+        alignment: center;
+        Dropdown {
+            options: item.options;
+            value: item.value;
+            name: item.label;
+            chosen(v) => { Act.send("choose", item.id, v); }
+        }
+    }
+    if item.control == "col": HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Swatch {
+                value: item.swatch;
+                name: item.label;
+                picked(v) => { Act.send("pick", item.id, v); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Field {
+                width: 104px;
+                mono: true;
+                name: item.label;
+                command: "set";
+                id: item.id;
+                value: item.value;
+            }
+        }
+    }
+    if item.control == "text": VerticalLayout {
+        alignment: center;
+        Field {
+            width: 230px;
+            name: item.label;
+            placeholder: "Not set";
+            command: "set";
+            id: item.id;
+            value: item.value;
+        }
+    }
+    if item.control == "ease": HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Segmented {
+                options: item.options;
+                value: item.value;
+                name: item.label;
+                chosen(v) => { Act.send("choose", item.id, v); }
+            }
+        }
+        if item.value == "own": VerticalLayout {
+            alignment: center;
+            Field {
+                width: 150px;
+                mono: true;
+                name: item.label + ": four numbers";
+                command: "set";
+                id: item.id;
+                value: item.value2;
+            }
+        }
+    }
+    if item.control == "order": VerticalLayout {
+        spacing: 4px;
+        for option[i] in item.options: Rectangle {
+            width: 230px;
+            height: 36px;
+            border-radius: 8px;
+            background: Look.field;
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 3px;
+                spacing: 2px;
+                Body {
+                    text: (i + 1) + "  " + option.label;
+                    font-size: 14px;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        small: true;
+                        quiet: true;
+                        text: "\u{2191}";
+                        accessible-label: option.label + " up";
+                        enabled: i > 0;
+                        run => { Act.send("order", option.id, "-1"); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        small: true;
+                        quiet: true;
+                        text: "\u{2193}";
+                        accessible-label: option.label + " down";
+                        enabled: i < item.options.length - 1;
+                        run => { Act.send("order", option.id, "1"); }
+                    }
+                }
+            }
+        }
+    }
+    if item.control == "xy": HorizontalLayout {
+        spacing: 8px;
+        Unit { text: "x"; min-width: 8px; }
+        VerticalLayout {
+            alignment: center;
+            Field {
+                width: 70px;
+                numeric: true;
+                name: item.label + ": from the left, percent";
+                command: "place";
+                id: item.id;
+                prefix: "x:";
+                value: item.value;
+            }
+        }
+        Unit { text: "y"; min-width: 8px; }
+        VerticalLayout {
+            alignment: center;
+            Field {
+                width: 70px;
+                numeric: true;
+                name: item.label + ": from the top, percent";
+                command: "place";
+                id: item.id;
+                prefix: "y:";
+                value: item.value2;
+            }
+        }
+        Unit { text: "%"; min-width: 10px; }
+    }
+    if item.control == "line": VerticalLayout {
+        alignment: center;
+        Field {
+            width: 300px;
+            name: item.label;
+            placeholder: item.value2;
+            command: "set";
+            id: item.id;
+            value: item.value;
+        }
+    }
+    if item.control == "icons": VerticalLayout {
+        spacing: 8px;
+        Rectangle {
+            width: 276px;
+            height: ceil(Pictures.list.length / 7) * 40px - 4px;
+            for entry[i] in Pictures.list: Press {
+                x: mod(i, 7) * 40px;
+                y: floor(i / 7) * 40px;
+                width: 36px;
+                height: 36px;
+                border-radius: 8px;
+                border-width: root.item.value == entry.id ? 1px : 0px;
+                border-color: #8a8b92;
+                background: root.item.value == entry.id ? #303030 : self.hover ? Look.up : Look.field;
+                accessible-label: "Picture: " + entry.name;
+                accessible-checked: root.item.value == entry.id;
+                run => { Act.send("choose", root.item.id, entry.id); }
+                if entry.id == "": Icon {
+                    commands: "M12 4 A8 8 0 1 0 12 20 A8 8 0 1 0 12 4 M6.4 6.4 L17.6 17.6";
+                    stroke: Look.dim;
+                }
+                if entry.id != "": Image {
+                    width: 22px;
+                    height: 22px;
+                    source: entry.picture;
+                    colorize: Look.ink;
+                }
+            }
+        }
+        Field {
+            width: 300px;
+            name: item.label + ": file";
+            placeholder: "or the path of an SVG or PNG file";
+            command: "set";
+            id: item.id;
+            value: item.value2;
+        }
+    }
+    if item.control == "step": HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Dropdown {
+                options: item.options;
+                value: item.value;
+                name: "Kind of this step";
+                chosen(v) => { Act.send("choose", item.unit, v); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Field {
+                width: 140px;
+                name: "What this step is about";
+                command: "set";
+                id: item.id;
+                value: item.value2;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                small: true;
+                quiet: true;
+                text: "\u{00D7}";
+                accessible-label: "Remove this step";
+                enabled: item.on;
+                run => { Act.send("item-step-del", item.id, ""); }
+            }
+        }
+    }
+    if item.control == "bar": HorizontalLayout {
+        spacing: 6px;
+        for option in item.options: Button {
+            text: option.label;
+            icon: option.icon;
+            bare: option.id == "item-move-back" || option.id == "item-move-on";
+            tip: option.id == "item-move-back" ? "Moves the item one place back around the wheel."
+                : option.id == "item-move-on" ? "Moves the item one place further around the wheel." : "";
+            enabled: option.id != item.value && option.id != item.value2;
+            run => { Act.send(option.id, "", ""); }
+        }
+    }
+    if item.control == "hot": Recorder { item: root.item; }
+    if item.control == "button": VerticalLayout {
+        alignment: center;
+        Button {
+            text: item.value;
+            accessible-label: item.value + ": " + item.label;
+            run => { Act.send(item.id, "", ""); }
+        }
+    }
+}
+
+// The background of a card, which is made of one rectangle per row.
+component Card inherits Rectangle {
+    in property <bool> first;
+    in property <bool> last;
+    in property <bool> hit;
+    background: Look.card;
+    border-top-left-radius: self.first ? 12px : 0px;
+    border-top-right-radius: self.first ? 12px : 0px;
+    border-bottom-left-radius: self.last ? 12px : 0px;
+    border-bottom-right-radius: self.last ? 12px : 0px;
+
+    @children
+
+    if !root.first: Rectangle {
+        y: 0px;
+        height: 1px;
+        background: #1d1d1d;
+    }
+    if root.hit: Rectangle {
+        border-width: 2px;
+        border-color: Look.red;
+        border-top-left-radius: parent.border-top-left-radius;
+        border-top-right-radius: parent.border-top-right-radius;
+        border-bottom-left-radius: parent.border-bottom-left-radius;
+        border-bottom-right-radius: parent.border-bottom-right-radius;
+    }
+}
+
+component Row inherits Card {
+    in property <Item> item;
+    first: item.first;
+    last: item.last;
+    hit: item.hit;
+    // Controls go under the words when the card is narrow.
+    property <bool> stacked: self.width < 480px
+        && item.control != "" && item.control != "bool" && item.control != "button";
+    // A row of buttons or a step has no words beside it.
+    property <bool> bare: item.label == "";
+
+    property <bool> tip-open: Tip.open;
+    changed tip-open => {
+        if (self.tip-open && Tip.near == "" && Tip.row == item.id) {
+            Tip.place(self.absolute-position.x + 16px, self.absolute-position.y, self.height);
+        }
+    }
+
+    // Around the whole row: the pointer is on the row also when it is on a control.
+    TouchArea {
+        changed has-hover => {
+            if (self.has-hover) {
+                Tip.enter-row(item.id, item.desc);
+            } else {
+                Tip.leave-row(item.id);
+            }
+        }
+
+        VerticalLayout {
+            padding-top: 12px;
+            padding-bottom: 12px;
+            padding-left: 16px;
+            padding-right: 10px;
+            spacing: 8px;
+
+            if !(root.stacked && root.bare): HorizontalLayout {
+                spacing: 12px;
+                if item.icon != "": VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+                    Icon {
+                        commands: item.icon;
+                        stroke: #b4b5bb;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    if item.group != "": Link {
+                        text: item.group;
+                        plain: true;
+                        run => { Act.send("jump", item.id, ""); }
+                    }
+                    if item.label != "": Body {
+                        text: item.label;
+                        accessible-description: item.desc;
+                        font-weight: 500;
+                        wrap: word-wrap;
+                        min-width: 0px;
+                    }
+                    if item.back != "": HorizontalLayout {
+                        alignment: start;
+                        Link {
+                            text: item.back;
+                            accessible-label: item.label + ": " + item.back;
+                            run => { Act.send("reset", item.id, ""); }
+                        }
+                    }
+                }
+                if !root.stacked: Ctl {
+                    horizontal-stretch: 0;
+                    item: root.item;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    width: 30px;
+                    if item.in-file && item.control != "button" && item.control != "" && item.id != "autostart": Press {
+                        width: 30px;
+                        height: 30px;
+                        border-radius: 6px;
+                        background: self.hover ? Look.up : transparent;
+                        accessible-label: item.label + ": show in config.toml";
+                        tip: "Shows this setting in config.toml.";
+                        run => { Act.send("show", item.id, ""); }
+                        Body {
+                            text: "{}";
+                            color: #77787f;
+                            font-family: Look.mono;
+                            font-size: 13px;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            if root.stacked: Ctl {
+                // Under the words, not under the drawing, while there is room.
+                padding-left: item.icon != "" && root.width >= 370px ? 30px : 0px;
+                alignment: start;
+                item: root.item;
+            }
+
+            if item.error != "": Dim {
+                text: item.error;
+                color: Look.red-text;
+            }
+        }
+    }
+}
+
+export component Entry inherits VerticalLayout {
+    in property <Item> item;
+    // What the field for a new program holds.
+    in-out property <string> typed;
+
+    if item.kind == "row": Row { item: root.item; }
+
+    if item.kind == "heading": VerticalLayout {
+        padding-top: 26px;
+        padding-bottom: 8px;
+        Body {
+            text: item.label;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+    }
+
+    if item.kind == "note": VerticalLayout {
+        padding-top: 12px;
+        padding-bottom: 12px;
+        Dim { text: item.label; }
+    }
+
+    if item.kind == "fold": VerticalLayout {
+        padding-top: 16px;
+        padding-bottom: 8px;
+        HorizontalLayout {
+            alignment: start;
+            Press {
+                height: 28px;
+                min-width: words.preferred-width;
+                preferred-width: self.min-width;
+                accessible-label: item.label;
+                accessible-expandable: true;
+                accessible-expanded: item.on;
+                run => { Act.send("fold", item.id, ""); }
+                words := Body {
+                    x: 0px;
+                    text: (item.on ? "\u{25BE}  " : "\u{25B8}  ") + item.label;
+                    color: parent.hover ? Look.ink : Look.dim;
+                    font-size: 13px;
+                }
+            }
+        }
+    }
+
+    if item.kind == "app": VerticalLayout {
+        padding-top: 22px;
+        padding-bottom: 8px;
+        HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                Icon { commands: item.icon; }
+            }
+            Body {
+                text: item.label;
+                font-weight: 600;
+                horizontal-stretch: 1;
+                min-width: 0px;
+                overflow: elide;
+            }
+            Button {
+                small: true;
+                text: "Remove";
+                accessible-label: "Remove " + item.label;
+                run => { Act.send("remove-app", item.id, ""); }
+            }
+        }
+    }
+
+    if item.kind == "plugin": VerticalLayout {
+        padding-top: 22px;
+        padding-bottom: 8px;
+        HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                Icon {
+                    width: 22px;
+                    height: 22px;
+                    commands: item.icon;
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                Body {
+                    text: item.label;
+                    font-weight: 600;
+                    min-width: 0px;
+                    wrap: word-wrap;
+                }
+                Dim {
+                    text: item.desc;
+                    min-width: 0px;
+                }
+            }
+            // A state in a whole sentence gets the width it needs, on several lines.
+            Dim {
+                property <bool> long: item.value.character-count > 40;
+                text: item.value;
+                wrap: self.long ? word-wrap : no-wrap;
+                width: self.long ? min(320px, parent.width / 2) : self.preferred-width;
+                color: item.on ? Look.red-text : Look.dim;
+            }
+            if item.control == "button": VerticalLayout {
+                alignment: center;
+                Button {
+                    small: true;
+                    text: "Restart";
+                    accessible-label: "Restart " + item.label;
+                    enabled: item.value != "Starting";
+                    run => { Act.send("restart", item.id, ""); }
+                }
+            }
+        }
+    }
+
+    if item.kind == "button": HorizontalLayout {
+        padding-top: 8px;
+        padding-bottom: 8px;
+        alignment: start;
+        Button {
+            text: item.label;
+            icon: item.icon;
+            run => { Act.send(item.id, "", ""); }
+        }
+    }
+
+    if item.kind == "addapp": Card {
+        first: true;
+        last: true;
+        VerticalLayout {
+            padding: 14px;
+            spacing: 10px;
+            if item.options.length > 0: Dim { text: "Open now:"; }
+            for option in item.options: HorizontalLayout {
+                alignment: start;
+                Button {
+                    small: true;
+                    text: option.label;
+                    accessible-label: "Add " + option.label;
+                    run => { Act.send("add-app", "", option.id); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                name := Field {
+                    horizontal-stretch: 1;
+                    name: "Program file name";
+                    placeholder: "or type its name";
+                    entered(t) => {
+                        Act.send("add-app", "", t);
+                        self.clear();
+                    }
+                }
+                Button {
+                    text: "Add";
+                    run => {
+                        Act.send("add-app", "", name.text);
+                        name.clear();
+                    }
+                }
+            }
+        }
+    }
+}

@@ -13,7 +13,7 @@ use haven_api::{
     ActionSpec, Builtin, CardButton, CardView, Clock, CliCommand, Completion, Component, Config,
     Failure, ForegroundInfo, FullscreenKind, Inject, InjectRequest, Issue, LogLevel, Origin, Os,
     PlatformEvent, PluginId, RequestId, Severity, Sink, Stamp, ToastKind, ToastView, UiEvent, View,
-    ViewMode, filter_key, CLOSE_BUTTON, OPEN_BUTTON,
+    TrayCommand, ViewMode, filter_key, CLOSE_BUTTON, OPEN_BUTTON,
 };
 use haven_config::io::{ConfigDirs, Loaded, Source, load_with};
 use haven_core::{
@@ -34,12 +34,15 @@ use crate::ipc::{Request, Response};
 use crate::plugins::{Bridge, CallOut, Out, api_id, host_id, ok};
 use crate::render::{RenderCmd, RenderHandle};
 use crate::scheduler::Scheduler;
+use crate::settings::WindowCommand;
 use crate::state::{Snapshot, to_json};
 use crate::workers::{Job, Reply, Workers};
 
 /// How long a card nobody answers stays.
 /// How often the owner tells the guard process it is alive.
 const HEARTBEAT: Duration = Duration::from_secs(1);
+/// The longest one request may keep the hotkeys away.
+const LONGEST_PAUSE: Duration = Duration::from_secs(60);
 /// Fields are written this long after the last change.
 const FIELDS_SAVE_DELAY: Duration = Duration::from_millis(500);
 const CARD_MS: u64 = 30_000;
@@ -65,6 +68,7 @@ pub struct OwnerInit {
     pub note_time: Duration,
     pub cursor_refresh: Duration,
     pub supervision: Option<Arc<dyn Supervision>>,
+    pub window: Option<WindowCommand>,
 }
 
 /// A message about a failed action, drawn alone where the wheel was.
@@ -117,6 +121,12 @@ pub struct Owner {
     last_view: View,
     foreground: Option<ForegroundInfo>,
     hotkeys: Vec<haven_api::HotkeyBinding>,
+    /// The hotkeys are let go for a window that records one.
+    hotkeys_paused: bool,
+    /// Number of the latest pause; the end of an older one is ignored.
+    pause_gen: u64,
+    inbox: Inbox,
+    window: Option<WindowCommand>,
     restarts: HashMap<String, u32>,
     card: Option<Card>,
     /// The key hook is armed in card mode by the app (not by the core).
@@ -174,6 +184,7 @@ impl Owner {
             note_time,
             cursor_refresh,
             supervision,
+            window,
         } = init;
         let clock = backend.info.clock();
         let caps = backend.info.capabilities();
@@ -222,6 +233,10 @@ impl Owner {
             last_view: View::closed(),
             foreground: None,
             hotkeys: Vec::new(),
+            hotkeys_paused: false,
+            pause_gen: 0,
+            inbox,
+            window,
             restarts: HashMap::new(),
             card: None,
             card_hook: false,
@@ -385,6 +400,10 @@ impl Owner {
             }
             Inbound::App(t, at) => self.app_timer(t, at),
             Inbound::FirstFrame => self.first_frame(),
+            Inbound::WindowFailed(reason) => {
+                tracing::warn!("the settings window did not start, opening the file: {reason}");
+                self.open_config_file();
+            }
             Inbound::Stop => self.stopping = true,
             Inbound::Fault(f) => fail_on_purpose(f),
         }
@@ -624,7 +643,15 @@ impl Owner {
     /// Registers the hotkeys. A combination that cannot be had keeps the menu's old one (the
     /// adapter does that) and is reported as a failure, which the core turns into a toast.
     fn set_hotkeys(&mut self, b: &Backend, set: Vec<haven_api::HotkeyBinding>) {
-        match b.hotkeys.set(&set) {
+        self.hotkeys = set;
+        if !self.hotkeys_paused {
+            self.register_hotkeys(b);
+        }
+        self.config_applied(b);
+    }
+
+    fn register_hotkeys(&mut self, b: &Backend) {
+        match b.hotkeys.set(&self.hotkeys) {
             Ok(failures) => {
                 for f in failures {
                     self.effect_failed(
@@ -636,8 +663,33 @@ impl Owner {
             }
             Err(e) => self.effect_failed(Component::Hotkeys, "hotkey_registration", e),
         }
-        self.hotkeys = set;
-        self.config_applied(b);
+    }
+
+    /// Lets go of the hotkeys for `seconds` (0: takes them back now). Never longer than
+    /// [`LONGEST_PAUSE`], so a window that is gone cannot keep them.
+    fn pause_hotkeys(&mut self, seconds: u64) {
+        self.pause_gen += 1;
+        if seconds == 0 {
+            self.resume_hotkeys();
+            return;
+        }
+        if !self.hotkeys_paused {
+            self.hotkeys_paused = true;
+            if let Err(e) = self.backend.get().hotkeys.set(&[]) {
+                tracing::warn!(target: "effect", "hotkeys not paused: {e}");
+            }
+        }
+        self.scheduler.after(
+            AppTimer::ResumeHotkeys(self.pause_gen),
+            Duration::from_secs(seconds).min(LONGEST_PAUSE),
+        );
+    }
+
+    fn resume_hotkeys(&mut self) {
+        if std::mem::take(&mut self.hotkeys_paused) {
+            let backend = self.backend.get();
+            self.register_hotkeys(&backend);
+        }
     }
 
     /// Runs once for every applied configuration (the core emits `SetHotkeys` for each).
@@ -1124,6 +1176,11 @@ impl Owner {
                     self.flush_fields();
                 }
             }
+            AppTimer::ResumeHotkeys(generation) => {
+                if generation == self.pause_gen {
+                    self.resume_hotkeys();
+                }
+            }
             AppTimer::Heartbeat => {
                 if let Some(s) = &self.supervision {
                     s.beat();
@@ -1160,10 +1217,10 @@ impl Owner {
 
     fn builtin(&mut self, name: Builtin) {
         match name {
-            Builtin::Settings => {
-                let file = self.dirs.config_file();
-                self.workers.submit(Job::OpenFile(file.display().to_string()));
-            }
+            Builtin::Settings => match &self.window {
+                Some(window) => window.launch(&self.dirs, self.inbox.clone()),
+                None => self.open_config_file(),
+            },
             Builtin::ConfigReference => {
                 let file = self.dirs.reference_file();
                 self.workers.submit(Job::OpenFile(file.display().to_string()));
@@ -1175,6 +1232,11 @@ impl Owner {
             Builtin::Quit => self.stopping = true,
             Builtin::Search | Builtin::Back => {}
         }
+    }
+
+    fn open_config_file(&mut self) {
+        let file = self.dirs.config_file();
+        self.workers.submit(Job::OpenFile(file.display().to_string()));
     }
 
     /// Keys and text from a slot or a row go only to `target`, the window its menu was opened
@@ -1516,7 +1578,28 @@ impl Owner {
                 Response::ok(json!({ "open_menu": self.state.open_menu_id().map(|m| m.as_str().to_owned()) }))
             }
             Request::Open { menu } => self.open(&menu),
+            Request::RestartPlugin { plugin } => self.restart_from_pipe(&plugin),
+            Request::PauseHotkeys { seconds } => {
+                self.pause_hotkeys(seconds);
+                Response::ok(json!({ "paused": self.hotkeys_paused }))
+            }
         }
+    }
+
+    /// The same as the tray's "Restart".
+    fn restart_from_pipe(&mut self, plugin: &str) -> Response {
+        let known = self.state.plugin_states().into_iter().map(|(id, ..)| id);
+        let Some(id) = known.into_iter().find(|id| id.as_str() == plugin) else {
+            return Response::err(format!("unknown plugin `{plugin}`"));
+        };
+        let at = self.now();
+        self.queue
+            .push_back(Msg::Platform(PlatformEvent::Tray {
+                command: TrayCommand::RestartPlugin(id),
+                at,
+            }));
+        self.drain();
+        Response::ok(json!({ "restarting": plugin }))
     }
 
     fn command(&mut self, command: CliCommand) {
@@ -1608,7 +1691,9 @@ impl Owner {
                 match name {
                     "haven-hotkeys" | "haven-keys" => {
                         (new.set_hook_suspended)(self.hook_suspended);
-                        if let Err(e) = new.hotkeys.set(&self.hotkeys) {
+                        if !self.hotkeys_paused
+                            && let Err(e) = new.hotkeys.set(&self.hotkeys)
+                        {
                             tracing::warn!(target: "effect", "hotkeys not registered again: {e}");
                         }
                     }

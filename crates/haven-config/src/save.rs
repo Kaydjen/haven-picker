@@ -17,10 +17,16 @@ use crate::parse;
 
 /// The file as it was before the settings window first wrote; made once, kept for good.
 pub const BACKUP_FILE: &str = "config.before-settings-window.toml";
+/// The text with a mistake that was last replaced by going back to a good one.
+pub const BROKEN_FILE: &str = "config.broken.toml";
 
 impl ConfigDirs {
     pub fn backup_file(&self) -> PathBuf {
         self.state_dir().join(BACKUP_FILE)
+    }
+
+    pub fn broken_file(&self) -> PathBuf {
+        self.state_dir().join(BROKEN_FILE)
     }
 }
 
@@ -86,7 +92,7 @@ fn save_with(
 ) -> Result<Saved, SaveError> {
     let file = dirs.config_file();
     let real = fs::canonicalize(&file).map_err(fail(&file))?;
-    unchanged(&real, seen)?;
+    unchanged(&real, seen.as_bytes())?;
 
     let before = parse(seen, os).map_err(|issues| SaveError::Broken { issues })?;
     let text = edit::apply(seen, edits)?;
@@ -102,26 +108,71 @@ fn save_with(
     if saved.text == seen {
         return Ok(saved);
     }
+    swap(dirs, &real, seen.as_bytes(), saved.text.as_bytes(), &write)?;
+    Ok(saved)
+}
 
+/// Put exactly the bytes `to` into `config.toml`, if it still holds `seen`: undo, redo and going
+/// back to a good text. A text haven would refuse is written only when `may_be_broken`, which is
+/// for bringing back one that stood in the file before.
+pub fn replace(
+    dirs: &ConfigDirs,
+    os: Os,
+    seen: &[u8],
+    to: &[u8],
+    may_be_broken: bool,
+) -> Result<Saved, SaveError> {
+    let file = dirs.config_file();
+    let real = fs::canonicalize(&file).map_err(fail(&file))?;
+    unchanged(&real, seen)?;
+
+    let text = String::from_utf8_lossy(to).into_owned();
+    let issues = match parse(&text, os) {
+        Ok(parsed) => parsed.issues,
+        Err(issues) if may_be_broken => issues,
+        Err(issues) => return Err(SaveError::Rejected { issues }),
+    };
+    if to != seen {
+        swap(dirs, &real, seen, to, &Write::write_all)?;
+    }
+    Ok(Saved { text, issues })
+}
+
+/// Keep a text that is about to be replaced because it has a mistake, in place of the one kept
+/// before.
+pub fn keep_broken(dirs: &ConfigDirs, bytes: &[u8]) -> Result<(), SaveError> {
+    let file = dirs.config_file();
+    let permissions = fs::metadata(&file).map_err(fail(&file))?.permissions();
+    put_in_state(dirs, &dirs.broken_file(), bytes, &permissions, &Write::write_all)
+}
+
+/// Replace `real`, the file behind `config.toml`, by `to`.
+fn swap(
+    dirs: &ConfigDirs,
+    real: &Path,
+    seen: &[u8],
+    to: &[u8],
+    write: Writer<'_>,
+) -> Result<(), SaveError> {
+    let file = dirs.config_file();
     // A rename would replace a read-only file as well: ask the file itself.
-    let permissions = fs::metadata(&real).map_err(fail(&real))?.permissions();
+    let permissions = fs::metadata(real).map_err(fail(real))?.permissions();
     if permissions.readonly() {
-        return Err(fail(&real)(ErrorKind::PermissionDenied.into()));
+        return Err(fail(real)(ErrorKind::PermissionDenied.into()));
     }
     OpenOptions::new()
         .write(true)
-        .open(&real)
-        .map_err(fail(&real))?;
+        .open(real)
+        .map_err(fail(real))?;
 
-    back_up(dirs, seen.as_bytes(), &permissions, &write)?;
+    back_up(dirs, seen, &permissions, write)?;
 
-    let temp =
-        write_temp(&real, saved.text.as_bytes(), &permissions, &write).map_err(fail(&real))?;
+    let temp = write_temp(real, to, &permissions, write).map_err(fail(real))?;
     // An editor that saves between this check and the rename loses its change: the two calls
     // follow each other directly, but no file system call compares and replaces in one step.
     let result = match fs::canonicalize(&file) {
         Ok(now) if now == real => {
-            unchanged(&real, seen).and_then(|()| fs::rename(&temp, &real).map_err(fail(&real)))
+            unchanged(real, seen).and_then(|()| fs::rename(&temp, real).map_err(fail(real)))
         }
         Ok(now) => Err(SaveError::ChangedOutside {
             text: String::from_utf8_lossy(&fs::read(&now).map_err(fail(&now))?).into_owned(),
@@ -131,12 +182,12 @@ fn save_with(
     if result.is_err() {
         let _ = fs::remove_file(&temp);
     }
-    result.map(|()| saved)
+    result
 }
 
-fn unchanged(path: &Path, seen: &str) -> Result<(), SaveError> {
+fn unchanged(path: &Path, seen: &[u8]) -> Result<(), SaveError> {
     let now = fs::read(path).map_err(fail(path))?;
-    if now == seen.as_bytes() {
+    if now == seen {
         Ok(())
     } else {
         Err(SaveError::ChangedOutside {
@@ -192,12 +243,22 @@ fn back_up(
     if path.try_exists().map_err(fail(&path))? {
         return Ok(());
     }
+    put_in_state(dirs, &path, bytes, permissions, write)
+}
+
+fn put_in_state(
+    dirs: &ConfigDirs,
+    path: &Path,
+    bytes: &[u8],
+    permissions: &Permissions,
+    write: Writer<'_>,
+) -> Result<(), SaveError> {
     let state = dirs.state_dir();
     fs::create_dir_all(&state).map_err(fail(&state))?;
-    let temp = write_temp(&path, bytes, permissions, write).map_err(fail(&path))?;
-    fs::rename(&temp, &path).map_err(|e| {
+    let temp = write_temp(path, bytes, permissions, write).map_err(fail(path))?;
+    fs::rename(&temp, path).map_err(|e| {
         let _ = fs::remove_file(&temp);
-        fail(&path)(e)
+        fail(path)(e)
     })
 }
 
@@ -316,5 +377,36 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(dirs.config_file()).unwrap(), outside);
         assert_eq!(files(tmp.path()), ["config.toml", "state"]);
+    }
+
+    #[test]
+    fn replacing_restores_bytes_and_refuses_a_broken_text() {
+        let (tmp, dirs) = setup();
+        let broken = b"not toml [\r\n\xff";
+        let error = replace(&dirs, Os::Linux, STARTER.as_bytes(), broken, false).unwrap_err();
+        assert!(matches!(error, SaveError::Rejected { .. }), "{error:?}");
+        assert_eq!(fs::read_to_string(dirs.config_file()).unwrap(), STARTER);
+
+        replace(&dirs, Os::Linux, STARTER.as_bytes(), broken, true).unwrap();
+        assert_eq!(fs::read(dirs.config_file()).unwrap(), broken);
+        keep_broken(&dirs, broken).unwrap();
+        assert_eq!(fs::read(dirs.broken_file()).unwrap(), broken);
+
+        replace(&dirs, Os::Linux, broken, STARTER.as_bytes(), false).unwrap();
+        assert_eq!(fs::read_to_string(dirs.config_file()).unwrap(), STARTER);
+        assert_eq!(files(tmp.path()), ["config.toml", "state"]);
+    }
+
+    #[test]
+    fn replacing_leaves_a_change_from_outside_alone() {
+        let (_tmp, dirs) = setup();
+        let other = format!("{STARTER}# saved by an editor\n");
+        fs::write(dirs.config_file(), &other).unwrap();
+        let error = replace(&dirs, Os::Linux, STARTER.as_bytes(), b"", true).unwrap_err();
+        assert!(
+            matches!(&error, SaveError::ChangedOutside { text } if *text == other),
+            "{error:?}"
+        );
+        assert_eq!(fs::read_to_string(dirs.config_file()).unwrap(), other);
     }
 }

@@ -35,6 +35,8 @@ pub enum AppTimer {
     Heartbeat,
     /// The fields stayed unchanged long enough to be saved (the number of the change).
     SaveFields(u64),
+    /// A pause of the hotkeys runs out (the number of the pause).
+    ResumeHotkeys(u64),
 }
 
 /// Everything the owner thread reacts to.
@@ -53,6 +55,8 @@ pub enum Inbound {
     App(AppTimer, Stamp),
     /// The render thread handed the first frame of a freshly opened wheel to the OS.
     FirstFrame,
+    /// The settings window did not start (why); the file is opened instead.
+    WindowFailed(String),
     /// Make the owner fail on purpose (tests of the guard).
     Fault(crate::app::Fault),
     /// Ends the loop (quit from the tray, the pipe or a test).

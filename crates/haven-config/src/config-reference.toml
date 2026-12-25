@@ -22,6 +22,10 @@
 #   Made a mistake in config.toml? haven keeps working with the last settings that
 #   were fine and shows a message with the line that has the problem.
 #   New version of haven? New settings appear in this file; config.toml stays as it is.
+#   Rather click than type? The settings window ("Settings" in the menu of the tray icon,
+#   or: haven settings) has nearly all of these settings. It changes single lines of
+#   config.toml and leaves the rest and your comments as they are. The first time it
+#   writes, it keeps a copy: state/config.before-settings-window.toml.
 #
 # WORDS USED BELOW
 #   menu          A ring of items that opens on screen when you press its hotkey.
@@ -667,7 +671,7 @@
 # id = "reload"
 # action = { type = "builtin", name = "reload" }
 #   name       Required. One of:
-#                "settings"         open config.toml for editing.
+#                "settings"         open the settings window.
 #                "config_reference" open this reference file.
 #                "reload"           read config.toml again now.
 #                "show_log"         open haven's log file.
@@ -755,6 +759,56 @@
 
 # greeting = "hi"
 #   An example of a plugin's own setting. The names and meanings come from the plugin.
+
+# [plugins.music]
+#   The music player that comes with haven. It runs only while some menu has
+#   centre = "music". Its settings:
+
+# look = "record"
+#   "record" = a turning record with the cover on it, "cover" = only the cover.
+
+# spin = true
+#   Turn the record while music plays. Off when reduce_motion is on.
+
+# progress = true
+#   The line around the record shows how far the track is.
+
+# title = true
+#   Name of the track and the artist under the wheel.
+
+# hints = true
+#   Say under the wheel what the mouse buttons do, when the pointer rests in the middle
+#   for a second.
+
+# click = "play_pause"
+#   What a click in the middle does: "play_pause", "next", "previous", "open" (brings the
+#   music program to the front) or "none".
+
+# right = "next"
+#   What a right click does. Same choices as "click".
+
+# middle = "previous"
+#   What a click with the mouse wheel button does. Same choices as "click".
+
+# scroll = "volume"
+#   What turning the mouse wheel does: "volume", "track" (next and previous), "seek"
+#   (moves inside the track) or "none".
+
+# volume_step = 5
+#   How much one notch of the mouse wheel changes the volume, in percent. Range 1 to 25.
+
+# turn = true
+#   Turn the record by hand: hold the left button on it and circle. Right goes forward,
+#   left goes back; past the end comes the next track, past the start the previous one.
+
+# turn_s = 30
+#   How many seconds of the track one full turn is. Range 5 to 300.
+
+# keep_paused_min = 10
+#   How many minutes a paused track stays in the middle. Range 0 to 1440.
+
+# ignore = ""
+#   Music programs never to show, by name, separated with ";". Default: empty.
 
 # [plugins.launcher]
 #   The program launcher that comes with haven. It finds the apps you can start from

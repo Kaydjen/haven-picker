@@ -1,8 +1,9 @@
 # haven: YOUR settings
 #
-# This file holds only what you changed. haven wrote it once, the first time it
-# started, and never changes it again. Settings you do not write here keep their
-# default value.
+# This file holds only what you changed. haven wrote it the first time it started.
+# After that only you change it: here, or in the settings window (tray icon, item
+# "Settings"), which changes single lines and leaves the rest and your comments as
+# they are. Settings you do not write here keep their default value.
 #
 # The full list of settings, each with its default and a plain explanation, is in
 # config-reference.toml (same folder). Open it from the haven tray icon with the item

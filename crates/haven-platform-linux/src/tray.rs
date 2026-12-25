@@ -106,7 +106,7 @@ impl Model {
             entries.push((2, Entry::Separator));
         }
         entries.extend([
-            (3, command("Open config", TrayCommand::OpenConfig)),
+            (3, command("Settings", TrayCommand::OpenConfig)),
             (4, command("Config reference", TrayCommand::ConfigReference)),
             (5, command("Reload", TrayCommand::Reload)),
             (6, command("Show log", TrayCommand::ShowLog)),
@@ -593,7 +593,7 @@ mod tests {
         assert_eq!(
             labels(&model),
             [
-                "Open config",
+                "Settings",
                 "Config reference",
                 "Reload",
                 "Show log",
@@ -607,7 +607,7 @@ mod tests {
             [
                 "(a: stopped; b: stopped)",
                 "-",
-                "Open config",
+                "Settings",
                 "Config reference",
                 "Reload",
                 "Show log",
