@@ -140,6 +140,9 @@ struct PinnedDraw {
 #[derive(Default)]
 struct Mailbox {
     cmds: Vec<RenderCmd>,
+    /// Places of wheels whose view has not come yet: with the view before it, the window would
+    /// get the size of the wheel that goes away.
+    places: Vec<RenderCmd>,
     view: Option<Box<View>>,
     /// A picture finished loading: the frame is drawn again.
     redraw: bool,
@@ -185,13 +188,29 @@ impl RenderHandle {
     }
 
     pub fn send(&self, cmd: RenderCmd) {
-        self.lock().cmds.push(cmd);
+        {
+            let mut m = self.lock();
+            match cmd {
+                RenderCmd::Overlay(OverlayCmd::Show(_) | OverlayCmd::Place(_)) => {
+                    m.places.push(cmd);
+                    return;
+                }
+                RenderCmd::Overlay(OverlayCmd::Hide) => m.places.clear(),
+                _ => {}
+            }
+            m.cmds.push(cmd);
+        }
         self.shared.cv.notify_one();
     }
 
     /// Replaces the frame request still waiting (latest wins).
     pub fn present(&self, view: View) {
-        self.lock().view = Some(Box::new(view));
+        {
+            let mut m = self.lock();
+            let places = std::mem::take(&mut m.places);
+            m.cmds.extend(places);
+            m.view = Some(Box::new(view));
+        }
         self.shared.cv.notify_one();
     }
 
@@ -1467,6 +1486,36 @@ mod tests {
             fonts_dir: haven_ui::system_fonts_dir(),
             rebuild: None,
         }
+    }
+
+    #[test]
+    fn a_place_waits_for_the_view_it_belongs_to() {
+        let handle = RenderHandle {
+            shared: Arc::new(Shared {
+                m: Mutex::new(Mailbox::default()),
+                cv: Condvar::new(),
+            }),
+            join: Mutex::new(None),
+        };
+        let show = || {
+            RenderCmd::Overlay(OverlayCmd::Show(haven_api::Placement {
+                monitor: haven_testkit::fixtures::std_monitor(1.0),
+                centre: Point::new(500.0, 500.0),
+                radius: 100.0,
+                level: 0,
+            }))
+        };
+        handle.send(show());
+        assert!(handle.lock().cmds.is_empty(), "the wheel on screen keeps its window");
+        handle.present(View::closed());
+        assert_eq!(handle.lock().cmds.len(), 1);
+        // A wheel hidden before its view came is not shown by the next one.
+        handle.lock().cmds.clear();
+        handle.send(show());
+        handle.send(RenderCmd::Overlay(OverlayCmd::Hide));
+        handle.present(View::closed());
+        let cmds = std::mem::take(&mut handle.lock().cmds);
+        assert!(matches!(cmds[..], [RenderCmd::Overlay(OverlayCmd::Hide)]));
     }
 
     fn make_render(f: &FakePlatform) -> Option<(Render, Backend, crossbeam_channel::Receiver<Inbound>)> {
