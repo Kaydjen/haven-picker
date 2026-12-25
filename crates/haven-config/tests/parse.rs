@@ -810,3 +810,22 @@ fn a_smaller_wheel_has_no_centre_of_its_own() {
     assert_eq!(unknown.len(), 1, "{issues:?}");
     assert!(unknown[0].ends_with("action.centre"), "{issues:?}");
 }
+
+#[test]
+fn menus_remember_their_place_in_the_text() {
+    let mut text = String::from("[tuning]\nsame_hotkey = \"next\"\n");
+    // `zed` is written through its slot tables only; `b` has its theme before its own table.
+    for (header, menu) in [("", "zed"), ("[menus.b.theme.ring]\n[menus.b]\n", "b"), ("[menus.a]\n", "a")] {
+        text.push_str(header);
+        for n in 0..4 {
+            let _ = writeln!(
+                text,
+                "[[menus.{menu}.slots]]\nid = \"s{n}\"\naction = {{ type = \"open\", target = \"x\" }}"
+            );
+        }
+    }
+    let (cfg, _) = ok(&text);
+    assert_eq!(cfg.tuning.same_hotkey, haven_api::SameHotkey::Next);
+    let places: Vec<_> = ["zed", "b", "a"].iter().map(|m| cfg.menus[*m].place).collect();
+    assert_eq!(places, [Some(0), Some(1), Some(2)]);
+}

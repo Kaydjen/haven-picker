@@ -1,5 +1,5 @@
-//! Source lines of the slots, from the spans of a second, position-keeping read of the text.
-//! The values still come from the plain read; this only fills `Slot::line`.
+//! Source lines of the slots and the order of the menus, from the spans of a second, position-keeping read of the text.
+//! The values still come from the plain read; this only fills `Slot::line` and `Menu::place`.
 
 use haven_api::{ActionSpec, Config, Slot};
 use serde_spanned::Spanned;
@@ -33,19 +33,23 @@ fn assign(text: &str, slots: &mut [Slot], nodes: Option<&Spanned<DeValue<'_>>>) 
     }
 }
 
-/// Fills `line` of every slot of `config` that the text defines at the same place. A text that
-/// cannot be read with spans leaves the lines empty.
-pub fn fill_slot_lines(text: &str, config: &mut Config) {
+/// Fills `line` of every slot of `config` that the text defines at the same place, and `place`
+/// of every menu. A text that cannot be read with spans leaves both empty.
+pub fn fill_places(text: &str, config: &mut Config) {
     let Ok(doc) = DeTable::parse(text) else { return };
     let Some(DeValue::Table(menus)) = key_of(doc.get_ref(), "menus").map(Spanned::get_ref) else {
         return;
     };
-    for (id, node) in menus {
+    // A menu stands where its name first appears, also one written through slot tables only.
+    let mut menus: Vec<_> = menus.iter().collect();
+    menus.sort_by_key(|(id, _)| id.span().start);
+    for (place, (id, node)) in menus.into_iter().enumerate() {
         let (Some(menu), DeValue::Table(t)) =
             (config.menus.get_mut(id.get_ref().as_ref()), node.get_ref())
         else {
             continue;
         };
+        menu.place = Some(place);
         assign(text, &mut menu.slots, key_of(t, "slots"));
     }
 }

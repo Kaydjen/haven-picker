@@ -67,10 +67,16 @@ impl State {
         }
     }
 
+    /// The key a release makes: a tap of a lone modifier.
     fn post_key(&mut self, key: Option<Key>) {
         if let Some(key) = key {
             let at = self.events.now();
-            self.post(PlatformEvent::Key(KeyEvent { key, at }));
+            self.post(PlatformEvent::Key(KeyEvent {
+                key,
+                at,
+                repeat: false,
+                shift: false,
+            }));
         }
     }
 
@@ -284,13 +290,16 @@ impl State {
             self.pin_key(event);
             return;
         }
-        let key = self.input.keys.down(&Press {
+        let at = self.events.now();
+        let press = Press {
             code: event.raw_code,
             keysym: event.keysym,
             text: event.utf8.as_deref(),
             mods: self.input.mods,
-        });
-        self.post_key(key);
+        };
+        if let Some(event) = self.input.keys.event(&press, at) {
+            self.post(PlatformEvent::Key(event));
+        }
     }
 }
 

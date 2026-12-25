@@ -73,7 +73,7 @@ pub fn parse(text: &str, os: Os) -> Result<Parsed, Vec<Issue>> {
         }
     };
 
-    lines::fill_slot_lines(text, &mut config);
+    lines::fill_places(text, &mut config);
     validate::validate(&mut config, os, &mut issues);
     Ok(Parsed { config, issues })
 }

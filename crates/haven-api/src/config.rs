@@ -68,6 +68,8 @@ pub enum Animations {
 pub enum SameHotkey {
     Close,
     Ignore,
+    /// The next menu's wheel replaces the open one.
+    Next,
 }
 
 /// Which full-screen programs haven pauses for.
@@ -181,6 +183,9 @@ pub struct Menu {
     /// Set by validation: the menu is shown dimmed with this reason and cannot be opened.
     #[serde(skip_deserializing)]
     pub disabled: Option<String>,
+    /// Which menu of the config text it is, counted from 0; set by the parser.
+    #[serde(skip)]
+    pub place: Option<usize>,
 }
 
 impl Default for Menu {
@@ -198,6 +203,7 @@ impl Default for Menu {
             centre: MenuCentre::default(),
             slots: Vec::new(),
             disabled: None,
+            place: None,
         }
     }
 }

@@ -2,7 +2,8 @@
 //! haven has the keyboard while it listens, so what the filter passes is simply dropped.
 
 use haven_api::{
-    FilterMode, Hotkey, Key, KeyCode, KeyFilter, KeyName, KeyProbe, Mods, SwallowTracker, Verdict,
+    FilterMode, Hotkey, Key, KeyCode, KeyEvent, KeyFilter, KeyName, KeyProbe, Mods, Stamp,
+    SwallowTracker, Verdict,
 };
 use smithay_client_toolkit::seat::keyboard::Keysym;
 
@@ -240,7 +241,19 @@ impl Keyboard {
         self.tap = None;
     }
 
-    pub fn down(&mut self, p: &Press<'_>) -> Option<Key> {
+    /// A key going down as the core hears of it, with what the key alone does not tell.
+    pub fn event(&mut self, p: &Press<'_>, at: Stamp) -> Option<KeyEvent> {
+        let repeat = self.pressed.contains(&p.code);
+        let shift = p.mods.shift;
+        self.down(p).map(|key| KeyEvent {
+            key,
+            at,
+            repeat,
+            shift,
+        })
+    }
+
+    fn down(&mut self, p: &Press<'_>) -> Option<Key> {
         let repeat = self.pressed.contains(&p.code);
         let first = self.pressed.is_empty();
         if !repeat {
@@ -408,6 +421,28 @@ mod tests {
         ));
         assert_eq!(window_key(&bare(29, Keysym::Control_L), false), None);
         assert_eq!(window_key(&bare(104, Keysym::Page_Up), false), None);
+    }
+
+    #[test]
+    fn text_tells_repeat_and_shift() {
+        let shift = Mods {
+            shift: true,
+            ..Mods::default()
+        };
+        let mut k = armed(STICKY);
+        let mut flags = |mods| {
+            let space = press(57, Keysym::space, Some(" "), mods);
+            let ev = k.event(&space, Stamp(1)).expect("an event");
+            assert_eq!(ev.key, Key::Text(" ".into()));
+            (ev.repeat, ev.shift)
+        };
+        assert_eq!(flags(Mods::default()), (false, false));
+        assert_eq!(flags(Mods::default()), (true, false));
+        assert_eq!(flags(shift), (true, true));
+        k.up(57, Keysym::space);
+        let space = press(57, Keysym::space, Some(" "), shift);
+        let ev = k.event(&space, Stamp(1)).expect("an event");
+        assert_eq!((ev.repeat, ev.shift), (false, true));
     }
 
     #[test]

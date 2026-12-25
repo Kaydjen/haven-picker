@@ -973,6 +973,7 @@ fn any_haven_hotkey_closes_unfocused_calc_without_opening_fresh_menu() {
     let cases = [
         (SameHotkey::Close, "main"),
         (SameHotkey::Ignore, "main"),
+        (SameHotkey::Next, "main"),
         (SameHotkey::Close, "other"),
         (SameHotkey::Close, "haven:search"),
     ];

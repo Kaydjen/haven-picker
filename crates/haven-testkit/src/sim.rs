@@ -220,6 +220,8 @@ impl Sim {
                 repeat: false,
             }),
             at,
+            repeat: false,
+            shift: false,
         })))
     }
 
@@ -235,6 +237,8 @@ impl Sim {
                 repeat: false,
             }),
             at,
+            repeat: false,
+            shift: false,
         })))
     }
 
@@ -254,6 +258,8 @@ impl Sim {
         self.send(Msg::Platform(PlatformEvent::Key(KeyEvent {
             key: Key::CtrlTap,
             at,
+            repeat: false,
+            shift: false,
         })))
     }
 
@@ -263,6 +269,8 @@ impl Sim {
         self.send(Msg::Platform(PlatformEvent::Key(KeyEvent {
             key: Key::WinTap,
             at,
+            repeat: false,
+            shift: false,
         })))
     }
 
@@ -278,6 +286,8 @@ impl Sim {
                 repeat: false,
             }),
             at,
+            repeat: false,
+            shift: false,
         })))
     }
 
@@ -334,6 +344,8 @@ impl Sim {
         self.send(Msg::Platform(PlatformEvent::Key(KeyEvent {
             key: Key::Text(t.to_owned()),
             at,
+            repeat: false,
+            shift: false,
         })))
     }
 

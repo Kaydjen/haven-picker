@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 
 use haven_api::{
-    CursorCmd, FieldId, FieldPlace, FieldView, FieldsSnapshot, Key, KeyCode, KeyName, LogLevel,
-    MouseHookCmd,
+    CursorCmd, FieldId, FieldPlace, FieldView, FieldsSnapshot, Key, KeyCode, KeyEvent, KeyName,
+    LogLevel, MouseHookCmd, SameHotkey,
     PinnedCmd, PinnedEvent, PinnedField, PinnedView, Point, RequestId, Stamp, TextView, ToastKind,
 };
 
@@ -301,10 +301,21 @@ impl State {
     // ---- keys ----
 
     /// Keys in the wheel phase.
-    pub(crate) fn wheel_phase_key(&mut self, key: &Key, at: Stamp) {
+    pub(crate) fn wheel_phase_key(&mut self, ev: &KeyEvent) {
+        let (key, at) = (&ev.key, ev.at);
         match key {
             Key::CtrlTap => self.ctrl_tap(),
             Key::WinTap => {}
+            // Space alone goes to the next wheel, one for each press; Shift goes back.
+            Key::Text(t)
+                if t == " "
+                    && self.config.tuning.same_hotkey == SameHotkey::Next
+                    && self.cycle.len() > 1 =>
+            {
+                if !ev.repeat {
+                    self.switch_menu(if ev.shift { -1 } else { 1 }, at);
+                }
+            }
             Key::Text(_) => {
                 self.enter_field_phase();
                 self.field_input(Owner::Menu, key, at);

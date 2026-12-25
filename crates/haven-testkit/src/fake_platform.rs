@@ -219,6 +219,8 @@ impl FakePlatform {
         self.post(PlatformEvent::Key(KeyEvent {
             key: Key::Text(t.to_owned()),
             at,
+            repeat: false,
+            shift: false,
         }));
     }
 
@@ -233,6 +235,8 @@ impl FakePlatform {
                 repeat: false,
             }),
             at,
+            repeat: false,
+            shift: false,
         }));
     }
 

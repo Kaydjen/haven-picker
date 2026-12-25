@@ -110,7 +110,12 @@ impl HookCore {
                 if let Some(key) = tap {
                     return Outcome {
                         verdict: self.tracker.on_up(vk),
-                        event: Some(KeyEvent { key, at: env.now() }),
+                        event: Some(KeyEvent {
+                            key,
+                            at: env.now(),
+                            repeat: false,
+                            shift: false,
+                        }),
                     };
                 }
             }
@@ -177,7 +182,12 @@ impl HookCore {
         };
         Outcome {
             verdict,
-            event: Some(KeyEvent { key, at: env.now() }),
+            event: Some(KeyEvent {
+                key,
+                at: env.now(),
+                repeat,
+                shift: mods.shift,
+            }),
         }
     }
 
@@ -283,7 +293,9 @@ mod tests {
             o.event,
             Some(KeyEvent {
                 key: Key::Text("a".into()),
-                at: Stamp(7)
+                at: Stamp(7),
+                repeat: false,
+                shift: false,
             })
         );
         // the mode went off meanwhile: repeat and up of the swallowed key still swallowed
@@ -299,6 +311,18 @@ mod tests {
         assert_eq!(c.process(STICKY, down(VK_LSHIFT), &e), PASS);
         let o = c.process(STICKY, down(0x41), &e);
         assert_eq!(o.event.unwrap().key, Key::Text("A".into()));
+    }
+
+    #[test]
+    fn text_tells_repeat_and_shift() {
+        let (mut c, e) = core(vec![]);
+        let flags = |o: Outcome| o.event.map(|ev| (ev.repeat, ev.shift));
+        assert_eq!(flags(c.process(STICKY, down(0x20), &e)), Some((false, false)));
+        assert_eq!(flags(c.process(STICKY, down(0x20), &e)), Some((true, false)));
+        c.process(STICKY, up(0x20), &e);
+        c.process(STICKY, down(VK_LSHIFT), &e);
+        assert_eq!(flags(c.process(STICKY, down(0x20), &e)), Some((false, true)));
+        assert_eq!(flags(c.process(STICKY, down(0x20), &e)), Some((true, true)));
     }
 
     #[test]

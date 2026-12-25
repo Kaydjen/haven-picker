@@ -67,6 +67,10 @@ pub(crate) struct Level {
 pub(crate) struct Machine {
     pub mode: MenuMode,
     pub menu: Option<MenuId>,
+    /// The menu whose hotkey or command opened it: a switch leaves it as it is.
+    pub opened_by: Option<MenuId>,
+    /// Where the first wheel was wanted, before it was kept on the screen.
+    pub want: Point,
     pub levels: Vec<Level>,
     /// The virtual pointer, integrated from deltas, starting at the anchor.
     pub p: Point,
@@ -197,6 +201,8 @@ impl Default for Machine {
         Self {
             mode: MenuMode::Closed,
             menu: None,
+            opened_by: None,
+            want: Point::default(),
             levels: Vec::new(),
             p: Point::default(),
             pressed_at: Stamp(0),
@@ -250,12 +256,15 @@ impl State {
     }
 
     fn hotkey_pressed(&mut self, menu: &MenuId, at: Stamp) {
+        // Both the hotkey that opened the wheel and that of the wheel on screen are "again".
+        let same =
+            self.m.opened_by.as_ref() == Some(menu) || self.m.menu.as_ref() == Some(menu);
         match self.m.mode {
             MenuMode::Closed => self.open_menu(menu, at, true),
             // A hotkey during the flash is ignored (design 3.5).
             MenuMode::Closing => {}
             MenuMode::Search if !self.m.field_focused => {
-                let reason = if self.m.menu.as_ref() == Some(menu) {
+                let reason = if same {
                     CloseReason::SecondPress
                 } else {
                     CloseReason::OtherHotkey
@@ -264,12 +273,17 @@ impl State {
             }
             mode => {
                 self.m.last_input = at;
-                if self.m.menu.as_ref() == Some(menu) {
-                    // Same menu: "press again closes", except while the key is still held.
-                    if mode != MenuMode::Hold && self.config.tuning.same_hotkey == SameHotkey::Close
-                    {
-                        self.cancel_menu(CloseReason::SecondPress);
-                        self.refocus_pinned();
+                if same {
+                    // "Press again", except while the key is still held.
+                    match self.config.tuning.same_hotkey {
+                        SameHotkey::Ignore => {}
+                        _ if mode == MenuMode::Hold => {}
+                        SameHotkey::Next if mode == MenuMode::Sticky => self.switch_menu(1, at),
+                        // In a search there is no wheel to go on to.
+                        SameHotkey::Close | SameHotkey::Next => {
+                            self.cancel_menu(CloseReason::SecondPress);
+                            self.refocus_pinned();
+                        }
                     }
                 } else {
                     self.cancel_menu(CloseReason::OtherHotkey);
@@ -280,7 +294,7 @@ impl State {
     }
 
     fn hotkey_released(&mut self, menu: &MenuId, at: Stamp) {
-        if self.m.mode != MenuMode::Hold || self.m.menu.as_ref() != Some(menu) {
+        if self.m.mode != MenuMode::Hold || self.m.opened_by.as_ref() != Some(menu) {
             return;
         }
         self.m.last_input = at;
@@ -346,6 +360,69 @@ impl State {
             self.m.mode = MenuMode::Sticky;
             self.init_field();
         }
+    }
+
+    // ---- switch ----
+
+    /// The wheel of the menu `step` places further replaces the open one, at the same place.
+    /// Only in a tapped wheel, and not with the hand on the record.
+    pub(crate) fn switch_menu(&mut self, step: i32, at: Stamp) {
+        let count = self.cycle.len();
+        if self.m.mode != MenuMode::Sticky
+            || self.m.kind != Kind::Wheel
+            || self.m.press.is_some()
+            || count < 2
+        {
+            return;
+        }
+        let shown = self.cycle.iter().position(|id| Some(id) == self.m.menu.as_ref());
+        // Going back is going forward by the rest of the round.
+        let by = step.unsigned_abs() as usize % count;
+        let by = if step < 0 { count - by } else { by };
+        let next = shown.map_or(0, |i| (i + by) % count);
+        let id = self.cycle[next].clone();
+        let (Some(menu), Some(monitor)) = (self.menus.get(&id), self.m.monitor.clone()) else {
+            return;
+        };
+        let wheel = menu.wheel.clone();
+        let music = menu.centre == haven_api::MenuCentre::Music;
+        let radius = wheel.radius() * self.m.dpi;
+        let centre = monitor.work_area.clamp_centre(self.m.want, radius);
+        self.m.menu = Some(id.clone());
+        self.m.music = music;
+        self.m.levels = vec![Level {
+            wheel,
+            origin: centre,
+            centre,
+            chosen: None,
+        }];
+        self.m.p = centre;
+        self.m.hot = None;
+        self.m.latch = false;
+        self.m.moved = false;
+        self.m.astray = false;
+        self.m.let_go = false;
+        self.m.settle_until = at.plus_ms(u64::from(self.config.tuning.settle_ms));
+        self.m.last_input = at;
+        // A late answer of the player must not close the wheel that replaced its own.
+        self.player.opening += 1;
+        if !self.m.blind {
+            self.emit(Effect::Overlay(OverlayCmd::Show(Placement {
+                monitor,
+                centre,
+                radius,
+                level: 0,
+            })));
+        }
+        // The name comes at every switch, and slots of two menus may share an id.
+        self.m
+            .shown_toasts
+            .retain(|k| k != "menu-name" && !k.starts_with("slot:"));
+        self.toast(
+            "menu-name",
+            ToastKind::Info,
+            format!("{id} ({} of {count})", next + 1),
+        );
     }
 
     // ---- open ----
@@ -423,6 +500,8 @@ impl State {
                 MenuMode::Sticky
             },
             menu: Some(id.clone()),
+            opened_by: Some(id.clone()),
+            want,
             levels: vec![Level {
                 wheel: menu.wheel.clone(),
                 origin: centre,
@@ -497,6 +576,7 @@ impl State {
         self.m = Machine {
             mode: MenuMode::Search,
             menu: Some(id_direct()),
+            opened_by: Some(id_direct()),
             kind: Kind::Direct,
             field_shown: true,
             field_at,
@@ -915,7 +995,7 @@ impl State {
             return;
         }
         match self.m.mode {
-            MenuMode::Sticky => self.wheel_phase_key(&ev.key, ev.at),
+            MenuMode::Sticky => self.wheel_phase_key(ev),
             MenuMode::Search => self.field_phase_key(&ev.key, ev.at),
             _ => {}
         }
@@ -1053,5 +1133,48 @@ impl State {
         }
         self.m.hook = want;
         self.sync_mouse();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use haven_api::config::Menu;
+    use haven_api::{Capabilities, Config, PlatformEvent};
+
+    use super::*;
+    use crate::msg::Msg;
+    use crate::update;
+
+    fn hotkey(state: &mut State, menu: &str, edge: HotkeyEdge) {
+        let event = HotkeyEvent {
+            menu: menu.into(),
+            edge,
+            at: Stamp(1000),
+        };
+        update(state, Msg::Platform(PlatformEvent::Hotkey(event)));
+    }
+
+    /// A switch can come with any choice of the second press, not only with `next`.
+    #[test]
+    fn the_hotkey_that_opened_it_still_counts_after_a_switch() {
+        for (choice, shown) in [
+            (SameHotkey::Close, None),
+            (SameHotkey::Ignore, Some("b")),
+            (SameHotkey::Next, Some("c")),
+        ] {
+            let mut config = Config::default();
+            config.tuning.same_hotkey = choice;
+            for name in ["a", "b", "c"] {
+                config.menus.insert(name.to_owned(), Menu::default());
+            }
+            let mut state = State::new(Capabilities::default());
+            update(&mut state, Msg::Config(Ok(Arc::new(config))));
+            hotkey(&mut state, "a", HotkeyEdge::Pressed);
+            hotkey(&mut state, "a", HotkeyEdge::Released);
+            assert_eq!(state.m.mode, MenuMode::Sticky);
+            state.switch_menu(1, Stamp(1000));
+            hotkey(&mut state, "a", HotkeyEdge::Pressed);
+            assert_eq!(state.m.menu, shown.map(MenuId::new), "{choice:?}");
+        }
     }
 }

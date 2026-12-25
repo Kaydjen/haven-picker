@@ -61,6 +61,8 @@ pub struct State {
     pub(crate) config_rev: u64,
     pub(crate) pending_config: Option<Arc<Config>>,
     pub(crate) menus: BTreeMap<MenuId, ResolvedMenu>,
+    /// The menus a switch goes through, as the config text lists them.
+    pub(crate) cycle: Vec<MenuId>,
     pub(crate) monitors: Vec<MonitorInfo>,
     pub(crate) context: Context,
     /// Pointer-speed factor applied to raw deltas (design 4.3, U2).
@@ -98,6 +100,7 @@ impl State {
             config_rev: 0,
             pending_config: None,
             menus: BTreeMap::new(),
+            cycle: Vec::new(),
             monitors: Vec::new(),
             context: Context::default(),
             raw_scale: 1.0,
@@ -578,6 +581,16 @@ impl State {
                 ),
             },
         }
+        // The map is by name, and the sort keeps that for the menus the text does not place.
+        self.cycle = menus
+            .values()
+            .filter(|m| m.disabled.is_none())
+            .map(|m| m.id.clone())
+            .collect();
+        self.cycle.sort_by_key(|id| {
+            let menu = cfg.menus.get(&id.to_string());
+            menu.and_then(|m| m.place).unwrap_or(usize::MAX)
+        });
         self.menus = menus;
         self.config = cfg;
         self.pending_config = None;

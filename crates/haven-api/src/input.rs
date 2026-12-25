@@ -77,6 +77,10 @@ pub enum Key {
 pub struct KeyEvent {
     pub key: Key,
     pub at: Stamp,
+    /// Auto-repeat of a key that is already down.
+    pub repeat: bool,
+    /// Shift was held: translated text does not tell it.
+    pub shift: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
