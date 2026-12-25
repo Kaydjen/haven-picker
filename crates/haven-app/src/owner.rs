@@ -652,9 +652,15 @@ impl Owner {
         });
         self.refresh_prewarm();
         for id in self.bridge.known() {
-            let settings = self.bridge.settings(id.as_str(), cfg.plugins.entries.get(id.as_str()));
-            self.bridge.settings_changed(&id, settings);
+            self.tell_settings(&id);
         }
+    }
+
+    /// Tells a running plugin its settings if they are not the ones it has.
+    fn tell_settings(&mut self, id: &PluginId) {
+        let cfg = Arc::clone(self.state.config());
+        let settings = self.bridge.settings(id.as_str(), cfg.plugins.entries.get(id.as_str()));
+        self.bridge.settings_changed(id, settings);
     }
 
     /// Asks the render thread to build the layers of every wheel for every monitor DPI while it
@@ -1323,7 +1329,13 @@ impl Owner {
         let plugin = api_id(id);
         for out in self.bridge.event(id, ev) {
             match out {
-                Out::Fact(f) => self.plugin_fact(&plugin, f),
+                Out::Fact(f) => {
+                    // The settings may have changed while it was starting.
+                    if matches!(f, PluginFact::Ready) {
+                        self.tell_settings(&plugin);
+                    }
+                    self.plugin_fact(&plugin, f);
+                }
                 Out::Call {
                     plugin: p,
                     call_id,

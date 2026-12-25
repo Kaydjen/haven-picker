@@ -266,10 +266,14 @@ impl Bridge {
             return;
         }
         if self.settings_sent.get(id.as_str()) != Some(&now) {
-            if let Err(e) = self.host.settings_changed(&hid, now.clone()) {
-                tracing::warn!(target: "plugin", "{id}: settings not delivered: {e}");
+            match self.host.settings_changed(&hid, now.clone()) {
+                Ok(()) => {
+                    self.settings_sent.insert(id.to_string(), now);
+                }
+                Err(e) => {
+                    tracing::warn!(target: "plugin", "{id}: settings not delivered: {e}");
+                }
             }
-            self.settings_sent.insert(id.to_string(), now);
         }
     }
 
