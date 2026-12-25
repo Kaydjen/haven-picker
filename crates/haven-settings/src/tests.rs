@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use haven_api::{Config, Os, THEME_SECTIONS};
+use haven_api::{Config, Os, PauseIn, THEME_SECTIONS};
 use haven_config::edit::{self, Edit, Seg, Val};
 use haven_config::io::ConfigDirs;
 use haven_config::{keys, parse};
@@ -352,13 +352,55 @@ fn programs_are_added_set_and_removed() {
 }
 
 #[test]
+fn programs_can_be_excepted_from_the_pause() {
+    let work = |w: &Window| {
+        let apps = parse(&w.file(), Os::Linux).unwrap().config.apps;
+        let mut names: Vec<String> = apps
+            .iter()
+            .filter(|(_, rule)| rule.fullscreen == Some(haven_api::FullscreenMode::Work))
+            .map(|(name, _)| name.clone())
+            .collect();
+        names.sort();
+        names
+    };
+    let mut w = Window::open(FILE);
+    let row = |w: &mut Window| w.view().items.into_iter().find(|i| i.id == "exceptions").unwrap();
+    let open: Vec<String> = row(&mut w).options.into_iter().map(|o| o.0).collect();
+    assert_eq!(open, ["", "game.exe", "editor"]);
+    w.does("add-exception", "", "editor");
+    // Already in the file under another spelling: its settings stay together.
+    w.does("add-exception", "", " GAME.exe ");
+    w.does("add-exception", "", "  ");
+    assert_eq!(work(&w), ["editor", "game.exe"], "{}", w.file());
+    assert_eq!(row(&mut w).options.len(), 1);
+    let items = w.view().items;
+    let at = items.iter().position(|i| i.id == "exceptions").unwrap();
+    assert_eq!(items[at - 1].id, "tuning/pause_in_fullscreen");
+    let mut shown = [items[at + 1].label.as_str(), items[at + 2].label.as_str()];
+    shown.sort_unstable();
+    assert_eq!(shown, ["editor", "game.exe"]);
+    assert_eq!(items[at + 3].id, "tuning/play_mode");
+    w.does("search", "", "exceptions");
+    assert!(w.view().items.iter().any(|i| i.id == "exception/editor"));
+    w.does("jump", "exceptions", "");
+    assert!(w.view().page == Page::Behaviour && row(&mut w).hit);
+    w.does("exception/editor", "", "");
+    w.does("exception/game.exe", "", "");
+    assert_eq!(work(&w), Vec::<String>::new());
+    // What was there before stays, and nothing else is left.
+    assert_eq!(w.file(), FILE);
+}
+
+#[test]
 fn both_switches_for_games_are_written_and_the_steam_line_can_be_copied() {
     let tuning = |w: &Window| parse(&w.file(), Os::Linux).unwrap().config.tuning;
     let mut w = Window::open(FILE);
-    assert!(!tuning(&w).pause_in_fullscreen && tuning(&w).play_mode);
-    w.does("toggle", "tuning/pause_in_fullscreen", "1");
+    assert!(tuning(&w).pause_in_fullscreen == PauseIn::Off && tuning(&w).play_mode);
+    w.does("choose", "tuning/pause_in_fullscreen", "all");
+    assert_eq!(tuning(&w).pause_in_fullscreen, PauseIn::All);
+    w.does("choose", "tuning/pause_in_fullscreen", "games");
     w.does("toggle", "tuning/play_mode", "0");
-    assert!(tuning(&w).pause_in_fullscreen && !tuning(&w).play_mode, "{}", w.file());
+    assert!(tuning(&w).pause_in_fullscreen == PauseIn::Games && !tuning(&w).play_mode, "{}", w.file());
     w.app.show(Page::Behaviour);
     let items = w.view().items;
     let at = items.iter().position(|i| i.id == "play-line").unwrap();

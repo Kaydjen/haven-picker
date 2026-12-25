@@ -163,6 +163,9 @@ pub struct ForegroundInfo {
     /// Opaque window handle for `keys` targeting and logs.
     pub window: u64,
     pub fullscreen: FullscreenKind,
+    /// The program looks like a game. Only looked at while it is full screen; no system knows
+    /// every game, so `false` does not say it is none.
+    pub game: bool,
     /// Runs elevated (input to it is blocked by UIPI).
     pub elevated: bool,
 }

@@ -23,7 +23,7 @@ pub mod view;
 pub use action::{ActionSpec, Builtin, IfRunning, RunAction, ShellKind, StdoutMode, WindowMode};
 pub use config::{
     AppRule, CALC_PLUGIN, MUSIC_PLUGIN, CONFIG_VERSION, Config, DEFAULT_DIRECT_HOTKEY, DIRECT_SEARCH_MENU, DEFAULT_LAUNCH_AT, DEFAULT_MAX_ROWS, HookHotkeysMode, LAUNCHER_PLUGIN, SearchConfig, ExclusiveMode, FixedPosition, FullscreenMode, MAX_SLOTS, MAX_SUBMENU_DEPTH,
-    MIN_SLOTS, Menu, MenuCentre, PluginEntry, PluginsConfig, PointerMode, PointerSource, Position, SameHotkey,
+    MIN_SLOTS, Menu, MenuCentre, PauseIn, PluginEntry, PluginsConfig, PointerMode, PointerSource, Position, SameHotkey,
     Slot, Tuning, TypingMode,
 };
 pub use event::{

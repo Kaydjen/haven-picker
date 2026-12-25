@@ -96,6 +96,8 @@ impl<H: Host> App<H> {
     pub fn new(doc: Doc, host: H, os: Os) -> Self {
         let daemon = host.state();
         let autostart = host.autostart();
+        // For the page the window opens with.
+        let programs = host.programs();
         Self {
             doc,
             host,
@@ -117,7 +119,7 @@ impl<H: Host> App<H> {
             floating: false,
             daemon,
             autostart,
-            programs: Vec::new(),
+            programs,
             closing: false,
         }
     }
@@ -134,7 +136,7 @@ impl<H: Host> App<H> {
         self.errors.clear();
         self.pointer = None;
         match page {
-            Page::Programs => self.programs = self.host.programs(),
+            Page::Programs | Page::Behaviour => self.programs = self.host.programs(),
             Page::Plugins => self.daemon = self.host.state(),
             Page::General => self.autostart = self.host.autostart(),
             _ => {}
@@ -253,6 +255,9 @@ impl<H: Host> App<H> {
             }
             return self.item_value(id, value, name);
         }
+        if let Some(program) = name.strip_prefix(EXCEPTION) {
+            return self.remove_exception(program);
+        }
         match name {
             "page" => self.show(Page::from_name(id)?),
             "search" => {
@@ -324,6 +329,7 @@ impl<H: Host> App<H> {
                 );
             }
             "add-app" => return self.add_app(value),
+            "add-exception" => return self.add_exception(value),
             "remove-app" => {
                 return self.write(
                     id,
@@ -624,14 +630,7 @@ impl<H: Host> App<H> {
     }
 
     fn add_app(&mut self, name: &str) -> Option<String> {
-        let name: String = name
-            .trim()
-            .chars()
-            .filter(|c| !matches!(c, '"' | '\\' | '[' | ']' | '/') && !c.is_control())
-            .collect();
-        if name.is_empty() {
-            return None;
-        }
+        let name = program_name(name)?;
         if entries::apps(&self.parsed())
             .iter()
             .any(|a| a.eq_ignore_ascii_case(&name))
@@ -689,7 +688,7 @@ impl<H: Host> App<H> {
 
     /// Goes to the page of a row and marks it.
     fn jump(&mut self, id: &str) {
-        if id == PLAY_LINE {
+        if id == PLAY_LINE || id == EXCEPTIONS || id.starts_with(EXCEPTION) {
             self.show(Page::Behaviour);
             self.hit = Some(id.to_owned());
             return;
@@ -901,14 +900,98 @@ impl<H: Host> App<H> {
                 .iter()
                 .filter_map(|s| self.row(file, &Entry::new(label, &[g.section], *s)))
                 .collect();
-            if g.settings.iter().any(|s| s.key == "play_mode")
-                && let Some(line) = self.host.play_line()
-            {
-                rows.push(play_line(line));
+            for setting in g.settings {
+                let more = self.beside(file, setting.key);
+                let after = rows.iter().position(|i| i.id == format!("{}/{}", g.section, setting.key));
+                let at = after.map_or(rows.len(), |at| at + 1);
+                rows.splice(at..at, more);
             }
             close_card(&mut rows);
             out.append(&mut rows);
         }
+    }
+
+    /// The rows under a setting that are not settings of the file themselves.
+    fn beside(&self, file: &Parsed, key: &str) -> Vec<Item> {
+        let mut rows: Vec<Item> = match key {
+            "pause_in_fullscreen" => self.exceptions(file),
+            "play_mode" => self.host.play_line().map(play_line).into_iter().collect(),
+            _ => Vec::new(),
+        };
+        for row in &mut rows {
+            row.hit = self.hit.as_deref() == Some(row.id.as_str());
+            if let Some((why, _)) = self.errors.get(&row.id) {
+                row.error.clone_from(why);
+            }
+        }
+        rows
+    }
+
+    /// The programs haven does not pause for: a row to add one and a row for each.
+    fn exceptions(&self, file: &Parsed) -> Vec<Item> {
+        let names: Vec<String> = entries::apps(file)
+            .into_iter()
+            .filter(|app| {
+                file.value(&["apps", app, "fullscreen"].map(str::to_owned))
+                    == Some(Val::Str("work".to_owned()))
+            })
+            .collect();
+        let open: Vec<(String, String)> = self
+            .programs
+            .iter()
+            .filter(|p| !names.iter().any(|n| n.eq_ignore_ascii_case(p)))
+            .map(|p| (p.clone(), p.clone()))
+            .collect();
+        let hint = if open.is_empty() { "No program open" } else { "Choose a program" };
+        let add = Item {
+            kind: ItemKind::Row,
+            id: EXCEPTIONS.to_owned(),
+            control: Control::Program,
+            label: "Exceptions".to_owned(),
+            desc: "Programs that haven does not pause for. Choose one that is open, or type its name and press Enter.".to_owned(),
+            options: std::iter::once((String::new(), hint.to_owned()))
+                .chain(open)
+                .collect(),
+            ..Item::default()
+        };
+        std::iter::once(add)
+            .chain(names.into_iter().map(|name| Item {
+                kind: ItemKind::Row,
+                id: format!("{EXCEPTION}{name}"),
+                control: Control::Action,
+                desc: "haven keeps working while this program fills the whole screen.".to_owned(),
+                label: name,
+                value: "Remove".to_owned(),
+                ..Item::default()
+            }))
+            .collect()
+    }
+
+    fn add_exception(&mut self, name: &str) -> Option<String> {
+        let name = program_name(name)?;
+        // The program may have settings already, in another spelling of its name.
+        let known = entries::apps(&self.parsed())
+            .into_iter()
+            .find(|a| a.eq_ignore_ascii_case(&name))
+            .unwrap_or(name);
+        self.write(
+            EXCEPTIONS,
+            vec![Edit::Set {
+                path: ["apps", known.as_str(), "fullscreen"].map(Seg::from).to_vec(),
+                value: Val::Str("work".to_owned()),
+            }],
+            &known,
+        )
+    }
+
+    fn remove_exception(&mut self, name: &str) -> Option<String> {
+        let mut path = vec!["apps".to_owned(), name.to_owned()];
+        // A program without other settings leaves the file as a whole.
+        let only = matches!(self.parsed().value(&path), Some(Val::Table(keys)) if keys.len() == 1);
+        if !only {
+            path.push("fullscreen".to_owned());
+        }
+        self.write(EXCEPTIONS, vec![Edit::Remove { path: segs(&path) }], "")
     }
 
     fn gathered(&self, file: &Parsed, list: Vec<Entry>, out: &mut Vec<Item>) {
@@ -1052,21 +1135,26 @@ impl<H: Host> App<H> {
             })
             .collect();
         self.gathered(file, found, &mut view.items);
-        if let Some(line) = self.host.play_line() {
-            // Not a setting of the file, so it is not among the entries.
-            let mut item = play_line(line);
-            let text = format!("Behaviour {} {}", item.label, item.desc).to_lowercase();
-            if words.iter().all(|w| text.contains(w.as_str())) {
-                "Behaviour".clone_into(&mut item.group);
-                let rows = &mut view.items;
-                let after = rows.iter().position(|i| i.id == "tuning/play_mode");
-                rows.insert(after.map_or(rows.len(), |at| at + 1), item);
-                for row in rows.iter_mut() {
-                    row.first = false;
-                    row.last = false;
-                }
-                close_card(rows);
+        // These rows are not settings of the file, so they are not among the entries.
+        for key in ["pause_in_fullscreen", "play_mode"] {
+            let mut more = self.beside(file, key);
+            let Some(first) = more.first() else { continue };
+            let text = format!("Behaviour {} {}", first.label, first.desc).to_lowercase();
+            if !words.iter().all(|w| text.contains(w.as_str())) {
+                continue;
             }
+            for item in &mut more {
+                "Behaviour".clone_into(&mut item.group);
+            }
+            let rows = &mut view.items;
+            let after = rows.iter().position(|i| i.id == format!("tuning/{key}"));
+            let at = after.map_or(rows.len(), |at| at + 1);
+            rows.splice(at..at, more);
+            for row in rows.iter_mut() {
+                row.first = false;
+                row.last = false;
+            }
+            close_card(rows);
         }
         view.title = match view.items.len() {
             0 => "Nothing found".to_owned(),
@@ -1520,6 +1608,19 @@ pub(crate) fn note(text: &str) -> Item {
 }
 
 const PLAY_LINE: &str = "play-line";
+const EXCEPTIONS: &str = "exceptions";
+/// Before the name of the program, in the command that takes it off the list.
+const EXCEPTION: &str = "exception/";
+
+/// What was typed as the name of a program, as config.toml can hold it.
+fn program_name(typed: &str) -> Option<String> {
+    let name: String = typed
+        .trim()
+        .chars()
+        .filter(|c| !matches!(c, '"' | '\\' | '[' | ']' | '/') && !c.is_control())
+        .collect();
+    Some(name).filter(|n| !n.is_empty())
+}
 
 /// The row under "Play mode" that hands out the line for Steam.
 fn play_line(line: String) -> Item {

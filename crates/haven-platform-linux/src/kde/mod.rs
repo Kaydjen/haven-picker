@@ -3,6 +3,7 @@
 mod codes;
 mod desk;
 mod foreground;
+mod games;
 mod globals;
 mod hotkeys;
 mod input;

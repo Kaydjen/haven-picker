@@ -19,7 +19,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetWindowTextW, GetWindowThreadProcessId, WS_CAPTION,
 };
 
-use crate::fullscreen::{FullscreenFacts, IRect, classify_fullscreen, is_shell_class};
+use crate::fullscreen::{
+    FullscreenFacts, IRect, classify_fullscreen, in_game_library, is_shell_class, looks_like_game,
+};
 use crate::util::{from_wide, hwnd_id};
 
 fn irect(r: &RECT) -> IRect {
@@ -101,6 +103,7 @@ pub fn info_for(hwnd: HWND) -> Option<ForegroundInfo> {
         let title = from_wide(&title[..n.max(0) as usize]);
 
         let proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        let mut in_library = false;
         let (exe, elevated) = if proc.is_null() {
             (String::new(), !self_elevated())
         } else {
@@ -108,6 +111,7 @@ pub fn info_for(hwnd: HWND) -> Option<ForegroundInfo> {
             let mut len = buf.len() as u32;
             let exe = if QueryFullProcessImageNameW(proc, 0, buf.as_mut_ptr(), &raw mut len) != 0 {
                 let full = from_wide(&buf[..len as usize]);
+                in_library = in_game_library(&full);
                 full.rsplit(['\\', '/']).next().unwrap_or("").to_owned()
             } else {
                 String::new()
@@ -140,6 +144,7 @@ pub fn info_for(hwnd: HWND) -> Option<ForegroundInfo> {
             app_id: None,
             title,
             window: hwnd_id(hwnd),
+            game: looks_like_game(fullscreen, in_library),
             fullscreen,
             elevated,
         })

@@ -938,6 +938,7 @@ fn alt_tab_keeps_calc_unfocused_and_closes_launcher() {
         title: "Code".into(),
         window: 99,
         fullscreen: FullscreenKind::None,
+        game: false,
         elevated: false,
     };
 
@@ -1107,6 +1108,7 @@ fn exclusive_fullscreen_closes_unfocused_calc_but_borderless_does_not() {
             title: "Game".into(),
             window: 77,
             fullscreen: kind,
+            game: false,
             elevated: false,
         }));
         let expected = if kind == FullscreenKind::Exclusive {
@@ -1125,6 +1127,7 @@ fn exclusive_fullscreen_closes_unfocused_calc_but_borderless_does_not() {
         title: "a.rs - Code".into(),
         window: 42,
         fullscreen: FullscreenKind::Borderless,
+        game: false,
         elevated: false,
     });
     open_calc_with_rows(&mut s, "2+2", &["4"]);
@@ -1136,6 +1139,7 @@ fn exclusive_fullscreen_closes_unfocused_calc_but_borderless_does_not() {
         title: "b.rs - Code".into(),
         window: 42,
         fullscreen: FullscreenKind::Borderless,
+        game: false,
         elevated: false,
     }));
     assert_eq!(s.state.mode(), MenuMode::Search);

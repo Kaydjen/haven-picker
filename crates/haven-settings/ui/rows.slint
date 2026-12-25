@@ -290,6 +290,34 @@ component Ctl inherits HorizontalLayout {
         }
     }
     if item.control == "hot": Recorder { item: root.item; }
+    if item.control == "program": HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Dropdown {
+                options: item.options;
+                value: "";
+                name: item.label + ": open programs";
+                chosen(v) => {
+                    if (v != "") {
+                        Act.send("add-exception", "", v);
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Field {
+                width: 150px;
+                name: item.label + ": program name";
+                placeholder: "or type a name";
+                entered(t) => {
+                    Act.send("add-exception", "", t);
+                    self.clear();
+                }
+            }
+        }
+    }
     if item.control == "copy": VerticalLayout {
         alignment: center;
         Button {

@@ -23,7 +23,7 @@ const WAIT: Duration = Duration::from_secs(10);
 /// Long enough for something that must not happen to show itself.
 const SETTLE: Duration = Duration::from_millis(500);
 
-const ON: &str = "[tuning]\nflash_ms = 0\npause_in_fullscreen = true\n";
+const ON: &str = "[tuning]\nflash_ms = 0\npause_in_fullscreen = \"all\"\n";
 const OFF: &str = "[tuning]\nflash_ms = 0\n";
 
 fn config(head: &str, hotkey: &str, first: &str, rest: &str) -> String {
@@ -489,7 +489,7 @@ fn games_that_share_a_file_name_are_told_apart_by_app_id() {
     app.show(Some(proton(222_222, 3)));
     app.paused_for(&["full_screen"]);
     let front = app.h.state()["front_window"].clone();
-    assert_eq!(front, json!({ "app_id": "steam_app_222222", "exe": "wine64-preloader" }));
+    assert_eq!(front, json!({ "app_id": "steam_app_222222", "exe": "wine64-preloader", "game": false }));
     app.show(Some(proton(111_111, 4)));
     app.paused_for(&[]);
     // no app id: only the file name is left, and no entry names it

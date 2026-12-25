@@ -52,7 +52,7 @@ pub fn to_json(s: &Snapshot<'_>) -> Value {
         "open_menu": s.open_menu,
         "paused": !s.pause_reasons.is_empty(),
         "pause_reasons": s.pause_reasons,
-        "front_window": s.front.as_ref().map(|f| json!({ "app_id": f.app_id, "exe": f.exe })),
+        "front_window": s.front.as_ref().map(|f| json!({ "app_id": f.app_id, "exe": f.exe, "game": f.game })),
         "reload_pending": s.reload_pending,
         "menus": menus,
         "issues": s.issues,

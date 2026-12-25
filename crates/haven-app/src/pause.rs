@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use haven_api::{Config, ForegroundInfo, FullscreenKind, FullscreenMode};
+use haven_api::{Config, ForegroundInfo, FullscreenKind, FullscreenMode, PauseIn};
 
 /// Each reason stands for itself; haven is back to normal when none is left.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -80,7 +80,7 @@ impl SendGate {
 
 /// Whether any setting can make a full-screen program pause haven.
 pub fn uses_setting(config: &Config) -> bool {
-    config.tuning.pause_in_fullscreen
+    config.tuning.pause_in_fullscreen != PauseIn::Off
         || config
             .apps
             .values()
@@ -100,7 +100,11 @@ pub fn front_verdict(config: &Config, front: Option<&ForegroundInfo>) -> Option<
     let own = config.app_rule(front).and_then(|rule| rule.fullscreen);
     Some(match own {
         Some(mode) => mode == FullscreenMode::Pause,
-        None => config.tuning.pause_in_fullscreen,
+        None => match config.tuning.pause_in_fullscreen {
+            PauseIn::Off => false,
+            PauseIn::Games => front.game,
+            PauseIn::All => true,
+        },
     })
 }
 
@@ -118,7 +122,7 @@ mod tests {
         }
     }
 
-    fn config(general: bool, apps: &[(&str, FullscreenMode)]) -> Config {
+    fn config(general: PauseIn, apps: &[(&str, FullscreenMode)]) -> Config {
         let mut config = Config::default();
         config.tuning.pause_in_fullscreen = general;
         for (exe, mode) in apps {
@@ -133,7 +137,7 @@ mod tests {
 
     #[test]
     fn without_the_keys_no_program_pauses() {
-        let cfg = config(false, &[("game.exe", FullscreenMode::Work)]);
+        let cfg = config(PauseIn::Off, &[("game.exe", FullscreenMode::Work)]);
         assert!(!uses_setting(&cfg));
         let game = front("game.exe", FullscreenKind::Exclusive);
         assert_eq!(front_verdict(&cfg, Some(&game)), Some(false));
@@ -142,7 +146,7 @@ mod tests {
 
     #[test]
     fn the_general_setting_counts_for_both_kinds_of_full_screen() {
-        let cfg = config(true, &[]);
+        let cfg = config(PauseIn::All, &[]);
         for (kind, pauses) in [
             (FullscreenKind::None, false),
             (FullscreenKind::Borderless, true),
@@ -154,12 +158,32 @@ mod tests {
     }
 
     #[test]
+    fn games_only_leaves_other_programs_alone() {
+        let cfg = config(
+            PauseIn::Games,
+            &[("missed.exe", FullscreenMode::Pause), ("blender", FullscreenMode::Work)],
+        );
+        let full = |exe: &str, game| ForegroundInfo {
+            game,
+            ..front(exe, FullscreenKind::Borderless)
+        };
+        for (exe, game, pauses) in [
+            ("game.exe", true, true),
+            ("film.exe", false, false),
+            ("missed.exe", false, true),
+            ("blender", true, false),
+        ] {
+            assert_eq!(front_verdict(&cfg, Some(&full(exe, game))), Some(pauses), "{exe}");
+        }
+    }
+
+    #[test]
     fn a_program_of_its_own_goes_first() {
-        let cfg = config(true, &[("Player.exe", FullscreenMode::Work)]);
+        let cfg = config(PauseIn::All, &[("Player.exe", FullscreenMode::Work)]);
         let player = front("player.exe", FullscreenKind::Borderless);
         assert_eq!(front_verdict(&cfg, Some(&player)), Some(false));
 
-        let cfg = config(false, &[("game.exe", FullscreenMode::Pause)]);
+        let cfg = config(PauseIn::Off, &[("game.exe", FullscreenMode::Pause)]);
         let game = front("GAME.EXE", FullscreenKind::Borderless);
         assert_eq!(front_verdict(&cfg, Some(&game)), Some(true));
         let windowed = front("game.exe", FullscreenKind::None);
@@ -170,7 +194,7 @@ mod tests {
 
     #[test]
     fn the_app_id_entry_wins_and_the_file_name_fills_in() {
-        let mut cfg = config(true, &[("wine64-preloader", FullscreenMode::Work)]);
+        let mut cfg = config(PauseIn::All, &[("wine64-preloader", FullscreenMode::Work)]);
         cfg.apps.insert(
             "steam_app_7".to_owned(),
             AppRule {
@@ -200,7 +224,7 @@ mod tests {
 
     #[test]
     fn no_window_in_front_says_nothing_yet() {
-        let cfg = config(true, &[]);
+        let cfg = config(PauseIn::All, &[]);
         assert_eq!(front_verdict(&cfg, None), None);
         assert_eq!(front_verdict(&cfg, Some(&ForegroundInfo::default())), None);
     }

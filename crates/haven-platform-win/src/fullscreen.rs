@@ -69,6 +69,32 @@ pub fn classify_fullscreen(f: &FullscreenFacts) -> FullscreenKind {
     }
 }
 
+/// Whether the program at `path` lies in the folder of a game library, where the shops put
+/// nothing but games.
+pub fn in_game_library(path: &str) -> bool {
+    const FOLDERS: [&str; 6] = [
+        r"\steamapps\common\",
+        r"\epic games\",
+        r"\xboxgames\",
+        r"\gog galaxy\games\",
+        r"\gog games\",
+        r"\riot games\",
+    ];
+    let path = path.to_lowercase().replace('/', r"\");
+    // The shop itself is no game.
+    !path.contains(r"\epic games\launcher\") && FOLDERS.iter().any(|f| path.contains(f))
+}
+
+/// Windows has no documented way to ask for games. Hardly anything else takes the screen for
+/// itself alone.
+pub fn looks_like_game(fullscreen: FullscreenKind, in_library: bool) -> bool {
+    match fullscreen {
+        FullscreenKind::None => false,
+        FullscreenKind::Borderless => in_library,
+        FullscreenKind::Exclusive => true,
+    }
+}
+
 /// Whether a location notice (`EVENT_OBJECT_LOCATIONCHANGE`) is about the front window itself,
 /// not about its caret, the pointer, one of its controls or another window.
 pub fn about_front_window(id_object: i32, notice: u64, front: u64) -> bool {
@@ -217,5 +243,17 @@ mod tests {
             classify_fullscreen(&facts(w, Some(1), false, false)),
             FullscreenKind::None
         );
+    }
+
+    #[test]
+    fn games_are_known_by_their_folder_or_by_owning_the_screen() {
+        assert!(in_game_library(r"D:\SteamLibrary\steamapps\common\Chivalry 2\game.exe"));
+        assert!(in_game_library(r"C:\Program Files\Epic Games\Fortnite\game.exe"));
+        assert!(!in_game_library(r"C:\Program Files (x86)\Epic Games\Launcher\Portal\x.exe"));
+        assert!(!in_game_library(r"C:\Program Files\VideoLAN\VLC\vlc.exe"));
+        assert!(looks_like_game(FullscreenKind::Exclusive, false));
+        assert!(looks_like_game(FullscreenKind::Borderless, true));
+        assert!(!looks_like_game(FullscreenKind::Borderless, false));
+        assert!(!looks_like_game(FullscreenKind::None, true));
     }
 }

@@ -209,8 +209,11 @@ pub const BEHAVIOUR: &[Group] = &[
             set(
                 "pause_in_fullscreen",
                 "Pause in games",
-                "While a program fills the whole screen, haven's hotkeys and menus are off. They return when you switch to another window. A game can still see that haven is running.",
-                Kind::Switch(false),
+                "Where haven's hotkeys and menus are off: in full-screen games, or in every full-screen program. Not every game is recognised. A game can still see that haven is running.",
+                Kind::Choice(
+                    "off",
+                    &[("off", "Off"), ("games", "Games only"), ("all", "Any full screen")],
+                ),
             ),
             set(
                 "play_mode",

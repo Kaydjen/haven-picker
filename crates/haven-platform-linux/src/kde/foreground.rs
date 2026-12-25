@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use haven_api::{Foreground, ForegroundInfo, FullscreenKind};
 
+use super::games;
 use super::windows::Window;
 use crate::wayland::WaylandThread;
 
@@ -38,10 +39,12 @@ fn exe_of(pid: u32) -> Option<String> {
 
 pub(crate) fn front_info(window: Window) -> ForegroundInfo {
     let app_id = Some(window.app_id).filter(|id| !id.is_empty());
+    let exe = exe_of(window.pid)
+        .or_else(|| app_id.clone())
+        .unwrap_or_default();
     ForegroundInfo {
-        exe: exe_of(window.pid)
-            .or_else(|| app_id.clone())
-            .unwrap_or_default(),
+        game: window.fullscreen && games::is_game(window.pid, &exe, app_id.as_deref()),
+        exe,
         app_id,
         title: window.title,
         window: window.id,

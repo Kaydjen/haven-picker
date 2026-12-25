@@ -59,6 +59,7 @@ fn fullscreen(kind: FullscreenKind) -> ForegroundInfo {
         title: "g".into(),
         window: 7,
         fullscreen: kind,
+        game: false,
         elevated: false,
     }
 }

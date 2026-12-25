@@ -7,7 +7,8 @@
 use std::fmt::Write;
 
 use haven_api::{
-    ActionSpec, Config, FullscreenMode, Issue, IssueKind, MenuCentre, Os, Scope, Severity,
+    ActionSpec, Config, FullscreenMode, Issue, IssueKind, MenuCentre, Os, PauseIn, Scope,
+    Severity,
 };
 use haven_config::{STARTER_CONFIG_TOML, builtin_default, parse};
 
@@ -715,15 +716,20 @@ fn search_section_has_defaults_and_is_validated() {
 #[test]
 fn pause_keys_parse_and_reject_unknown_values() {
     let plain = parse(&menu_with(4, ""), Os::Linux).unwrap().config;
-    assert!(!plain.tuning.pause_in_fullscreen);
+    assert_eq!(plain.tuning.pause_in_fullscreen, PauseIn::Off);
+    for (word, value) in [("off", PauseIn::Off), ("games", PauseIn::Games)] {
+        let text = menu_with(4, &format!("[tuning]\npause_in_fullscreen = \"{word}\"\n"));
+        let config = parse(&text, Os::Linux).unwrap().config;
+        assert_eq!(config.tuning.pause_in_fullscreen, value);
+    }
 
     let set = menu_with(
         4,
-        "[tuning]\npause_in_fullscreen = true\n[apps.\"game.exe\"]\nfullscreen = \"work\"\n\
+        "[tuning]\npause_in_fullscreen = \"all\"\n[apps.\"game.exe\"]\nfullscreen = \"work\"\n\
          [apps.\"film.exe\"]\nfullscreen = \"pause\"\n[apps.\"other.exe\"]\ntyping = \"off\"\n",
     );
     let config = parse(&set, Os::Linux).unwrap().config;
-    assert!(config.tuning.pause_in_fullscreen);
+    assert_eq!(config.tuning.pause_in_fullscreen, PauseIn::All);
     assert_eq!(config.apps["game.exe"].fullscreen, Some(FullscreenMode::Work));
     assert_eq!(config.apps["film.exe"].fullscreen, Some(FullscreenMode::Pause));
     assert_eq!(config.apps["other.exe"].fullscreen, None);

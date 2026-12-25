@@ -103,6 +103,8 @@ pub enum Control {
     Action,
     /// A button that copies `value2`.
     Copy,
+    /// One of `options`, or a program typed by its name.
+    Program,
     /// A field as wide as the row; `value2` is its placeholder.
     Line,
     /// The pictures of haven; `value2` is the file, if it is one.
@@ -132,6 +134,7 @@ impl Control {
             Self::Place => "xy",
             Self::Action => "button",
             Self::Copy => "copy",
+            Self::Program => "program",
             Self::Line => "line",
             Self::Icons => "icons",
             Self::Step => "step",

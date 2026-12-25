@@ -70,6 +70,17 @@ pub enum SameHotkey {
     Ignore,
 }
 
+/// Which full-screen programs haven pauses for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PauseIn {
+    #[default]
+    Off,
+    /// Those the system knows as games ([`crate::ForegroundInfo::game`]).
+    Games,
+    All,
+}
+
 /// Menu machine constants. Distances are logical pixels, times are milliseconds.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -95,7 +106,7 @@ pub struct Tuning {
     /// Hide the mouse cursor while a menu is open (the hub dot shows the direction).
     pub hide_cursor: bool,
     /// Pause haven while a full-screen program is in front: hotkeys let go, nothing is sent.
-    pub pause_in_fullscreen: bool,
+    pub pause_in_fullscreen: PauseIn,
     /// `haven play <program>` closes haven while the program runs.
     pub play_mode: bool,
 }
@@ -117,7 +128,7 @@ impl Default for Tuning {
             animations: Animations::Auto,
             same_hotkey: SameHotkey::Close,
             hide_cursor: true,
-            pause_in_fullscreen: false,
+            pause_in_fullscreen: PauseIn::Off,
             play_mode: true,
         }
     }

@@ -135,6 +135,7 @@ fn row(item: &Item) -> &'static str {
         ("tuning", "settle_ms" | "pause_in_fullscreen") | ("apps", "fullscreen") => PAUSE,
         ("tuning", "play_mode") => POWER,
         ("play-line", _) => COPY,
+        ("exceptions" | "exception", _) => PROGRAM,
         ("tuning", "tap_ms") => TAP,
         ("tuning", "move_threshold") => WAVE,
         ("tuning", "same_hotkey") => AGAIN,
