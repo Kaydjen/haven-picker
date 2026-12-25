@@ -720,14 +720,16 @@
 #  is off by default.
 #
 #  On Linux you can also use the window's "app id", the name the window gives itself.
+#  Its last part is enough: [apps.obsidian] is the program "md.obsidian.Obsidian". Use it
+#  for programs that share a file name, such as "electron".
 #  Games for Windows need it: they all share one file name there ("wine64-preloader"
 #  for every Proton game), so the file name cannot pick out one game. A Steam game run
 #  through Proton is [apps."steam_app_<number>"]; the number is the one in the game's
 #  Steam store address (store.steampowered.com/app/730/ is [apps."steam_app_730"]).
 #  To read the names off, bring the program to the front and look at "front_window" in
 #  what "haven state" prints (type "sleep 5; haven state" and switch to the program).
-#  If one window has an entry for each of its two names, the settings of the app id
-#  entry count, and the other entry fills in what that one does not set.
+#  If one window has an entry for several of its names, the app id counts first, then its
+#  last part, then the file name; each fills in what the ones before do not set.
 # --------------------------------------------------------------------------------------
 
 # [apps."game.exe"]

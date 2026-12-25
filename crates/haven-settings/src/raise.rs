@@ -143,14 +143,18 @@ pub fn open_programs() -> Vec<String> {
     names
 }
 
-/// Every program for Windows runs as the same few files of Wine; only the app id tells which
-/// one it is.
+/// Every program for Windows runs as the same few files of Wine, and many others share
+/// Electron or the program of a script language; only the app id tells which one it is.
 fn name_of(file: Option<String>, app_id: &str) -> Option<String> {
     let shared = file.as_deref().is_none_or(|f| {
-        matches!(f, "wine" | "wine64" | "wine-preloader" | "wine64-preloader")
+        matches!(
+            f,
+            "wine" | "wine64" | "wine-preloader" | "wine64-preloader" | "java" | "gjs" | "node"
+        ) || f.starts_with("electron")
+            || f.starts_with("python")
     });
     if shared && !app_id.is_empty() {
-        Some(app_id.to_owned())
+        Some(haven_api::plain_name(app_id).unwrap_or(app_id).to_owned())
     } else {
         file
     }
@@ -180,5 +184,7 @@ mod tests {
         assert_eq!(named(Some("konsole"), "org.kde.konsole").as_deref(), Some("konsole"));
         assert_eq!(named(None, "gamea.exe").as_deref(), Some("gamea.exe"));
         assert_eq!(named(None, ""), None);
+        assert_eq!(named(Some("electron"), "md.obsidian.Obsidian").as_deref(), Some("Obsidian"));
+        assert_eq!(named(Some("electron43"), "org.some.desktop").as_deref(), Some("org.some.desktop"));
     }
 }

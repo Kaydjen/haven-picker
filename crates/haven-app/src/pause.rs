@@ -193,6 +193,35 @@ mod tests {
     }
 
     #[test]
+    fn an_app_that_runs_in_a_shared_program_is_found_by_its_plain_name() {
+        let cfg = config(PauseIn::All, &[("obsidian", FullscreenMode::Work)]);
+        let app = |id: &str| ForegroundInfo {
+            app_id: Some(id.to_owned()),
+            ..front("electron", FullscreenKind::Borderless)
+        };
+        assert_eq!(front_verdict(&cfg, Some(&app("md.obsidian.Obsidian"))), Some(false));
+        assert_eq!(front_verdict(&cfg, Some(&app("com.other.Notes"))), Some(true));
+        // The full app id goes before the plain name.
+        let cfg = config(
+            PauseIn::Off,
+            &[
+                ("Obsidian", FullscreenMode::Work),
+                ("md.obsidian.obsidian", FullscreenMode::Pause),
+            ],
+        );
+        assert_eq!(front_verdict(&cfg, Some(&app("md.obsidian.Obsidian"))), Some(true));
+        for (id, name) in [
+            ("com.visualstudio.code", Some("code")),
+            ("org.telegram.desktop", None),
+            ("steam_app_730", None),
+            ("gamea.exe", None),
+            ("", None),
+        ] {
+            assert_eq!(haven_api::plain_name(id), name, "{id}");
+        }
+    }
+
+    #[test]
     fn the_app_id_entry_wins_and_the_file_name_fills_in() {
         let mut cfg = config(PauseIn::All, &[("wine64-preloader", FullscreenMode::Work)]);
         cfg.apps.insert(

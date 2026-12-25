@@ -289,28 +289,34 @@ pub struct AppRule {
 }
 
 impl Config {
-    /// The `[apps]` settings for the window in front. An entry names a program by its app id
-    /// or its file name, in any case; where both have one, the app id's keys win and the
-    /// other fills what it leaves unset.
+    /// The `[apps]` settings for the window in front. An entry names a program by its app id,
+    /// the last part of it or its file name, in any case; where several have one, they go in
+    /// that order and each fills what the ones before leave unset.
     pub fn app_rule(&self, front: &ForegroundInfo) -> Option<AppRule> {
-        let named = |name: &str| {
-            self.apps
-                .iter()
-                .find(|(k, _)| !name.is_empty() && k.eq_ignore_ascii_case(name))
-                .map(|(_, rule)| rule)
-        };
-        let id = front.app_id.as_deref().and_then(named);
-        match (id, named(&front.exe)) {
-            (Some(id), Some(exe)) => Some(AppRule {
-                exclusive: id.exclusive.or(exe.exclusive),
-                pointer: id.pointer.or(exe.pointer),
-                typing: id.typing.or(exe.typing),
-                hook_hotkeys: id.hook_hotkeys.or(exe.hook_hotkeys),
-                fullscreen: id.fullscreen.or(exe.fullscreen),
-            }),
-            (id, exe) => id.or(exe).cloned(),
-        }
+        let id = front.app_id.as_deref().unwrap_or_default();
+        [id, plain_name(id).unwrap_or_default(), &front.exe]
+            .into_iter()
+            .filter(|name| !name.is_empty())
+            .filter_map(|name| self.apps.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)))
+            .map(|(_, rule)| rule.clone())
+            .reduce(|first, next| AppRule {
+                exclusive: first.exclusive.or(next.exclusive),
+                pointer: first.pointer.or(next.pointer),
+                typing: first.typing.or(next.typing),
+                hook_hotkeys: first.hook_hotkeys.or(next.hook_hotkeys),
+                fullscreen: first.fullscreen.or(next.fullscreen),
+            })
     }
+}
+
+/// The name people know a program by, out of an app id such as `md.obsidian.Obsidian`; `None`
+/// where the id has no such form or its last part would fit any program.
+pub fn plain_name(app_id: &str) -> Option<&str> {
+    let (front, last) = app_id.rsplit_once('.')?;
+    let general = ["desktop", "app", "client", "exe"]
+        .iter()
+        .any(|g| last.eq_ignore_ascii_case(g));
+    (front.contains('.') && !last.is_empty() && !general).then_some(last)
 }
 
 /// Hotkey of the direct search (the field without the wheel). KDE has its own use for the Windows default.
