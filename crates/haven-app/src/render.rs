@@ -195,7 +195,12 @@ impl RenderHandle {
                     m.places.push(cmd);
                     return;
                 }
-                RenderCmd::Overlay(OverlayCmd::Hide) => m.places.clear(),
+                RenderCmd::Overlay(OverlayCmd::Hide) => {
+                    m.places.clear();
+                    if let Some(v) = &mut m.view {
+                        close_view(v);
+                    }
+                }
                 _ => {}
             }
             m.cmds.push(cmd);
@@ -510,6 +515,11 @@ impl Render {
             RenderCmd::Overlay(OverlayCmd::Hide) => {
                 b.overlay.hide();
                 self.after_hide(b);
+                // The closed view comes a moment later: a frame before it must not draw what
+                // was just hidden, nothing would take it away again.
+                if let Some(v) = &mut self.view {
+                    close_view(v);
+                }
             }
             RenderCmd::Prewarm { menus, dpis } => {
                 self.prewarm.clear();
@@ -1036,7 +1046,7 @@ impl Render {
     fn frame_closed(&mut self, b: &Backend, dynv: &DynView) -> bool {
         let field = dynv.field.is_some() || dynv.search.is_some();
         if dynv.card.is_none() && dynv.toast.is_none() && !field {
-            if self.panel_only {
+            if self.panel_only || self.panel_on {
                 b.overlay.hide();
                 self.after_hide(b);
             }
@@ -1429,6 +1439,15 @@ impl Render {
     }
 }
 
+/// Leaves of an open view only what stays on screen without a menu: the pinned fields.
+fn close_view(v: &mut View) {
+    if v.dynamic.mode != ViewMode::Closed {
+        let pinned = std::mem::take(&mut v.dynamic.pinned);
+        *v = View::closed();
+        v.dynamic.pinned = pinned;
+    }
+}
+
 fn min_instant(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
     match (a, b) {
         (Some(x), Some(y)) => Some(x.min(y)),
@@ -1538,6 +1557,43 @@ mod tests {
         r.init_renderers();
         r.panel.as_ref()?;
         Some((r, b, rx))
+    }
+
+    /// The message under the wheel must go with it, however late the closed view comes.
+    #[test]
+    fn a_message_does_not_come_back_after_the_wheel_closed() {
+        let f = FakePlatform::new(haven_api::Capabilities::default());
+        let Some((mut r, _b, _rx)) = make_render(&f) else {
+            return;
+        };
+        let open = || {
+            let menu = haven_ui::demo::menu("main", haven_ui::demo::slots(4, &[], &[]), 1.0);
+            let mut v = haven_ui::demo::open_view(&Arc::new(menu), None, Point::default());
+            v.dynamic.mode = ViewMode::Sticky;
+            v.dynamic.toast = Some(haven_api::ToastView::plain(haven_api::ToastKind::Info, "main (1 of 6)"));
+            v
+        };
+        let hide = || RenderCmd::Overlay(OverlayCmd::Hide);
+        let commits = || {
+            let calls = f.calls();
+            calls.iter().filter(|c| matches!(c, Call::Commit(Surface::Panel, ..))).count()
+        };
+        r.step(Vec::new(), Some(Box::new(open())), false);
+        assert_eq!(commits(), 1, "the message is on screen");
+        // The thread wakes between the hide and the view that follows it.
+        r.step(vec![hide()], None, false);
+        r.step(Vec::new(), None, true);
+        assert_eq!(commits(), 1, "drawn again after the hide");
+        // The same with an open view that was still waiting when the hide came.
+        let handle = RenderHandle { shared: Arc::clone(&r.shared), join: Mutex::new(None) };
+        handle.present(open());
+        handle.send(hide());
+        let (cmds, view) = {
+            let mut m = handle.lock();
+            (std::mem::take(&mut m.cmds), m.view.take())
+        };
+        r.step(cmds, view, false);
+        assert_eq!(commits(), 1, "a waiting view brought the message back");
     }
 
     #[test]
