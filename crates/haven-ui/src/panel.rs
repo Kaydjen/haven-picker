@@ -36,6 +36,9 @@ use ui::{BtnData, Panel, RowData, SegData};
 
 const GAP: f32 = 8.0;
 const TOAST_H: f32 = 36.0;
+/// Room left of a message's text (the dot is in it), and its font against the field's.
+const TOAST_LEFT: f32 = 32.0;
+const TOAST_FONT: f32 = 0.93;
 const CARD_PAD: f32 = 16.0;
 const BTN_H: f32 = 36.0;
 const MAX_BUTTONS: usize = 3;
@@ -238,6 +241,11 @@ fn rows_window(search: &SearchView, max: usize) -> std::ops::Range<usize> {
     start..start + max
 }
 
+/// Room right of a message's text; a closable one has its cross there.
+fn toast_right(t: &ToastView) -> f32 {
+    if t.closable { 44.0 } else { 16.0 }
+}
+
 fn tip_height(sizes: &TextSizes) -> f32 {
     sizes.sub * 2.3
 }
@@ -256,7 +264,7 @@ pub fn layout_with(
     slot: Option<ListSlot>,
     tip: bool,
 ) -> PanelLayout {
-    let w = theme.search_width;
+    let mut w = theme.search_width;
     let sizes = text_sizes(theme);
     let mut y = 0.0;
     let mut out = PanelLayout {
@@ -308,7 +316,13 @@ pub fn layout_with(
         }
         y += GAP;
     }
-    if dynv.toast.is_some() {
+    if let Some(t) = &dynv.toast {
+        // A message on its own is as wide as its text; a longer one is cut at the full width.
+        if out.field_y.is_none() && dynv.card.is_none() {
+            let text = fonts.measure(&t.text, theme.search_font_size * TOAST_FONT, false).ceil();
+            w = w.min(TOAST_LEFT + text + 2.0 + toast_right(t));
+            out.width = w;
+        }
         out.toast_y = Some(y);
         if dynv.toast.as_ref().is_some_and(|t| t.closable) {
             out.toast_hits = Some((

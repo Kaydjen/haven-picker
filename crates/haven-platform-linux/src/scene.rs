@@ -127,7 +127,7 @@ impl Scene {
         Rect::new(s.x as f32, s.y as f32, s.w as f32, s.h as f32)
     }
 
-    /// Centred on the anchor if there is one, else below the wheel (above it if there is no
+    /// Centred on the anchor if there is one, else in the middle below the wheel (above it if there is no
     /// room below), inside the work area.
     fn layout_panel(&mut self) {
         let (pw, ph) = (self.slots[PANEL].w, self.slots[PANEL].h);
@@ -156,7 +156,7 @@ impl Scene {
             } else {
                 (wheel.y - ph).max(lo_y)
             };
-            (wheel.x.clamp(lo_x, hi_x), y)
+            ((wheel.x + (wheel.w - pw) / 2).clamp(lo_x, hi_x), y)
         };
         (self.slots[PANEL].x, self.slots[PANEL].y) = (x, y);
     }
@@ -205,6 +205,8 @@ mod tests {
         assert_eq!((s.slots[PANEL].x, s.slots[PANEL].y), (760, 500));
         s.show(0, &placement(960.0, 870.0, 180.0, 0));
         assert_eq!(s.slots[PANEL].y, 570);
+        s.resize(PANEL, 560, 40);
+        assert_eq!((s.slots[PANEL].x, s.slots[PANEL].y), (680, 630));
     }
 
     #[test]

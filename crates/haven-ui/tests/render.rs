@@ -355,6 +355,24 @@ fn a_closable_message_has_a_body_and_a_cross_area() {
 }
 
 #[test]
+fn a_message_alone_is_as_wide_as_its_text() {
+    let Some(fonts) = demo::load_fonts() else {
+        return;
+    };
+    let p = PanelRenderer::new(Arc::new(fonts), Box::new(FsIcons::default())).expect("panel");
+    let th = Theme::default();
+    let width = |text: &str, closable: bool| {
+        let mut toast = ToastView::plain(ToastKind::Info, text);
+        toast.closable = closable;
+        p.layout(&DynView { toast: Some(toast), ..DynView::default() }, &th).width
+    };
+    let name = width("main (1 of 6)", false);
+    assert!(name > 80.0 && name < 200.0, "{name}");
+    assert!(width("main (1 of 6)", true) > name, "room for the cross");
+    assert_eq!(width(&"long ".repeat(60), false), th.search_width);
+}
+
+#[test]
 fn a_long_card_body_is_cut_to_a_few_lines() {
     let Some(fonts) = demo::load_fonts() else {
         return;

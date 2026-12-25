@@ -474,7 +474,7 @@ impl State {
         Ok(())
     }
 
-    /// Puts the panel below the wheel (above when there is no room), or around its anchor when
+    /// Puts the panel in the middle below the wheel (above when there is no room), or around its anchor when
     /// it is shown alone.
     fn layout_panel(&mut self) {
         let Some((pw, ph)) = self.bufs()[SLOT_PANEL].as_ref().map(|d| (d.w, d.h)) else {
@@ -499,7 +499,7 @@ impl State {
             } else {
                 (y - ph).max(lo_y)
             };
-            (x.clamp(lo_x, hi_x), py)
+            ((x + (side - pw) / 2).clamp(lo_x, hi_x), py)
         };
         // A shown panel moves and resizes in its next commit, together with its new content:
         // moving it here would show the old picture at the new place for a frame.
