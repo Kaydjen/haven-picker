@@ -29,6 +29,8 @@ slint = { version = "1.19.1", default-features = false, features = [
     "software-renderer-path",
     "software-renderer-systemfonts",
     "backend-winit",
+    # The mouse leaving the small window after a drag is not told otherwise.
+    "unstable-winit-030",
 ] }
 
 # Bringing the window of a running settings process forward on KDE.

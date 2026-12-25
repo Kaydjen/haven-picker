@@ -1,4 +1,5 @@
-//! `KWin`'s list of windows: brings the own window forward and names the programs that are open.
+//! `KWin`'s list of windows: brings the own window forward, keeps the small one above the others
+//! and names the programs that are open.
 
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_registry;
@@ -11,12 +12,19 @@ use wayland_protocols_plasma::plasma_window_management::client::org_kde_plasma_w
 };
 
 /// The bit of `set_state` that activates a window.
-const ACTIVE: u32 = 1;
+const ACTIVE: u32 = 0x1;
+/// Those that keep it above the others and out of the taskbar.
+const ABOVE: u32 = 0x10 | 0x1000;
+
+struct Known {
+    window: OrgKdePlasmaWindow,
+    pid: u32,
+    title: String,
+}
 
 #[derive(Default)]
 struct List {
-    /// Every window with the process it belongs to.
-    windows: Vec<(OrgKdePlasmaWindow, u32)>,
+    windows: Vec<Known>,
 }
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for List {
@@ -41,8 +49,11 @@ impl Dispatch<OrgKdePlasmaWindowManagement, ()> for List {
         qh: &QueueHandle<Self>,
     ) {
         if let org_kde_plasma_window_management::Event::WindowWithUuid { uuid, .. } = event {
-            list.windows
-                .push((management.get_window_by_uuid(uuid, qh, ()), 0));
+            list.windows.push(Known {
+                window: management.get_window_by_uuid(uuid, qh, ()),
+                pid: 0,
+                title: String::new(),
+            });
         }
     }
 
@@ -58,10 +69,13 @@ impl Dispatch<OrgKdePlasmaWindow, ()> for List {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let org_kde_plasma_window::Event::PidChanged { pid } = event
-            && let Some(found) = list.windows.iter_mut().find(|(w, _)| w == window)
-        {
-            found.1 = pid;
+        let Some(known) = list.windows.iter_mut().find(|k| k.window == *window) else {
+            return;
+        };
+        match event {
+            org_kde_plasma_window::Event::PidChanged { pid } => known.pid = pid,
+            org_kde_plasma_window::Event::TitleChanged { title } => known.title = title,
+            _ => {}
         }
     }
 }
@@ -78,19 +92,34 @@ fn read() -> Option<(List, EventQueue<List>)> {
     Some((list, queue))
 }
 
-/// Activates the window of this process; `false` when the list cannot do it.
-pub fn activate_own() -> bool {
+/// Activates the window of this process that is not called `but`; `false` when the list cannot
+/// do it.
+pub fn activate_own(but: &str) -> bool {
+    set_own(|title| title != but, ACTIVE)
+}
+
+/// Keeps the window of this process called `title` above the others, as soon as it is there.
+pub fn keep_above(title: &str) {
+    for _ in 0..40 {
+        if set_own(|t| t == title, ABOVE) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+fn set_own(which: impl Fn(&str) -> bool, state: u32) -> bool {
     let Some((mut list, mut queue)) = read() else {
         return false;
     };
-    let Some((window, _)) = list
+    let Some(own) = list
         .windows
         .iter()
-        .find(|(_, pid)| *pid == std::process::id())
+        .find(|k| k.pid == std::process::id() && which(&k.title))
     else {
         return false;
     };
-    window.set_state(ACTIVE, ACTIVE);
+    own.window.set_state(state, state);
     queue.roundtrip(&mut list).is_ok()
 }
 
@@ -102,8 +131,8 @@ pub fn open_programs() -> Vec<String> {
     let mut names: Vec<String> = list
         .windows
         .iter()
-        .filter(|(_, pid)| *pid != 0 && *pid != std::process::id())
-        .filter_map(|(_, pid)| program(*pid))
+        .filter(|k| k.pid != 0 && k.pid != std::process::id())
+        .filter_map(|k| program(k.pid))
         .collect();
     names.sort_by_key(|n| n.to_lowercase());
     names.dedup();

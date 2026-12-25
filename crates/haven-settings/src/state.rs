@@ -83,6 +83,8 @@ pub struct App<H: Host> {
     /// The hotkey row with a field open for typing.
     pub(crate) typing: Option<String>,
     pointer: Option<(f32, f32)>,
+    /// The wheel stands in its own small window.
+    floating: bool,
     daemon: Option<Value>,
     autostart: Option<bool>,
     programs: Vec<String>,
@@ -112,6 +114,7 @@ impl<H: Host> App<H> {
             clash: None,
             typing: None,
             pointer: None,
+            floating: false,
             daemon,
             autostart,
             programs: Vec::new(),
@@ -377,6 +380,10 @@ impl<H: Host> App<H> {
                         .failure()
                         .map(|why| format!("Still not saved: {why}.")),
                 };
+            }
+            "float" => {
+                self.floating = value == "on";
+                self.pointer = None;
             }
             "pointer" => {
                 self.pointer = value
@@ -916,6 +923,7 @@ impl<H: Host> App<H> {
             filter: self.filter.clone(),
             changed,
             broken: mistake.is_some(),
+            floating: self.floating,
             can_undo: self.doc.can_undo(),
             can_redo: self.doc.can_redo(),
             quiet: if self.daemon.is_none() {
@@ -1391,6 +1399,28 @@ impl<H: Host> App<H> {
             Page::Menu => return Some(self.edit_shot()),
             _ => return None,
         };
+        Some(self.wheel_shot(kind))
+    }
+
+    /// What the small window shows: the wheel, whatever page is open.
+    pub fn float_preview(&self) -> Option<PreviewSpec> {
+        if !self.floating {
+            return None;
+        }
+        let mut spec = self.wheel_shot(match self.page {
+            _ if !self.search.trim().is_empty() => PreviewKind::Float,
+            Page::Behaviour => PreviewKind::Try,
+            Page::Look => PreviewKind::Wheel,
+            _ => PreviewKind::Float,
+        });
+        spec.pointer = self.pointer;
+        if self.page == Page::Menu {
+            spec.menu = Some(self.menu_name());
+        }
+        Some(spec)
+    }
+
+    fn wheel_shot(&self, kind: PreviewKind) -> PreviewSpec {
         let mut text = self.doc.shown();
         if let Some((id, n)) = &self.held
             && let Some(entry) = self.entry(id)
@@ -1416,13 +1446,13 @@ impl<H: Host> App<H> {
                     menus.first().cloned()
                 }
             });
-        Some(PreviewSpec {
+        PreviewSpec {
             kind,
             text,
             menu,
             pointer: self.pointer.filter(|_| kind == PreviewKind::Try),
             edit: None,
-        })
+        }
     }
 }
 

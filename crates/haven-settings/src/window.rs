@@ -1,5 +1,6 @@
 //! The Slint window: a thread of its own reads and writes, this one draws.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -9,6 +10,7 @@ use std::time::{Duration, Instant};
 use haven_api::Os;
 use haven_config::io::ConfigDirs;
 use haven_ui::Theme;
+use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::editor_wheel::EditPainter;
@@ -32,6 +34,14 @@ mod ui {
 
 /// How often the file and haven's state are looked at without being told.
 const TICK: Duration = Duration::from_secs(3);
+/// The title of the small window, by which the list of windows tells the two apart.
+#[cfg(target_os = "linux")]
+const FLOAT_TITLE: &str = "haven wheel";
+const FONT: &str = if cfg!(windows) {
+    "Segoe UI"
+} else {
+    "Noto Sans"
+};
 const WATCH_DEBOUNCE: Duration = Duration::from_millis(200);
 
 #[derive(Debug, thiserror::Error)]
@@ -49,6 +59,8 @@ enum Msg {
     FileChanged,
     /// The side of the preview in pixels.
     Side(u32),
+    /// The same of the small window.
+    FloatSide(u32),
     /// The user wants the window gone.
     CloseAsked,
     Close,
@@ -59,7 +71,14 @@ struct Shown {
     view: View,
     toast: Option<String>,
     picture: Option<Picture>,
+    /// The wheel of the small window.
+    float: Option<Picture>,
     mock: Option<Theme>,
+}
+
+thread_local! {
+    /// The small window with the wheel; made when it is first asked for.
+    static FLOAT: RefCell<Option<ui::FloatWindow>> = const { RefCell::new(None) };
 }
 
 /// Opens the window and returns when it is closed; at once when a window of the instance is
@@ -107,14 +126,7 @@ fn open(
     let window = ui::SettingsWindow::new()?;
     // The name the taskbar finds the window's entry by.
     let _ = slint::set_xdg_app_id("haven-settings");
-    window.global::<ui::Look>().set_font(
-        if cfg!(windows) {
-            "Segoe UI"
-        } else {
-            "Noto Sans"
-        }
-        .into(),
-    );
+    window.global::<ui::Look>().set_font(FONT.into());
 
     let (send, receive) = mpsc::channel();
     wire(&window, &send);
@@ -157,6 +169,7 @@ fn open(
     // What was typed last is written before the process ends.
     let _ = send.send(Msg::Close);
     let _ = worker.join();
+    FLOAT.take();
     Ok(())
 }
 
@@ -201,19 +214,7 @@ fn pictures() -> Vec<ui::Picture> {
 }
 
 fn wire(window: &ui::SettingsWindow, send: &Sender<Msg>) {
-    {
-        let send = send.clone();
-        window
-            .global::<ui::Act>()
-            .on_command(move |name, id, value| {
-                // A button of a banner names command and target in one word.
-                let command = match name.split_once(':') {
-                    Some((name, id)) => UiEvent::new(name, id, &value),
-                    None => UiEvent::new(&name, &id, &value),
-                };
-                let _ = send.send(Msg::Ui(command));
-            });
-    }
+    wire_commands(&window.global::<ui::Act>(), send);
     let send = send.clone();
     let weak = window.as_weak();
     window.on_preview_sized(move || {
@@ -222,6 +223,75 @@ fn wire(window: &ui::SettingsWindow, send: &Sender<Msg>) {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let side = side.round().max(0.0) as u32;
         let _ = send.send(Msg::Side(side));
+    });
+}
+
+fn wire_commands(act: &ui::Act<'_>, send: &Sender<Msg>) {
+    let send = send.clone();
+    act.on_command(move |name, id, value| {
+        // A button of a banner names command and target in one word.
+        let command = match name.split_once(':') {
+            Some((name, id)) => UiEvent::new(name, id, &value),
+            None => UiEvent::new(&name, &id, &value),
+        };
+        let _ = send.send(Msg::Ui(command));
+    });
+}
+
+/// The small window with the wheel. Closing it puts the wheel back.
+fn new_float(send: &Sender<Msg>) -> Result<ui::FloatWindow, slint::PlatformError> {
+    let float = ui::FloatWindow::new()?;
+    float.global::<ui::Look>().set_font(FONT.into());
+    wire_commands(&float.global::<ui::Act>(), send);
+    {
+        let send = send.clone();
+        let weak = float.as_weak();
+        float.on_sized(move || {
+            let Some(float) = weak.upgrade() else { return };
+            let side = float.get_side() * float.window().scale_factor();
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let side = side.round().max(0.0) as u32;
+            let _ = send.send(Msg::FloatSide(side));
+        });
+    }
+    // The desktop keeps the release that ends a drag, so the button counts as held and the
+    // mouse leaving would go unnoticed.
+    float.window().on_winit_window_event(|window, event| {
+        if matches!(event, winit::event::WindowEvent::CursorLeft { .. }) {
+            let _ = window.dispatch_event_with_result(slint::platform::WindowEvent::PointerExited);
+        }
+        EventResult::Propagate
+    });
+    let send = send.clone();
+    float.window().on_close_requested(move || {
+        let _ = send.send(Msg::Ui(UiEvent::new("float", "", "off")));
+        slint::CloseRequestResponse::KeepWindowShown
+    });
+    Ok(float)
+}
+
+/// Shows or hides the small window; a window that is dragged about is left where it is.
+fn set_floating(on: bool, menu: &str, send: &Sender<Msg>) {
+    FLOAT.with_borrow_mut(|slot| {
+        if !on {
+            if let Some(float) = slot.take() {
+                let _ = float.hide();
+            }
+            return;
+        }
+        if slot.is_none() {
+            let Ok(float) = new_float(send) else { return };
+            if float.show().is_err() {
+                return;
+            }
+            float.invoke_sized();
+            #[cfg(target_os = "linux")]
+            thread::spawn(|| crate::raise::keep_above(FLOAT_TITLE));
+            *slot = Some(float);
+        }
+        if let Some(float) = slot {
+            float.set_menu(text(menu));
+        }
     });
 }
 
@@ -262,6 +332,8 @@ fn work(
     let mut edit_painter = None;
     let mut side = 0;
     let mut drawn: Option<(PreviewSpec, u32)> = None;
+    let mut float_side = 0;
+    let mut float_drawn: Option<(PreviewSpec, u32)> = None;
     let mut last: Option<View> = None;
     let mut ticked = Instant::now();
     loop {
@@ -299,6 +371,7 @@ fn work(
                 }
                 Msg::FileChanged => toast = app.file_changed().or(toast),
                 Msg::Side(new) => side = new,
+                Msg::FloatSide(new) => float_side = new,
                 Msg::Close => close = true,
             }
         }
@@ -321,14 +394,16 @@ fn work(
         }
 
         let view = app.view();
-        let spec = app.preview();
+        let spec = app.preview().filter(|s| {
+            !view.floating || !matches!(s.kind, PreviewKind::Try | PreviewKind::Wheel)
+        });
         let mut picture = None;
         let mut mock = None;
         let wanted = spec.clone().map(|s| (s, side));
         if wanted != drawn {
             if let Some((spec, side)) = &wanted {
                 match spec.kind {
-                    PreviewKind::Try | PreviewKind::Wheel => {
+                    PreviewKind::Try | PreviewKind::Wheel | PreviewKind::Float => {
                         picture = painter.draw(spec, *side);
                     }
                     PreviewKind::Edit => {
@@ -345,9 +420,18 @@ fn work(
             }
             drawn = wanted;
         }
+        let float_wanted = app.float_preview().map(|s| (s, float_side));
+        let mut float = None;
+        if float_wanted != float_drawn {
+            if let Some((spec, side)) = &float_wanted {
+                float = painter.draw(spec, *side);
+            }
+            float_drawn = float_wanted;
+        }
         if last.as_ref() == Some(&view)
             && toast.is_none()
             && picture.is_none()
+            && float.is_none()
             && mock.is_none()
             && !raise
         {
@@ -359,9 +443,19 @@ fn work(
             view,
             toast,
             picture,
+            float,
             mock,
         };
+        let floating = (
+            shown.view.floating,
+            float_drawn
+                .as_ref()
+                .and_then(|(s, _)| s.menu.clone())
+                .unwrap_or_default(),
+        );
+        let to_float = send.clone();
         let sent = window.upgrade_in_event_loop(move |window| {
+            set_floating(floating.0, &floating.1, &to_float);
             apply(&window, shown, changed);
             if raise {
                 bring_forward(&window);
@@ -377,7 +471,7 @@ fn bring_forward(window: &ui::SettingsWindow) {
     let window = window.window();
     window.set_minimized(false);
     #[cfg(target_os = "linux")]
-    if crate::raise::activate_own() {
+    if crate::raise::activate_own(FLOAT_TITLE) {
         return;
     }
     // A window shown anew is put in front.
@@ -502,11 +596,22 @@ fn model<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
     ModelRc::from(Rc::new(VecModel::from(rows)))
 }
 
+fn image(picture: &Picture) -> slint::Image {
+    slint::Image::from_rgba8_premultiplied(
+        slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+            &picture.rgba,
+            picture.side,
+            picture.side,
+        ),
+    )
+}
+
 fn apply(window: &ui::SettingsWindow, shown: Shown, changed: bool) {
     let Shown {
         view,
         toast,
         picture,
+        float,
         mock,
     } = shown;
     if changed {
@@ -514,13 +619,17 @@ fn apply(window: &ui::SettingsWindow, shown: Shown, changed: bool) {
         let nav = window.global::<ui::Nav>();
         nav.set_changes(nav.get_changes().wrapping_add(1));
     }
+    if let Some(wheel) = float {
+        FLOAT.with_borrow(|float| {
+            if let Some(float) = float {
+                float.set_picture(image(&wheel));
+                let resting = wheel.caption == crate::preview::TRY_CAPTION;
+                float.set_caption(text(if resting { "" } else { &wheel.caption }));
+            }
+        });
+    }
     if let Some(picture) = picture {
-        let buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
-            &picture.rgba,
-            picture.side,
-            picture.side,
-        );
-        window.set_preview_image(slint::Image::from_rgba8_premultiplied(buffer));
+        window.set_preview_image(image(&picture));
         window.set_preview_caption(text(&picture.caption));
         window.set_preview_resting(picture.caption == crate::preview::TRY_CAPTION);
     }
@@ -601,7 +710,9 @@ fn apply_view(window: &ui::SettingsWindow, view: &View) {
     }
     window.set_scope(text(&view.scope.to_string()));
     window.set_preview(text(match view.preview {
-        None => "",
+        None | Some(PreviewKind::Float) => "",
+        // It is in the small window.
+        Some(PreviewKind::Try | PreviewKind::Wheel) if view.floating => "",
         Some(PreviewKind::Try) => "try",
         Some(PreviewKind::Wheel) => "wheel",
         Some(PreviewKind::Field) => "field",
@@ -612,6 +723,7 @@ fn apply_view(window: &ui::SettingsWindow, view: &View) {
     if !window.get_menus().iter().eq(menus.iter().cloned()) {
         window.set_menus(model(menus));
     }
+    window.set_floating(view.floating);
     window.set_menu(text(&view.menu));
     window.set_recording(view.recording);
     let head = view.editor.clone().unwrap_or_default();

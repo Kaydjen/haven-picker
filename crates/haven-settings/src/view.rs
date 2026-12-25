@@ -216,6 +216,8 @@ pub enum PreviewKind {
     Pinned,
     /// The wheel of a menu page, which is edited by clicking it.
     Edit,
+    /// The wheel in its own small window; follows the pointer.
+    Float,
 }
 
 /// What a menu page has above its wheel.
@@ -260,6 +262,8 @@ pub struct View {
     pub scope: usize,
     pub preview: Option<PreviewKind>,
     pub preview_text: String,
+    /// The wheel stands in its own small window.
+    pub floating: bool,
     pub reset_all: bool,
     pub folder: String,
     pub lines: Vec<Line>,

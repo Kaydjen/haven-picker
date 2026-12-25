@@ -84,8 +84,9 @@ impl Painter {
         let mut hot = None;
         let mut dot = Point::new(0.0, 0.0);
         let mut progress = 0.0;
-        let caption = if spec.kind == PreviewKind::Try {
-            let mut caption = TRY_CAPTION.to_owned();
+        let tried = spec.kind == PreviewKind::Try;
+        let caption = if tried || spec.kind == PreviewKind::Float || spec.pointer.is_some() {
+            let mut caption = if tried { TRY_CAPTION } else { "" }.to_owned();
             if let Some((x, y)) = spec.pointer {
                 dot = Point::new(x * half, y * half);
                 let (dx, dy) = (x * half / scale, y * half / scale);
@@ -149,7 +150,7 @@ impl Painter {
         for pixel in data.chunks_exact_mut(4) {
             pixel.swap(0, 2);
         }
-        if spec.kind == PreviewKind::Try {
+        if tried {
             let mut pixmap = PixmapMut::from_bytes(&mut data, side, side)?;
             circle(&mut pixmap, half, dead * scale, (0xd8, 0xd8, 0xdc), scale);
             circle(&mut pixmap, half, launch * scale, (0xe5, 0x35, 0x3b), scale);

@@ -1,0 +1,119 @@
+// The wheel in a small window of its own: it stays above other windows and is dragged by any
+// place of it.
+
+import { Look, Act, Body, Icon } from "common.slint";
+
+component Corner inherits Rectangle {
+    in property <string> icon;
+    in property <string> name;
+    out property <bool> hover: touch.has-hover;
+    callback run();
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    background: touch.has-hover ? #3a3a3a : #0d0d0dd0;
+    accessible-role: button;
+    accessible-label: self.name;
+    accessible-action-default => { self.run(); }
+    Icon {
+        width: 15px;
+        height: 15px;
+        commands: root.icon;
+    }
+    touch := TouchArea { clicked => { root.run(); } }
+}
+
+export component FloatWindow inherits Window {
+    title: "haven wheel";
+    no-frame: true;
+    always-on-top: true;
+    resize-border-width: 7px;
+    preferred-width: 480px;
+    preferred-height: 270px;
+    min-width: 240px;
+    min-height: 135px;
+    background: #1d1d1d;
+    default-font-family: Look.font;
+
+    in property <string> menu;
+    in property <image> picture;
+    in property <string> caption;
+    out property <length> side: min(self.width, self.height) - 10px;
+    callback sized();
+    changed side => { self.sized(); }
+    init => { self.sized(); }
+
+    property <bool> hover: over.has-hover || back.hover;
+
+    Rectangle {
+        background: @linear-gradient(180deg, #343434 0%, #1d1d1d 100%);
+        border-width: 1px;
+        border-color: root.hover ? #5a5a5a : #3a3a3a;
+    }
+
+    WindowMoveArea {
+        over := TouchArea {
+            property <length> left: (self.width - root.side) / 2;
+            property <length> top: (self.height - root.side) / 2;
+            function tell() {
+                Act.command("pointer", "",
+                    ((self.mouse-x - self.left) / root.side * 2 - 1) + "," + ((self.mouse-y - self.top) / root.side * 2 - 1));
+            }
+            changed mouse-x => { if (self.has-hover) { self.tell(); } }
+            changed mouse-y => { if (self.has-hover) { self.tell(); } }
+            changed has-hover => {
+                if (!self.has-hover) {
+                    Act.command("pointer", "", "");
+                }
+            }
+        }
+        Image {
+            x: (root.width - root.side) / 2;
+            y: (root.height - root.side) / 2;
+            width: root.side;
+            height: root.side;
+            source: root.picture;
+            accessible-role: image;
+            accessible-label: "The wheel of " + root.menu;
+        }
+    }
+
+    // What the picture is of, as on a shared screen; seen only under the pointer.
+    if root.hover: Rectangle {
+        x: 8px;
+        y: 8px;
+        width: min(words.preferred-width + 18px, (root.width - root.side) / 2 + 30px);
+        height: 26px;
+        border-radius: 7px;
+        background: #0d0d0dd0;
+        words := Body {
+            x: 9px;
+            width: parent.width - 18px;
+            text: root.menu;
+            font-size: 13px;
+            overflow: elide;
+        }
+    }
+    if root.hover && root.caption != "": Rectangle {
+        y: root.height - self.height - 8px;
+        width: min(said.preferred-width + 18px, root.width - 16px);
+        height: 26px;
+        border-radius: 7px;
+        background: #0d0d0dd0;
+        said := Body {
+            x: 9px;
+            width: parent.width - 18px;
+            text: root.caption;
+            font-size: 13px;
+            overflow: elide;
+        }
+    }
+    back := Corner {
+        x: root.width - 36px;
+        y: 8px;
+        opacity: root.hover ? 1 : 0;
+        icon: "M6 6 L18 18 M18 6 L6 18";
+        name: "Put the wheel back into the settings";
+        run => { Act.command("float", "", "off"); }
+    }
+}

@@ -859,3 +859,23 @@ fn rows_tabs_and_plugins_have_a_drawing() {
         assert!(!crate::icons::tab(tab.title).is_empty(), "{}", tab.title);
     }
 }
+
+#[test]
+fn the_small_window_shows_the_wheel_on_every_page() {
+    let mut t = Window::open(FILE);
+    assert!(!t.app.view().floating);
+    assert_eq!(t.app.float_preview(), None);
+    t.app.command(&UiEvent::new("float", "", "on"));
+    assert!(t.app.view().floating);
+    for page in [Page::Behaviour, Page::Look, Page::Menu, Page::General] {
+        t.app.show(page);
+        t.app.command(&UiEvent::new("pointer", "", "0.5,0"));
+        let spec = t.app.float_preview().unwrap();
+        assert!(spec.menu.is_some() && spec.pointer.is_some(), "{page:?}");
+    }
+    t.app.command(&UiEvent::new("search", "", "zone"));
+    assert_eq!(t.app.preview(), None);
+    assert!(t.app.float_preview().is_some());
+    t.app.command(&UiEvent::new("float", "", "off"));
+    assert_eq!(t.app.float_preview(), None);
+}

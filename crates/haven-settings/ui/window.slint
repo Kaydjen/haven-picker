@@ -3,7 +3,9 @@
 import { ScrollView, ListView } from "std-widgets.slint";
 import { Item, Opt, Banner, Line, Ref, Look, Act, Nav, Tip, Body, Dim, Press, Button, Link, Field, Segmented, Dropdown, Icon, Pictures, Picture } from "common.slint";
 import { Entry } from "rows.slint";
+import { FloatWindow } from "float.slint";
 import { WheelEditor, MenuButtons, Crumb } from "menus.slint";
+export { FloatWindow }
 export { Item, Opt, Banner, Line, Ref, Act, Look, Nav, Pictures, Picture }
 
 export struct Mock {
@@ -138,6 +140,8 @@ export component SettingsWindow inherits Window {
     in property <string> preview;
     in property <image> preview-image;
     in property <string> preview-caption;
+    // The wheel stands in its own small window.
+    in property <bool> floating;
     // The caption is the resting one of "try", with its two words in their colours.
     in property <bool> preview-resting;
     in property <Mock> mock;
@@ -196,6 +200,11 @@ export component SettingsWindow inherits Window {
         { id: "config", label: "config.toml", icon: "M6 3 L14 3 L18 7 L18 21 L6 21 Z M9 12 L15 12 M9 16 L15 16", tip: "The file that holds all your settings." },
     ];
 
+    // The button that was pressed is gone, and its box with it.
+    changed floating => {
+        Tip.leave("Small window");
+        Tip.leave("Put wheel back");
+    }
     changed preview-side => { self.preview-sized(); }
     init => { self.preview-sized(); }
     changed toast-serial => {
@@ -604,6 +613,16 @@ export component SettingsWindow inherits Window {
                             locked: root.locked;
                         }
                     }
+                    if root.floating: VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        Button {
+                            text: "Put wheel back";
+                            icon: "M20 4 L13 11 M13 5.5 L13 11 L18.5 11 M11 5 L5 5 L5 19 L19 19 L19 13";
+                            tip: "Closes the small window; the wheel is shown beside the settings again.";
+                            run => { Act.send("float", "", "off"); }
+                        }
+                    }
                     if root.reset-all: VerticalLayout {
                         alignment: center;
                         Button {
@@ -838,6 +857,18 @@ export component SettingsWindow inherits Window {
                         }
                     }
                 }
+            }
+
+            if !root.floating && (root.preview == "try" || root.preview == "wheel" || root.preview == "edit"): Button {
+                x: stage.x + stage.width - self.width - 10px;
+                y: stage.y + 10px;
+                width: self.min-width;
+                visible: stage.visible;
+                bare: true;
+                text: "Small window";
+                icon: "M11 5 L5 5 L5 19 L19 19 L19 13 M14 4 L20 4 L20 10 M20 4 L12 12";
+                tip: "Shows the wheel in a small window that stays on top. Drag it anywhere on your screen.";
+                run => { Act.send("float", "", "on"); }
             }
 
             list := VerticalLayout {
