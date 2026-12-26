@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 haven-api.workspace = true
+haven-icon.workspace = true
 tiny-skia = "0.11.4"
 fontdue = "0.9.5"
 resvg = { version = "0.45.1", default-features = false }

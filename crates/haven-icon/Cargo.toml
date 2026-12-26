@@ -1,0 +1,19 @@
+# The picture of haven in every size. A crate of its own, without dependencies on the rest of the
+# interface, so that the platform adapters can draw the tray icon from it.
+[package]
+name = "haven-icon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+haven-api.workspace = true
+# The same versions as haven-ui draws with.
+resvg = { version = "0.45.1", default-features = false }
+tiny-skia = "0.11.4"
+png = "0.17.16"

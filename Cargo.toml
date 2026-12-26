@@ -41,6 +41,7 @@ haven-platform-linux = { path = "crates/haven-platform-linux" }
 haven-platform-win = { path = "crates/haven-platform-win" }
 haven-shell = { path = "crates/haven-shell" }
 haven-ui = { path = "crates/haven-ui" }
+haven-icon = { path = "crates/haven-icon" }
 haven-settings = { path = "crates/haven-settings" }
 haven-plugin-sdk = { path = "crates/haven-plugin-sdk" }
 haven-testkit = { path = "crates/haven-testkit" }
