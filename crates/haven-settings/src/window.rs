@@ -78,6 +78,9 @@ struct Shown {
     mock: Option<Theme>,
 }
 
+/// Pixels of each side of the app picture given to the window.
+const PICTURE_SIZE: u32 = 64;
+
 thread_local! {
     /// The small window with the wheel; made when it is first asked for.
     static FLOAT: RefCell<Option<ui::FloatWindow>> = const { RefCell::new(None) };
@@ -126,8 +129,9 @@ fn open(
     guard: Option<single::Guard>,
 ) -> Result<(), RunError> {
     let window = ui::SettingsWindow::new()?;
-    // The name the taskbar finds the window's entry by.
-    let _ = slint::set_xdg_app_id("haven-settings");
+    // The name the taskbar finds the window's entry and picture by.
+    let _ = slint::set_xdg_app_id("haven");
+    window.set_app_picture(app_picture());
     window.global::<ui::Look>().set_font(FONT.into());
 
     let (send, receive) = mpsc::channel();
@@ -250,10 +254,20 @@ fn wire_commands(act: &ui::Act<'_>, send: &Sender<Msg>) {
     });
 }
 
+/// For the title bar where the system takes it from the window, and for the side column.
+fn app_picture() -> slint::Image {
+    let mut pixels = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(PICTURE_SIZE, PICTURE_SIZE);
+    pixels
+        .make_mut_bytes()
+        .copy_from_slice(&haven_icon::rgba(PICTURE_SIZE));
+    slint::Image::from_rgba8(pixels)
+}
+
 /// The small window with the wheel. Closing it puts the wheel back.
 fn new_float(send: &Sender<Msg>) -> Result<ui::FloatWindow, slint::PlatformError> {
     let float = ui::FloatWindow::new()?;
     float.global::<ui::Look>().set_font(FONT.into());
+    float.set_app_picture(app_picture());
     wire_commands(&float.global::<ui::Act>(), send);
     {
         let send = send.clone();

@@ -1797,6 +1797,7 @@ dependencies = [
  "haven-api",
  "haven-config",
  "haven-core",
+ "haven-icon",
  "haven-shell",
  "haven-ui",
  "interprocess",

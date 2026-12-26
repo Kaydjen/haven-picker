@@ -115,7 +115,10 @@ export component SettingsWindow inherits Window {
     preferred-width: 1280px;
     preferred-height: 860px;
     default-font-family: Look.font;
+    icon: root.app-picture;
 
+    // The picture of the application.
+    in property <image> app-picture;
     in property <string> page: "behaviour";
     in property <string> heading;
     in property <string> intro;
@@ -455,21 +458,32 @@ export component SettingsWindow inherits Window {
                 }
                 if root.quiet != "": Dim { text: root.quiet; }
                 HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
-                    Button {
-                        small: true;
-                        text: "Undo";
-                        icon: "M8 5 L4 9 L8 13 M4 9 L14 9 A5 5 0 0 1 14 19 L9 19";
-                        enabled: root.can-undo && !root.narrow;
-                        run => { Act.send("undo", "", ""); }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        horizontal-stretch: 1;
+                        Button {
+                            small: true;
+                            text: "Undo";
+                            icon: "M8 5 L4 9 L8 13 M4 9 L14 9 A5 5 0 0 1 14 19 L9 19";
+                            enabled: root.can-undo && !root.narrow;
+                            run => { Act.send("undo", "", ""); }
+                        }
+                        Button {
+                            small: true;
+                            text: "Redo";
+                            icon: "M16 5 L20 9 L16 13 M20 9 L10 9 A5 5 0 0 0 10 19 L15 19";
+                            enabled: root.can-redo && !root.narrow;
+                            run => { Act.send("redo", "", ""); }
+                        }
                     }
-                    Button {
-                        small: true;
-                        text: "Redo";
-                        icon: "M16 5 L20 9 L16 13 M20 9 L10 9 A5 5 0 0 0 10 19 L15 19";
-                        enabled: root.can-redo && !root.narrow;
-                        run => { Act.send("redo", "", ""); }
+                    VerticalLayout {
+                        alignment: center;
+                        Image {
+                            source: root.app-picture;
+                            width: 22px;
+                            height: 22px;
+                        }
                     }
                 }
             }

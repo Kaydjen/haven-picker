@@ -15,6 +15,7 @@ base64 = "0.22.1"
 haven-api.workspace = true
 haven-config.workspace = true
 haven-core.workspace = true
+haven-icon.workspace = true
 haven-shell.workspace = true
 haven-ui.workspace = true
 interprocess = "2.4.11"
