@@ -1622,6 +1622,7 @@ dependencies = [
  "haven-config",
  "haven-core",
  "haven-host",
+ "haven-icon",
  "haven-platform-linux",
  "haven-platform-win",
  "haven-protocol",

@@ -5,6 +5,8 @@ pub mod app;
 #[cfg(target_os = "linux")]
 pub mod autostart;
 pub mod backend;
+#[cfg(target_os = "linux")]
+mod desktop_entry;
 mod editor;
 pub mod error;
 pub mod fieldstore;
@@ -16,7 +18,11 @@ pub mod guard_win;
 pub mod inbox;
 pub mod instance;
 pub mod ipc;
+#[cfg(target_os = "linux")]
+pub mod launch;
 pub mod logging;
+#[cfg(target_os = "linux")]
+pub mod menu_entry;
 pub mod owner;
 pub mod pause;
 #[cfg(any(windows, target_os = "linux"))]

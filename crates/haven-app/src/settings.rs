@@ -30,6 +30,16 @@ pub struct WindowCommand {
 impl WindowCommand {
     /// This program again, for the same config folder and instance.
     pub fn of_this_process(config_dir: &Path, instance: Option<&str>) -> Option<Self> {
+        // The file may be replaced while haven runs; `/proc/self/exe` would name whoever
+        // starts the window.
+        #[cfg(target_os = "linux")]
+        let program = match crate::guard_linux::own_exe().ok()? {
+            p if p == Path::new("/proc/self/exe") => {
+                PathBuf::from(format!("/proc/{}/exe", std::process::id()))
+            }
+            p => p,
+        };
+        #[cfg(not(target_os = "linux"))]
         let program = std::env::current_exe().ok()?;
         // The window starts in another folder.
         let dir = std::path::absolute(config_dir).ok()?;

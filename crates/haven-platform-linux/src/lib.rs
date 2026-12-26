@@ -48,6 +48,6 @@ pub use overlay::LinuxOverlay;
 pub use pinned::LinuxPinned;
 pub use platform::{LinuxInfo, LinuxPlatform, system_animations};
 pub use pointer::LinuxPointer;
-pub use tray::{LinuxTray, notify_user};
+pub use tray::{LinuxTray, icons_changed, notify_user};
 pub use vsync::LinuxVsync;
 pub use wayland::{THREAD_NAME, WaylandThread};

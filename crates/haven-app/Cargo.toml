@@ -18,6 +18,7 @@ haven-protocol.workspace = true
 haven-config.workspace = true
 haven-core.workspace = true
 haven-host.workspace = true
+haven-icon.workspace = true
 haven-ui.workspace = true
 haven-settings.workspace = true
 haven-shell.workspace = true

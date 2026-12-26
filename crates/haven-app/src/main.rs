@@ -70,7 +70,11 @@ enum Command {
         page: Option<Page>,
     },
     /// Start haven at sign-in, or no longer (Linux)
-    Autostart { action: Autostart },
+    Autostart { action: Switch },
+    /// Add haven to the menu of applications, or remove it (Linux)
+    MenuEntry { action: Switch },
+    /// Start haven if it does not run, then open the settings window (Linux)
+    Launch,
     /// Run a game or another program with haven closed
     #[cfg(any(windows, target_os = "linux"))]
     #[command(long_about = haven_app::play::HELP)]
@@ -87,7 +91,7 @@ enum Command {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
-enum Autostart {
+enum Switch {
     On,
     Off,
     Status,
@@ -115,6 +119,8 @@ fn main() -> ExitCode {
         Some(Command::Quit) => command(&id, &Request::Quit),
         Some(Command::Autostart { action }) => autostart(&cli, action),
         Some(Command::Settings { page }) => settings(&cli, page),
+        Some(Command::MenuEntry { action }) => menu_entry(&cli, action),
+        Some(Command::Launch) => launch(&cli, &id),
         #[cfg(any(windows, target_os = "linux"))]
         Some(Command::Play { ref line }) => std::process::exit(haven_app::play::run(
             haven_app::play::Call {
@@ -185,16 +191,20 @@ fn start(cli: &Cli, id: InstanceId) -> ExitCode {
     }
 }
 
-/// `haven settings`: the window runs in this process.
-fn settings(cli: &Cli, page: Option<Page>) -> ExitCode {
-    let done = resolve_config_dir(
+/// The settings window, in this process.
+fn open_window(cli: &Cli, page: Option<Page>) -> Result<(), String> {
+    resolve_config_dir(
         cli.config_dir.as_deref(),
         &Env::from_process(),
         Os::current(),
     )
     .map_err(|e| e.to_string())
-    .and_then(|dir| run_window(dir, cli.instance.as_deref(), page));
-    match done {
+    .and_then(|dir| run_window(dir, cli.instance.as_deref(), page))
+}
+
+/// `haven settings`: the window runs in this process.
+fn settings(cli: &Cli, page: Option<Page>) -> ExitCode {
+    match open_window(cli, page) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("haven: {e}");
@@ -253,7 +263,9 @@ fn parse_fault(text: &str) -> Option<(Fault, Duration)> {
 fn restart_args(cli: &Cli) -> Vec<OsString> {
     let mut args = Vec::new();
     if let Some(dir) = &cli.config_dir {
-        args.extend([OsString::from("--config-dir"), dir.clone().into_os_string()]);
+        // In full: what `launch` starts runs in another folder.
+        let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.clone());
+        args.extend([OsString::from("--config-dir"), dir.into_os_string()]);
     }
     if let Some(name) = &cli.instance {
         args.extend([OsString::from("--instance"), OsString::from(name)]);
@@ -313,25 +325,72 @@ fn guard(_cli: &Cli, _id: InstanceId, _pid: u32) -> ExitCode {
 
 /// `haven autostart on|off|status`.
 #[cfg(target_os = "linux")]
-fn autostart(cli: &Cli, action: Autostart) -> ExitCode {
+fn autostart(cli: &Cli, action: Switch) -> ExitCode {
     use haven_app::autostart::{Entry, dir, status, turn_off, turn_on};
 
     let instance = cli.instance.as_deref();
-    let done = dir().and_then(|dir| match action {
-        Autostart::On => {
+    report(dir().and_then(|dir| match action {
+        Switch::On => {
             let entry = Entry::of_this_process(instance, cli.config_dir.as_deref())?;
             let path = turn_on(&dir, &entry)?;
             Ok(format!("on: {}", path.display()))
         }
-        Autostart::Off => {
+        Switch::Off => {
             turn_off(&dir, instance)?;
             Ok("off".to_owned())
         }
-        Autostart::Status => Ok(status(&dir, instance).to_string()),
-    });
+        Switch::Status => Ok(status(&dir, instance).to_string()),
+    }))
+}
+
+/// `haven menu-entry on|off|status`.
+#[cfg(target_os = "linux")]
+fn menu_entry(cli: &Cli, action: Switch) -> ExitCode {
+    use haven_app::menu_entry::{Entry, dir, status, tell_desktop, turn_off, turn_on};
+
+    let instance = cli.instance.as_deref();
+    report(dir().and_then(|dir| match action {
+        Switch::On => {
+            let entry = Entry::of_this_process(instance, cli.config_dir.as_deref())?;
+            let written = turn_on(&dir, &entry)?;
+            tell_desktop();
+            Ok(written.to_string())
+        }
+        Switch::Off => {
+            Entry::only_the_usual_haven(instance)?;
+            let done = turn_off(&dir);
+            tell_desktop();
+            done.map(|()| "off".to_owned())
+        }
+        Switch::Status => {
+            Entry::only_the_usual_haven(instance)?;
+            Ok(status(&dir).to_string())
+        }
+    }))
+}
+
+/// `haven launch`: what the entry in the menu of applications runs.
+#[cfg(target_os = "linux")]
+fn launch(cli: &Cli, id: &InstanceId) -> ExitCode {
+    use haven_app::launch::{LIMIT, ensure_running, start};
+
+    let answers = || send(id, &Request::State).is_ok_and(|r| r.ok);
+    let done = ensure_running(answers, || start(&restart_args(cli)), LIMIT)
+        .and_then(|()| open_window(cli, None));
+    if let Err(e) = &done {
+        // Started from the menu nobody reads the console.
+        let _ = haven_platform_linux::notify_user(e);
+    }
+    report(done.map(|()| String::new()))
+}
+
+#[cfg(target_os = "linux")]
+fn report(done: Result<String, String>) -> ExitCode {
     match done {
         Ok(text) => {
-            println!("{text}");
+            if !text.is_empty() {
+                println!("{text}");
+            }
             ExitCode::SUCCESS
         }
         Err(e) => {
@@ -342,7 +401,22 @@ fn autostart(cli: &Cli, action: Autostart) -> ExitCode {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn autostart(_cli: &Cli, _action: Autostart) -> ExitCode {
-    eprintln!("haven: autostart is not supported on this system");
+fn autostart(_cli: &Cli, _action: Switch) -> ExitCode {
+    unsupported("autostart")
+}
+
+#[cfg(not(target_os = "linux"))]
+fn menu_entry(_cli: &Cli, _action: Switch) -> ExitCode {
+    unsupported("menu-entry")
+}
+
+#[cfg(not(target_os = "linux"))]
+fn launch(_cli: &Cli, _id: &InstanceId) -> ExitCode {
+    unsupported("launch")
+}
+
+#[cfg(not(target_os = "linux"))]
+fn unsupported(what: &str) -> ExitCode {
+    eprintln!("haven: {what} is not supported on this system");
     ExitCode::FAILURE
 }

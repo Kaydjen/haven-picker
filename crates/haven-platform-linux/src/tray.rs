@@ -476,6 +476,20 @@ pub fn notify_user(text: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// Tells the programs of KDE that icon files have changed: they keep a picture they have once
+/// shown, whatever happens to its file.
+pub fn icons_changed() -> Result<(), String> {
+    let tell = || {
+        let bus = connection::Builder::session()?.method_timeout(NOTIFY_PATIENCE).build()?;
+        // One signal for each group of icons: desktop, toolbar, main toolbar, small, panel, dialog.
+        (0i32..6).try_for_each(|group| {
+            let to = None::<&str>;
+            bus.emit_signal(to, "/KIconLoader", "org.kde.KIconLoader", "iconChanged", &group)
+        })
+    };
+    tell().map_err(|e: zbus::Error| e.to_string())
+}
+
 pub struct LinuxTray {
     events: Arc<Events>,
     model: Shared,

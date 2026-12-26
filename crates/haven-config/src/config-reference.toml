@@ -63,6 +63,10 @@
 #   Start         "haven autostart on" in a console starts haven at every sign-in, "off"
 #                 stops that, "status" shows which it is. It cannot be turned on while
 #                 the path of the haven program contains "=", "%" or "\".
+#   App menu      "haven menu-entry on" puts haven with its picture into the menu of
+#                 applications, "off" takes it out, "status" shows which it is. A click
+#                 there runs "haven launch": it starts haven if it does not run and opens
+#                 the settings window. Run "on" again after moving the haven program.
 #   Stop          "haven quit" or Quit in the tray menu. Ending haven with "kill", Ctrl+C
 #                 or by closing its console is a normal stop too. After a crash, a freeze
 #                 or "kill -9" haven starts again by itself and is no longer tied to the

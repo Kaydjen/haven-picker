@@ -32,6 +32,17 @@ pub fn png_file(size: u32, keyword: &str, text: &str) -> Result<Vec<u8>, png::En
     Ok(out)
 }
 
+/// Whether `file` is a PNG with a text chunk of this keyword.
+pub fn has_text(file: &[u8], keyword: &str) -> bool {
+    png::Decoder::new(file).read_info().is_ok_and(|reader| {
+        reader
+            .info()
+            .uncompressed_latin1_text
+            .iter()
+            .any(|chunk| chunk.keyword == keyword)
+    })
+}
+
 /// The tray icon, in the form of [`rgba`]: the picture, with a small dot in the lower right
 /// corner when something is wrong.
 pub fn tray(level: TrayLevel, size: u32) -> Vec<u8> {
@@ -299,5 +310,9 @@ mod tests {
         assert_eq!((info.width, info.height), (24, 24));
         assert_eq!(info.uncompressed_latin1_text[0].keyword, "Key");
         assert_eq!(info.uncompressed_latin1_text[0].text, "value");
+        assert!(has_text(&file, "Key"));
+        assert!(!has_text(&file, "Other"));
+        assert!(!has_text(&plain(24, 24), "Key"));
+        assert!(!has_text(b"not a picture", "Key"));
     }
 }
