@@ -59,25 +59,12 @@ fn pause_command(id: usize) -> Option<TrayCommand> {
     }
 }
 
-/// Icon pixels (BGRA, straight alpha, `size` x `size`): a disc in the colour of the level.
+/// Icon pixels (BGRA, straight alpha, `size` x `size`): the app picture with the dot of the
+/// level.
 pub fn render_icon_bgra(level: TrayLevel, size: i32) -> Vec<u8> {
-    let (red, green, blue) = match level {
-        TrayLevel::Ok => (60u8, 180u8, 90u8),
-        TrayLevel::Degraded => (230, 170, 40),
-        TrayLevel::Failed => (220, 60, 60),
-    };
-    let centre = (size as f32 - 1.0) / 2.0;
-    let radius = size as f32 / 2.0 - 1.5;
-    let mut px = Vec::with_capacity((size * size * 4) as usize);
-    for y in 0..size {
-        for x in 0..size {
-            let d = ((x as f32 - centre).powi(2) + (y as f32 - centre).powi(2)).sqrt();
-            // one pixel wide soft edge
-            let cover = (radius + 0.5 - d).clamp(0.0, 1.0);
-            let ring = d > radius - 2.0;
-            let (pr, pg, pb) = if ring { (red / 2, green / 2, blue / 2) } else { (red, green, blue) };
-            px.extend([pb, pg, pr, (cover * 255.0) as u8]);
-        }
+    let mut px = haven_icon::tray(level, size.max(0) as u32);
+    for pixel in px.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
     }
     px
 }
@@ -375,15 +362,14 @@ mod tests {
     }
 
     #[test]
-    fn icon_is_a_disc_with_transparent_corners() {
-        let v = render_icon_bgra(TrayLevel::Failed, 32);
+    fn icon_is_the_picture_with_transparent_corners() {
+        let v = render_icon_bgra(TrayLevel::Ok, 32);
         assert_eq!(v.len(), 32 * 32 * 4);
         assert_eq!(px(&v, 32, 0, 0)[3], 0);
         assert_eq!(px(&v, 32, 31, 31)[3], 0);
-        let c = px(&v, 32, 16, 16);
-        assert_eq!(c[3], 255);
-        // BGRA: red dominates for a failed level
-        assert!(c[2] > c[1] && c[2] > c[0]);
+        let plain = haven_icon::rgba(32);
+        let [r, g, b, a] = px(&plain, 32, 16, 16);
+        assert_eq!(px(&v, 32, 16, 16), [b, g, r, a]);
     }
 
     #[test]
@@ -400,9 +386,15 @@ mod tests {
     }
 
     #[test]
-    fn levels_have_different_colours() {
-        let a = render_icon_bgra(TrayLevel::Ok, 16);
-        let b = render_icon_bgra(TrayLevel::Degraded, 16);
-        assert_ne!(px(&a, 16, 8, 8), px(&b, 16, 8, 8));
+    fn trouble_is_a_dot_in_the_lower_right_in_its_colour() {
+        // BGRA.
+        for (level, colour) in [
+            (TrayLevel::Degraded, [40, 170, 230, 255]),
+            (TrayLevel::Failed, [60, 60, 220, 255]),
+        ] {
+            let v = render_icon_bgra(level, 32);
+            assert_eq!(px(&v, 32, 24, 24), colour);
+            assert_ne!(px(&render_icon_bgra(TrayLevel::Ok, 32), 32, 24, 24), colour);
+        }
     }
 }

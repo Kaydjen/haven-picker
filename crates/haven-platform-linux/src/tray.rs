@@ -25,7 +25,7 @@ const MENU_PATH: &str = "/MenuBar";
 const MENU_INTERFACE: &str = "com.canonical.dbusmenu";
 /// For a process that waits to end: a desktop without notifications must not hold it.
 const NOTIFY_PATIENCE: Duration = Duration::from_secs(3);
-const ICON_SIZE: i32 = 32;
+const ICON_SIZES: [i32; 4] = [22, 32, 48, 64];
 /// The menu id of the first plugin; the fixed entries are below.
 const PLUGIN_BASE: i32 = 100;
 
@@ -35,31 +35,20 @@ type Properties = HashMap<String, Value<'static>>;
 /// One node of the menu: its id, properties and children.
 type Node = (i32, Properties, Vec<Value<'static>>);
 
-/// A disc in the colour of the level, `ICON_SIZE` wide and high.
-fn icon(level: TrayLevel) -> Pixmap {
-    let (red, green, blue) = match level {
-        TrayLevel::Ok => (60u8, 180u8, 90u8),
-        TrayLevel::Degraded => (230, 170, 40),
-        TrayLevel::Failed => (220, 60, 60),
-    };
-    let centre = (ICON_SIZE as f32 - 1.0) / 2.0;
-    let radius = ICON_SIZE as f32 / 2.0 - 1.5;
-    let mut pixels = Vec::new();
-    for y in 0..ICON_SIZE {
-        for x in 0..ICON_SIZE {
-            let d = (x as f32 - centre).hypot(y as f32 - centre);
-            // One pixel wide soft edge.
-            let cover = (radius + 0.5 - d).clamp(0.0, 1.0);
-            let shade = if d > radius - 2.0 { 2 } else { 1 };
-            pixels.extend([
-                (cover * 255.0) as u8,
-                red / shade,
-                green / shade,
-                blue / shade,
-            ]);
-        }
-    }
-    (ICON_SIZE, ICON_SIZE, pixels)
+/// The app picture with the dot of the level, in every size of `ICON_SIZES`: the host takes
+/// the one that suits its panel.
+fn icons(level: TrayLevel) -> Vec<Pixmap> {
+    ICON_SIZES
+        .into_iter()
+        .map(|size| {
+            let mut pixels = haven_icon::tray(level, size.unsigned_abs());
+            // RGBA to ARGB.
+            for pixel in pixels.chunks_exact_mut(4) {
+                pixel.rotate_right(1);
+            }
+            (size, size, pixels)
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -212,7 +201,7 @@ impl Item {
 
     #[zbus(property)]
     fn icon_pixmap(&self) -> Vec<Pixmap> {
-        vec![icon(lock(&self.model).status.level)]
+        icons(lock(&self.model).status.level)
     }
 
     #[zbus(property)]
@@ -575,23 +564,38 @@ impl Tray for LinuxTray {
 mod tests {
     use super::*;
 
-    fn pixel(pixels: &[u8], x: usize, y: usize) -> &[u8] {
-        &pixels[(y * ICON_SIZE as usize + x) * 4..][..4]
+    fn pixel(pixels: &[u8], width: i32, x: i32, y: i32) -> &[u8] {
+        &pixels[((y * width + x) * 4) as usize..][..4]
     }
 
     #[test]
-    fn the_icon_is_an_argb_disc_in_the_colour_of_the_level() {
-        for (level, fill) in [
-            (TrayLevel::Ok, [255, 60, 180, 90]),
-            (TrayLevel::Degraded, [255, 230, 170, 40]),
-            (TrayLevel::Failed, [255, 220, 60, 60]),
+    fn the_icon_is_the_argb_picture_in_several_sizes_with_a_dot_for_trouble() {
+        for (level, dot) in [
+            (TrayLevel::Ok, None),
+            (TrayLevel::Degraded, Some([255, 230, 170, 40])),
+            (TrayLevel::Failed, Some([255, 220, 60, 60])),
         ] {
-            let (width, height, pixels) = icon(level);
-            assert_eq!((width, height, pixels.len()), (32, 32, 32 * 32 * 4));
-            assert_eq!(pixel(&pixels, 0, 0)[0], 0, "transparent corner");
-            assert_eq!(pixel(&pixels, 16, 16), fill);
-            // The darker rim.
-            assert_eq!(pixel(&pixels, 2, 16)[1], fill[1] / 2);
+            let all = icons(level);
+            let sizes: Vec<_> = all.iter().map(|(w, h, _)| (*w, *h)).collect();
+            assert_eq!(sizes, [(22, 22), (32, 32), (48, 48), (64, 64)]);
+            for (size, _, pixels) in all {
+                let plain = haven_icon::rgba(size.unsigned_abs());
+                assert_eq!(pixels.len(), plain.len());
+                assert_eq!(pixel(&pixels, size, 0, 0)[0], 0, "transparent corner");
+                // The middle of the picture is never covered.
+                let half = size / 2;
+                let [r, g, b, a] = pixel(&plain, size, half, half) else {
+                    panic!("four bytes")
+                };
+                assert_eq!(pixel(&pixels, size, half, half), [*a, *r, *g, *b]);
+                // The middle of the dot, in the lower right.
+                let at = size * 3 / 4;
+                let [r, g, b, a] = pixel(&plain, size, at, at) else {
+                    panic!("four bytes")
+                };
+                let wanted = dot.unwrap_or([*a, *r, *g, *b]);
+                assert_eq!(pixel(&pixels, size, at, at), wanted, "{size}");
+            }
         }
     }
 

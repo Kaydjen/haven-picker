@@ -1693,6 +1693,7 @@ name = "haven-platform-linux"
 version = "0.1.0"
 dependencies = [
  "haven-api",
+ "haven-icon",
  "haven-shell",
  "rustix 1.1.6",
  "smithay-client-toolkit 0.20.0",
@@ -1712,6 +1713,7 @@ name = "haven-platform-win"
 version = "0.1.0"
 dependencies = [
  "haven-api",
+ "haven-icon",
  "haven-shell",
  "interprocess",
  "thiserror 2.0.21",
