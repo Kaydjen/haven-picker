@@ -9,17 +9,20 @@ use haven_api::{
     Stamp, Vector,
 };
 use smithay_client_toolkit::reexports::client::protocol::wl_keyboard::WlKeyboard;
+use smithay_client_toolkit::reexports::client::protocol::wl_pointer::WlPointer;
 use smithay_client_toolkit::reexports::client::protocol::wl_seat::WlSeat;
 use smithay_client_toolkit::reexports::client::protocol::wl_surface::WlSurface;
 use smithay_client_toolkit::reexports::client::{Connection, QueueHandle};
 use smithay_client_toolkit::seat::keyboard::{
     KeyEvent as XkbKey, KeyboardHandler, Keysym, Modifiers, RawModifiers,
 };
+use smithay_client_toolkit::reexports::protocols::wp::relative_pointer::zv1::client::zwp_relative_pointer_v1::ZwpRelativePointerV1;
 use smithay_client_toolkit::seat::pointer::{ThemeSpec, ThemedPointer};
+use smithay_client_toolkit::seat::relative_pointer::{RelativeMotionEvent, RelativePointerHandler};
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::wlr_layer::KeyboardInteractivity;
-use smithay_client_toolkit::{delegate_keyboard, delegate_seat};
+use smithay_client_toolkit::{delegate_keyboard, delegate_relative_pointer, delegate_seat};
 
 use super::State;
 use crate::claims::{Claims, Edge};
@@ -47,6 +50,9 @@ pub(super) struct Input {
     /// Where movement is counted from while the feed is on.
     base: Option<Point>,
     moved: Vector,
+    /// How far the mouse itself went in the same time, also where the cursor could not follow.
+    pushed: Vector,
+    relative: Option<ZwpRelativePointerV1>,
     flushing: bool,
     pub cursor_hidden: bool,
     queries: Vec<mpsc::Sender<Option<Point>>>,
@@ -232,18 +238,38 @@ impl State {
         }
         if let Some(base) = self.input.base.replace(position) {
             self.input.moved = self.input.moved + (position - base);
-            if !self.input.flushing && self.input.moved != Vector::default() {
-                self.input.flushing = true;
-                self.after(COALESCE, |state| {
-                    state.input.flushing = false;
-                    state.flush_movement();
-                });
-            }
+            self.flush_soon();
+        }
+    }
+
+    fn flush_soon(&mut self) {
+        let gathered = self.input.moved != Vector::default() || self.input.pushed != Vector::default();
+        if gathered && !self.input.flushing {
+            self.input.flushing = true;
+            self.after(COALESCE, |state| {
+                state.input.flushing = false;
+                state.flush_movement();
+            });
         }
     }
 
     fn flush_movement(&mut self) {
-        let delta = std::mem::take(&mut self.input.moved);
+        let moved = std::mem::take(&mut self.input.moved);
+        let pushed = std::mem::take(&mut self.input.pushed);
+        let mut delta = moved;
+        // At the edge of the screen the cursor stops, but the hand goes on.
+        let position = self.shared.pointer().position;
+        if pushed != Vector::default()
+            && let Some(position) = position
+        {
+            let held = self.shared.layout().held_back(position, pushed);
+            if held.dx != 0.0 {
+                delta.dx = held.dx;
+            }
+            if held.dy != 0.0 {
+                delta.dy = held.dy;
+            }
+        }
         if delta != Vector::default() {
             let at = self.events.now();
             self.events
@@ -340,7 +366,14 @@ impl SeatHandler for State {
                 ThemeSpec::System,
             );
             match pointer {
-                Ok(pointer) => self.input.pointer = Some(pointer),
+                Ok(pointer) => {
+                    // Without it the menu's pointer stops at the edge of the screen.
+                    match self.relative.get_relative_pointer(pointer.pointer(), qh) {
+                        Ok(relative) => self.input.relative = Some(relative),
+                        Err(e) => tracing::debug!("no movement past the screen's edge: {e}"),
+                    }
+                    self.input.pointer = Some(pointer);
+                }
                 Err(e) => tracing::error!("cannot read the mouse: {e}"),
             }
         }
@@ -360,6 +393,9 @@ impl SeatHandler for State {
         }
         if capability == Capability::Pointer {
             self.end_hub_press();
+            if let Some(relative) = self.input.relative.take() {
+                relative.destroy();
+            }
             self.input.pointer = None;
         }
     }
@@ -466,5 +502,28 @@ impl KeyboardHandler for State {
     }
 }
 
+impl RelativePointerHandler for State {
+    fn relative_pointer_motion(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &ZwpRelativePointerV1,
+        _: &WlPointer,
+        event: RelativeMotionEvent,
+    ) {
+        let Some(position) = self.shared.pointer().position else {
+            return;
+        };
+        if !self.input.claims.pointer {
+            return;
+        }
+        let scale = self.shared.layout().at_point(position).map_or(1.0, |m| m.dpi_scale.0);
+        let by = Vector::new(event.delta.0 as f32 * scale, event.delta.1 as f32 * scale);
+        self.input.pushed = self.input.pushed + by;
+        self.flush_soon();
+    }
+}
+
 delegate_seat!(State);
+delegate_relative_pointer!(State);
 delegate_keyboard!(State);

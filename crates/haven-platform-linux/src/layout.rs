@@ -7,7 +7,7 @@
 //! with equal scales they touch exactly as in the system settings. With different scales there
 //! can be gaps between them; no point inside a monitor is affected.
 
-use haven_api::{DpiScale, MonitorId, MonitorInfo, Point, Rect};
+use haven_api::{DpiScale, MonitorId, MonitorInfo, Point, Rect, Vector};
 
 /// One output as the compositor describes it.
 #[derive(Debug, Clone, PartialEq)]
@@ -136,6 +136,21 @@ impl Layout {
         self.screens.iter().map(|s| s.info.clone()).collect()
     }
 
+    /// The part of a movement `by` that the cursor at `p` cannot follow, because no monitor goes
+    /// on in that direction: each axis is all of `by` or zero.
+    pub fn held_back(&self, p: Point, by: Vector) -> Vector {
+        // The cursor rests up to one logical pixel inside the edge.
+        let step = |v: f32| {
+            let scale = self.at_point(p).map_or(1.0, |m| m.dpi_scale.0);
+            v.signum() * 2.0 * scale
+        };
+        let stuck = |to: Point| self.at_point(to).is_none();
+        Vector::new(
+            if by.dx != 0.0 && stuck(Point::new(p.x + step(by.dx), p.y)) { by.dx } else { 0.0 },
+            if by.dy != 0.0 && stuck(Point::new(p.x, p.y + step(by.dy))) { by.dy } else { 0.0 },
+        )
+    }
+
     pub fn at_point(&self, p: Point) -> Option<MonitorInfo> {
         self.screens
             .iter()
@@ -242,6 +257,25 @@ mod tests {
         assert_eq!(m.refresh_hz, 60);
         assert!(m.primary);
         assert_eq!(l.to_physical(m.id, 12.5, 7.0), Some(Point::new(12.5, 7.0)));
+    }
+
+    #[test]
+    fn only_a_movement_off_the_desktop_is_held_back() {
+        let l = Layout::new(
+            &[
+                output(1, (0, 0), (1920, 1080), (1920, 1080)),
+                output(2, (1920, 0), (1920, 1080), (1920, 1080)),
+            ],
+            &[],
+        );
+        let held = |x, y, dx, dy| l.held_back(Point::new(x, y), Vector::new(dx, dy));
+        // Between the monitors and in the middle the cursor goes along.
+        assert_eq!(held(1919.0, 500.0, 9.0, 4.0), Vector::default());
+        assert_eq!(held(900.0, 500.0, -9.0, 4.0), Vector::default());
+        // At the outer edges only the axis that is stuck, and only outwards.
+        assert_eq!(held(3839.0, 500.0, 9.0, 4.0), Vector::new(9.0, 0.0));
+        assert_eq!(held(3839.0, 500.0, -9.0, 4.0), Vector::default());
+        assert_eq!(held(0.0, 1079.0, -3.0, 5.0), Vector::new(-3.0, 5.0));
     }
 
     #[test]

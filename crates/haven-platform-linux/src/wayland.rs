@@ -30,6 +30,7 @@ use smithay_client_toolkit::reexports::client::protocol::wl_output::{self, Trans
 use smithay_client_toolkit::reexports::client::{Connection, Dispatch, QueueHandle};
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
 use smithay_client_toolkit::seat::SeatState;
+use smithay_client_toolkit::seat::relative_pointer::RelativePointerState;
 use smithay_client_toolkit::shell::wlr_layer::LayerShell;
 use smithay_client_toolkit::shm::Shm;
 use smithay_client_toolkit::{delegate_output, delegate_registry, registry_handlers};
@@ -279,6 +280,7 @@ pub(crate) struct State {
     shm: Shm,
     surfaces: surfaces::Surfaces,
     input: input::Input,
+    relative: RelativePointerState,
     lending: lease::Lending,
     presses: Presses,
     mouse: pointer::Mouse,
@@ -517,6 +519,7 @@ fn connect(
         shm,
         surfaces,
         input: input::Input::default(),
+        relative: RelativePointerState::bind(&globals, &qh),
         lending: lease::Lending::default(),
         presses: Presses::default(),
         mouse: pointer::Mouse::default(),
