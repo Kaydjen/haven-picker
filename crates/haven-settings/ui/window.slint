@@ -300,6 +300,7 @@ export component SettingsWindow inherits Window {
     in property <string> editor-here;
     in property <bool> editor-can-add;
     in property <bool> editor-centre;
+    in property <string> editor-under;
     // A hotkey is being recorded: every key belongs to the recorder.
     in property <bool> recording;
 
@@ -883,6 +884,7 @@ export component SettingsWindow inherits Window {
                     }
                     if root.preview == "edit": WheelEditor {
                         source: root.preview-image;
+                        under: root.editor-under;
                         side: root.preview-side;
                     }
                     if root.preview == "field": VerticalLayout {

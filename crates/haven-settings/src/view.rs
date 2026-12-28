@@ -236,6 +236,8 @@ pub struct MenuHead {
     pub can_add: bool,
     /// The centre and the menu's settings are shown.
     pub centre: bool,
+    /// What a click under the pointer opens; empty when it opens nothing.
+    pub under: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]

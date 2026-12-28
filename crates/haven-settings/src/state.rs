@@ -130,6 +130,7 @@ impl<H: Host> App<H> {
         self.menu.draft = None;
         self.menu.asking = false;
         self.menu.drag = None;
+        self.menu.hover = None;
         self.page = page;
         self.search.clear();
         self.hit = None;

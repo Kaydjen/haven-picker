@@ -66,7 +66,7 @@ fn look_at(
 
 /// What is under a point of the picture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Spot {
+pub(crate) enum Spot {
     Centre,
     Item(usize),
     Outside,
@@ -94,8 +94,7 @@ fn point(value: &str) -> Option<(f32, f32)> {
 }
 
 impl<H: Host> App<H> {
-    fn spot_at(&self, value: &str) -> Option<Spot> {
-        let (x, y) = point(value)?;
+    pub(crate) fn spot_at(&self, (x, y): (f32, f32)) -> Option<Spot> {
         let view = view_at(
             &self.doc.shown(),
             self.os,
@@ -108,15 +107,17 @@ impl<H: Host> App<H> {
     /// Actions whose name starts with `wheel-`.
     pub(crate) fn wheel_command(&mut self, c: &UiEvent) -> Option<String> {
         match c.name.as_str() {
+            // Nothing is sent as the place when the pointer leaves the wheel.
+            "wheel-hover" => self.menu.hover = point(&c.value),
             "wheel-press" => {
-                self.menu.drag = match self.spot_at(&c.value)? {
+                self.menu.drag = match self.spot_at(point(&c.value)?)? {
                     Spot::Item(i) => Some((i, None)),
                     _ => None,
                 };
             }
             // Sent once the pointer has moved far enough to mean a drag.
             "wheel-drag" => {
-                let under = self.spot_at(&c.value)?;
+                let under = self.spot_at(point(&c.value)?)?;
                 if let Some((from, target)) = &mut self.menu.drag {
                     *target = match under {
                         Spot::Item(i) => Some(i),
@@ -127,7 +128,7 @@ impl<H: Host> App<H> {
                 }
             }
             "wheel-drop" => {
-                let under = self.spot_at(&c.value)?;
+                let under = self.spot_at(point(&c.value)?)?;
                 match self.menu.drag.take() {
                     Some((from, Some(to))) if from != to => {
                         self.pick_item(Some(from));
@@ -145,7 +146,7 @@ impl<H: Host> App<H> {
                 }
             }
             "wheel-double" => {
-                if let Spot::Item(i) = self.spot_at(&c.value)? {
+                if let Spot::Item(i) = self.spot_at(point(&c.value)?)? {
                     self.pick_item(Some(i));
                     return self.menu_command(&UiEvent::new("menu-enter", "", ""));
                 }

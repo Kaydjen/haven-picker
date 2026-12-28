@@ -6,6 +6,8 @@ import { Act, Nav, Look, Button, Link, Body, Dim } from "common.slint";
 export component WheelEditor inherits Rectangle {
     in property <image> source;
     in property <length> side;
+    // Whose settings a click under the pointer shows.
+    in property <string> under;
     height: self.side + 24px;
     property <bool> ringed;
 
@@ -65,6 +67,20 @@ export component WheelEditor inherits Rectangle {
                 (self.mouse-x / self.width * 2 - 1) + "," + (self.mouse-y / self.height * 2 - 1)
             }
             mouse-cursor: self.dragging ? grabbing : pointer;
+            function tell() {
+                if (self.has-hover && !self.pressed) {
+                    Act.command("wheel-hover", "", self.at());
+                }
+            }
+            changed mouse-x => { self.tell(); }
+            changed mouse-y => { self.tell(); }
+            changed has-hover => {
+                if (self.has-hover) {
+                    self.tell();
+                } else {
+                    Act.command("wheel-hover", "", "");
+                }
+            }
             pointer-event(event) => {
                 if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
                     self.dragging = false;
@@ -85,6 +101,25 @@ export component WheelEditor inherits Rectangle {
                 }
             }
             double-clicked => { Act.send("wheel-double", "", self.at()); }
+        }
+    }
+
+    if root.under != "" && touch.has-hover && !touch.dragging: Rectangle {
+        // Below the pointer, and never past the edges.
+        x: max(4px, min(root.width - self.width - 4px, picture.x + touch.mouse-x + 14px));
+        y: max(4px, min(root.height - self.height - 4px, picture.y + touch.mouse-y + 20px));
+        width: min(said.preferred-width + 20px, root.width - 8px);
+        height: 28px;
+        border-radius: 7px;
+        border-width: 1px;
+        border-color: #444444;
+        background: #1b1b1b;
+        said := Body {
+            x: 10px;
+            width: parent.width - 20px;
+            text: root.under;
+            font-size: 13px;
+            overflow: elide;
         }
     }
 

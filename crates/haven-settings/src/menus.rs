@@ -10,6 +10,7 @@ use crate::entries::{self, Entry};
 use crate::host::Host;
 use crate::model::{LOOK, MENU, PLUGINS};
 use crate::state::{App, UiEvent, format_number, heading, note, shown_text, ITEM_DELETED, MENU_DELETED};
+use crate::editor_wheel::Spot;
 use crate::view::{Control, Item, ItemKind, MenuHead, Page, PreviewKind, View};
 
 /// What the menu pages remember between two actions.
@@ -27,6 +28,8 @@ pub(crate) struct MenuState {
     pub asking: bool,
     /// An item held by the mouse: where it was, and where it was dragged to.
     pub drag: Option<(usize, Option<usize>)>,
+    /// Where the pointer rests on the wheel, from -1 to 1 across the picture.
+    pub hover: Option<(f32, f32)>,
 }
 
 const ONE_MENU: &str = "haven needs one menu.";
@@ -1235,6 +1238,7 @@ impl<H: Host> App<H> {
             };
             head.here.clone_from(&level.parent);
         }
+        head.under = self.under_pointer(&level, &name, &head.up);
         view.editor = Some(head);
         view.preview = Some(PreviewKind::Edit);
         match pick.and_then(|i| Slot::new(&level, i, self.os)) {
@@ -1258,6 +1262,22 @@ impl<H: Host> App<H> {
                     item.value.clone_from(typed);
                 }
             }
+        }
+    }
+
+    /// The words beside the pointer: whose settings a click on the wheel shows.
+    fn under_pointer(&self, level: &Level, name: &str, up: &str) -> String {
+        if self.menu.drag.is_some_and(|(_, to)| to.is_some()) {
+            return String::new();
+        }
+        match self.menu.hover.and_then(|at| self.spot_at(at)) {
+            Some(Spot::Centre) if up.is_empty() => format!("Settings of the menu \"{name}\""),
+            Some(Spot::Centre) if up == name => format!("Back to the menu \"{name}\""),
+            Some(Spot::Centre) => "Back to the bigger wheel".to_owned(),
+            Some(Spot::Item(i)) => level.slots.get(i).map_or_else(String::new, |slot| {
+                format!("Settings of the item \"{}\"", label_of(slot, self.os))
+            }),
+            Some(Spot::Outside) | None => String::new(),
         }
     }
 

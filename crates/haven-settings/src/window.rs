@@ -378,7 +378,7 @@ fn work(
             match msg {
                 // Only the last place of a slider or the pointer matters.
                 Msg::Ui(c)
-                    if matches!(c.name.as_str(), "slide" | "pointer" | "wheel-drag")
+                    if matches!(c.name.as_str(), "slide" | "pointer" | "wheel-drag" | "wheel-hover")
                         && matches!(messages.peek(), Some(Msg::Ui(n)) if n.name == c.name) => {}
                 Msg::Ui(c) if c.name == "close-anyway" => leave = true,
                 Msg::Ui(c) => toast = app.command(&c).or(toast),
@@ -765,6 +765,7 @@ fn apply_view(window: &ui::SettingsWindow, view: &View) {
     window.set_editor_here(text(&head.here));
     window.set_editor_can_add(head.can_add);
     window.set_editor_centre(head.centre);
+    window.set_editor_under(text(&head.under));
     window.set_reset_all(view.reset_all);
     window.set_folder(text(&view.folder));
     let line = |l: &crate::view::Line| ui::Line {

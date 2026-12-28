@@ -219,6 +219,22 @@ fn a_menu_opens_at_its_centre() {
 }
 
 #[test]
+fn the_wheel_says_whose_settings_are_under_the_pointer() {
+    let mut w = Window::page(FILE);
+    let under = |w: &mut Window, at: &str| {
+        w.does("wheel-hover", "", at);
+        w.view().editor.unwrap().under
+    };
+    assert_eq!(under(&mut w, "0,0"), "Settings of the menu \"main\"");
+    assert_eq!(under(&mut w, "0,-0.6"), "Settings of the item \"A\"");
+    assert_eq!(under(&mut w, "1,1"), "");
+    assert_eq!(under(&mut w, ""), "");
+    w.app.pick_item(Some(3));
+    w.does("menu-enter", "", "");
+    assert_eq!(under(&mut w, "0,0"), "Back to the menu \"main\"");
+}
+
+#[test]
 fn a_menu_is_renamed_and_deleted_from_the_list() {
     let mut w = Window::page(FILE);
     assert!(w.does("menu-list-delete", "main", "").unwrap().contains("one menu"));
