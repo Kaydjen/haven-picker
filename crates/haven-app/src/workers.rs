@@ -1,5 +1,6 @@
 //! The worker pool (two threads): everything that may block on the OS leaves the owner thread
-//! through here: launching, opening, injecting, reading the selection, the clipboard.
+//! through here: launching, opening, injecting, reading the selection, the clipboard. A program
+//! that is waited for gets a thread of its own, so it never holds up the others.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -11,7 +12,7 @@ use haven_api::{
     Clock, Completion, Component, Failure, Inject, InjectRequest, Origin, PlatformEvent,
     RequestId, RunAction,
 };
-use haven_core::{ClipboardDone, Msg, SelectionDone};
+use haven_core::{ClipboardDone, Msg, RunEnded, SelectionDone, WaitedRun};
 use haven_host::Host;
 use haven_protocol::rpc::{Id, RpcError};
 use haven_protocol::PluginId as HostPluginId;
@@ -25,6 +26,10 @@ use crate::pause::SendGate;
 /// How long an injection waits for the menu chord to be released.
 const CHORD_WAIT: Duration = Duration::from_millis(600);
 
+/// How long the window a chain is for may take to come back to the front, after a program that
+/// was in front of it has ended.
+const FRONT_WAIT: Duration = Duration::from_millis(500);
+
 /// Where the answer of a plugin's host call goes.
 #[derive(Debug, Clone)]
 pub struct Reply {
@@ -34,6 +39,8 @@ pub struct Reply {
 
 pub enum Job {
     Run(RunAction),
+    /// A step of a chain that waits for the program to end.
+    RunAndWait(WaitedRun),
     Open(String),
     /// A file for the user to read or edit: the default program for its type, and an editor
     /// when none is set (opening fails).
@@ -64,6 +71,7 @@ struct Ctx {
 pub struct Workers {
     tx: Option<xb::Sender<(Job, Option<Origin>)>>,
     joins: Vec<JoinHandle<()>>,
+    ctx: Arc<Ctx>,
 }
 
 impl Workers {
@@ -90,16 +98,17 @@ impl Workers {
                     .name(format!("haven-worker-{i}"))
                     .spawn(move || {
                         while let Ok((job, origin)) = rx.recv() {
-                            let c = Arc::clone(&ctx);
-                            if catch_unwind(AssertUnwindSafe(|| c.run(job, origin.as_ref()))).is_err() {
-                                ctx.fail(Component::Launcher, "worker_panic", "a worker job panicked", None);
-                            }
+                            ctx.run_caught(job, origin.as_ref());
                         }
                     })
                     .ok()
             })
             .collect();
-        Self { tx: Some(tx), joins }
+        Self {
+            tx: Some(tx),
+            joins,
+            ctx,
+        }
     }
 
     pub fn submit(&self, job: Job) {
@@ -108,12 +117,24 @@ impl Workers {
 
     /// A job started by a slot: if it fails, the failure says which slot it was.
     pub fn submit_for(&self, job: Job, origin: Option<Origin>) {
-        if let Some(tx) = &self.tx {
-            let _ = tx.send((job, origin));
+        let Some(tx) = &self.tx else { return };
+        match job {
+            Job::Run(ref a) | Job::RunAndWait(WaitedRun { action: ref a, .. }) if a.is_waited_for() => {
+                let ctx = Arc::clone(&self.ctx);
+                let own = thread::Builder::new()
+                    .name("haven-wait".into())
+                    .spawn(move || ctx.run_caught(job, origin.as_ref()));
+                if let Err(e) = own {
+                    self.ctx.fail(Component::Launcher, "launch", format!("no thread: {e}"), None);
+                }
+            }
+            job => {
+                let _ = tx.send((job, origin));
+            }
         }
     }
 
-    /// Stops accepting jobs and waits for the running ones.
+    /// Stops accepting jobs and waits for the running ones, but not for programs to end.
     pub fn shutdown(&mut self) {
         self.tx = None;
         for j in self.joins.drain(..) {
@@ -164,6 +185,18 @@ impl Ctx {
         true
     }
 
+    /// Waits until `target` is in front again, but not longer than `FRONT_WAIT`.
+    fn wait_front(&self, target: Option<u64>) {
+        let Some(target) = target.filter(|t| *t != 0) else {
+            return;
+        };
+        let front = self.backend.get().foreground;
+        let start = Instant::now();
+        while front.current().is_none_or(|f| f.window != target) && start.elapsed() < FRONT_WAIT {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     fn inject(&self, what: &Inject) -> Result<(), String> {
         if !self.wait_chord() {
             return Err("the menu hotkey is still held, nothing was sent".to_owned());
@@ -193,13 +226,49 @@ impl Ctx {
             .map_err(|e| e.to_string())
     }
 
+    fn run_caught(&self, job: Job, origin: Option<&Origin>) {
+        if catch_unwind(AssertUnwindSafe(|| self.run(job, origin))).is_err() {
+            self.fail(Component::Launcher, "worker_panic", "a worker job panicked", None);
+        }
+    }
+
+    /// Starts a program (and follows it to its end when it is waited for); `false` = it did
+    /// not start.
+    fn launch(&self, action: &RunAction, origin: Option<&Origin>) -> bool {
+        match self.backend.get().launcher.run(action) {
+            Ok(()) => {
+                self.done(Component::Launcher, "run", &action.exe);
+                true
+            }
+            Err(e) => {
+                let detail = format!("{}: {e}", action.exe);
+                self.fail(Component::Launcher, "launch", detail, origin);
+                false
+            }
+        }
+    }
+
     fn run(&self, job: Job, origin: Option<&Origin>) {
         let b = self.backend.get();
         match job {
-            Job::Run(action) => match b.launcher.run(&action) {
-                Ok(()) => self.done(Component::Launcher, "run", &action.exe),
-                Err(e) => self.fail(Component::Launcher, "launch", format!("{}: {e}", action.exe), origin),
-            },
+            Job::Run(action) => {
+                self.launch(&action, origin);
+            }
+            Job::RunAndWait(WaitedRun {
+                action,
+                request,
+                target,
+            }) => {
+                let started = self.launch(&action, origin);
+                if started {
+                    self.wait_front(target);
+                }
+                self.inbox.msg(Msg::RunEnded(RunEnded {
+                    request,
+                    started,
+                    at: self.clock.now(),
+                }));
+            }
             Job::Open(target) => match b.launcher.open(&target) {
                 Ok(()) => self.done(Component::Launcher, "open", &target),
                 Err(e) => self.fail(Component::Launcher, "open", format!("{target}: {e}"), origin),

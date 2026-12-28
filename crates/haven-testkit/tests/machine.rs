@@ -1486,3 +1486,59 @@ fn a_failure_without_a_slot_has_a_short_capitalised_text_and_no_origin() {
     assert_eq!(t[0].detail.as_deref(), Some("demo: cannot start"));
     assert!(t[0].origin.is_none());
 }
+
+#[test]
+fn a_chain_goes_on_after_the_program_it_waits_for() {
+    use haven_api::ActionSpec;
+    each_caps(|caps| {
+        let waited = |exe: &str| {
+            let ActionSpec::Run(mut r) = run(exe) else {
+                unreachable!()
+            };
+            r.wait = true;
+            r.args = vec!["{selection}".into()];
+            ActionSpec::Run(r)
+        };
+        let mut cfg = std_config();
+        let inner = ActionSpec::Chain {
+            steps: vec![run("one.exe"), waited("two.exe")],
+        };
+        let outer = ActionSpec::Chain {
+            steps: vec![inner, waited("three.exe"), run("four.exe"), waited("last.exe")],
+        };
+        cfg.menus.get_mut("main").unwrap().slots[0].action = Some(outer);
+        let mut s = Sim::with_config(caps, cfg, 1.0);
+        open_sticky(&mut s);
+        let fx = s.aim(0.0, 80.0);
+        let read = fx.iter().find_map(|e| match e {
+            Effect::ReadSelection(r) => Some(*r),
+            _ => None,
+        });
+        let ended = |s: &mut Sim, fx: &[Effect], started: bool| {
+            let request = fx.iter().find_map(|e| match e {
+                Effect::RunAndWait(w) => {
+                    assert_eq!(w.action.args, ["picked"]);
+                    Some(w.request)
+                }
+                _ => None,
+            });
+            let at = s.stamp();
+            s.send(Msg::RunEnded(haven_core::RunEnded {
+                request: request.unwrap(),
+                started,
+                at,
+            }))
+        };
+        let fx = s.selection_done(read.unwrap(), "picked");
+        assert_eq!(Sim::runs(&fx), ["one.exe", "two.exe"]);
+        let next = ended(&mut s, &fx, true);
+        assert_eq!(Sim::runs(&next), ["three.exe"]);
+        assert!(ended(&mut s, &fx, true).is_empty(), "an end counts once");
+        let after = ended(&mut s, &next, true);
+        assert_eq!(Sim::runs(&after), ["four.exe", "last.exe"]);
+        assert!(
+            !after.iter().any(|e| matches!(e, Effect::RunAndWait(..))),
+            "nothing waits for the last step"
+        );
+    });
+}

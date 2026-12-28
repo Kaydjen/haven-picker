@@ -65,6 +65,13 @@ pub struct RunAction {
     pub stdout: Option<StdoutMode>,
 }
 
+impl RunAction {
+    /// haven follows this program until it ends.
+    pub fn is_waited_for(&self) -> bool {
+        self.wait && !self.elevate && !self.detach
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WindowMode {

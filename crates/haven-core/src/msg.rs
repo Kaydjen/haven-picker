@@ -148,6 +148,24 @@ pub struct SelectionDone {
     pub at: Stamp,
 }
 
+/// A program that the next steps of a chain wait for.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WaitedRun {
+    pub action: RunAction,
+    pub request: RequestId,
+    /// The window the next steps are for; it gets a moment to come back to the front.
+    pub target: Option<u64>,
+}
+
+/// Result of `Effect::RunAndWait`, posted by the worker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunEnded {
+    pub request: RequestId,
+    /// `false` = the program could not be started (reported apart from this).
+    pub started: bool,
+    pub at: Stamp,
+}
+
 /// The answer to `Effect::ReadClipboard`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClipboardDone {
@@ -188,6 +206,8 @@ pub enum Msg {
     /// A restarted thread lost the input of whatever was open: close it.
     InputLost { at: Stamp },
     Selection(SelectionDone),
+    /// A program that a chain waits for has ended.
+    RunEnded(RunEnded),
     /// The clipboard text asked for by `Effect::ReadClipboard`.
     Clipboard(ClipboardDone),
     /// Saved field data, posted once at start (before the first hotkey).
@@ -204,6 +224,7 @@ impl Msg {
             Self::Timer(t) => Some(t.at),
             Self::Command { at, .. } | Self::InputLost { at } => Some(*at),
             Self::Selection(s) => Some(s.at),
+            Self::RunEnded(r) => Some(r.at),
             Self::Clipboard(c) => Some(c.at),
             Self::Plugin(p) => Some(p.at),
             Self::Config(_)
@@ -228,6 +249,8 @@ pub enum Effect {
     Plugin(PluginEffectPlaceholder),
     /// Worker: start a program.
     Run(RunAction),
+    /// Worker: start a program and tell when it has ended (the answer is `Msg::RunEnded`).
+    RunAndWait(WaitedRun),
     /// Worker: open a file, folder or URL.
     Open(String),
     /// Worker: inject keys or text once the menu chord is up.

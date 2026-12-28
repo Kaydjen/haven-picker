@@ -2,7 +2,7 @@
 //! search) are `impl State` blocks in their own modules; this file holds the data, the timer
 //! table, toasts, the environment handling, config swaps and the view builder.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use haven_api::{Origin, 
@@ -73,6 +73,8 @@ pub struct State {
     pub(crate) search: Option<SearchSession>,
     pub(crate) fields: Fields,
     pub(crate) pending_selection: BTreeMap<RequestId, (ResolvedAction, Option<u64>)>,
+    /// Chains that wait for a program to end.
+    pub(crate) pending_steps: BTreeMap<RequestId, PendingSteps>,
     pub(crate) timers: Vec<(TimerId, TimerKind)>,
     pub(crate) next_timer: u64,
     pub(crate) next_req: u64,
@@ -90,6 +92,15 @@ pub struct State {
     pub(crate) req_targets: BTreeMap<RequestId, u64>,
     pub(crate) req_origins: BTreeMap<RequestId, Origin>,
     pub(crate) out: Vec<Effect>,
+}
+
+/// The steps of a chain that are still to do, with what they were chosen with.
+#[derive(Debug, Clone)]
+pub(crate) struct PendingSteps {
+    pub steps: VecDeque<ResolvedAction>,
+    pub selection: Option<String>,
+    pub target: Option<u64>,
+    pub origin: Option<Origin>,
 }
 
 impl State {
@@ -110,6 +121,7 @@ impl State {
             search: None,
             fields: Fields::default(),
             pending_selection: BTreeMap::new(),
+            pending_steps: BTreeMap::new(),
             timers: Vec::new(),
             next_timer: 1,
             next_req: 1,
@@ -824,6 +836,7 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
         Msg::Config(r) => state.on_config(r),
         Msg::Command { command, at } => state.on_command(command, at),
         Msg::Selection(s) => state.on_selection(s),
+        Msg::RunEnded(r) => state.on_run_ended(&r),
         Msg::Context(c) => state.on_context(c),
         Msg::Foreground(fg) => state.context.foreground = fg,
         Msg::InputLost { .. } => {

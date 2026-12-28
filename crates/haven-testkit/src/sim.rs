@@ -10,7 +10,7 @@ use haven_api::{
 use haven_api::{FieldId, PinnedEvent, UiEvent};
 use haven_core::{
     ClipboardDone, Context, Effect, Msg, PluginCall, PluginEffectPlaceholder, PluginFact, PluginMsgPlaceholder,
-    State, update,
+    State, WaitedRun, update,
 };
 
 use crate::fixtures::{arc, std_config, std_monitor};
@@ -516,7 +516,7 @@ impl Sim {
     pub fn runs(fx: &[Effect]) -> Vec<String> {
         fx.iter()
             .filter_map(|e| match e {
-                Effect::Run(r) => Some(r.exe.clone()),
+                Effect::Run(r) | Effect::RunAndWait(WaitedRun { action: r, .. }) => Some(r.exe.clone()),
                 _ => None,
             })
             .collect()

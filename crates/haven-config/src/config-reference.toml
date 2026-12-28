@@ -647,10 +647,10 @@
 #              Not supported on Linux: the program is not started and a message says so.
 #   if_running "focus", "new" or "ignore": what to do when the program already runs.
 #              Has no effect yet; a new copy is always started.
-#   wait       true = haven waits until the program ends before it starts anything
-#              else: the next step of a "chain", or the next item you choose. Use it
-#              only for short commands. Ignored together with elevate or detach.
-#              Default: false.
+#   wait       true = the next step of a "chain" starts only when this program has
+#              ended. If the program cannot be started, the steps after it are
+#              skipped. Other items work as usual meanwhile. Has no effect outside a
+#              "chain". Ignored together with elevate or detach. Default: false.
 #   detach     true = the program runs fully apart from haven; a console program
 #              then gets no console window. (Programs started by haven keep running
 #              when haven quits either way.) Default: false.

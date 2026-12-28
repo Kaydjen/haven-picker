@@ -18,7 +18,7 @@ use haven_api::{
 use haven_config::io::{ConfigDirs, Loaded, Source, load_with};
 use haven_core::{
     Context, Effect, MenuMode, Msg, PluginCall, PluginEffectPlaceholder, PluginFact, State,
-    menu::FRONT_REFUSAL, update,
+    WaitedRun, menu::FRONT_REFUSAL, update,
 };
 use haven_host::Host;
 use haven_protocol::host_api::{HostRequest, MenuItem};
@@ -57,6 +57,9 @@ const OWN_IDS: u64 = 1 << 48;
 const QUIT_WAIT: Duration = Duration::from_millis(1200);
 /// Actions that start actions stop here.
 const MAX_DEPTH: u8 = 4;
+
+/// Steps of a chain that are still to do, each with its depth.
+type Steps = VecDeque<(ActionSpec, u8)>;
 
 /// Everything `Owner::new` needs from the outside.
 pub struct OwnerInit {
@@ -158,6 +161,8 @@ pub struct Owner {
     /// The core showed the cursor for typing: the first wheel frame must not hide it again.
     cursor_by_core: bool,
     next_id: u64,
+    /// Chains of plugins that wait for a program to end: the other steps and their target.
+    held_steps: HashMap<RequestId, (Steps, Option<u64>)>,
     was_open: bool,
     prestart_delay: Duration,
     note_time: Duration,
@@ -272,6 +277,7 @@ impl Owner {
             fields_gen: 0,
             cursor_by_core: false,
             next_id: OWN_IDS,
+            held_steps: HashMap::new(),
             was_open: false,
             prestart_delay,
             note_time,
@@ -499,6 +505,24 @@ impl Owner {
                 }
                 false
             }
+            Msg::RunEnded(r) => {
+                // The program may have had the front until now: look before anything is typed.
+                let front = Msg::Context(Context {
+                    foreground: self.backend.get().foreground.current(),
+                    ..Context::default()
+                });
+                self.intercept(&front);
+                for e in update(&mut self.state, front) {
+                    self.effect(e);
+                }
+                let Some((steps, target)) = self.held_steps.remove(&r.request) else {
+                    return false;
+                };
+                if r.started {
+                    self.perform_steps(steps, target);
+                }
+                true
+            }
             Msg::Platform(PlatformEvent::Key(k))
                 if self.card.is_some() && self.state.mode() == MenuMode::Closed =>
             {
@@ -636,6 +660,11 @@ impl Owner {
             Effect::Run(a) => {
                 self.show_cursor();
                 self.workers.submit_for(Job::Run(a), self.state.last_origin().cloned());
+            }
+            Effect::RunAndWait(run) => {
+                self.show_cursor();
+                let origin = self.state.last_origin().cloned();
+                self.workers.submit_for(Job::RunAndWait(run), origin);
             }
             Effect::Open(t) => {
                 self.show_cursor();
@@ -1437,9 +1466,7 @@ impl Owner {
                 }));
             }
             ActionSpec::Chain { steps } => {
-                for s in steps {
-                    self.perform(s, depth + 1, target);
-                }
+                self.perform_steps(steps.into_iter().map(|s| (s, depth + 1)).collect(), target);
             }
             ActionSpec::Submenu { .. } => {
                 tracing::warn!(target: "effect", "a submenu cannot be opened from a plugin request");
@@ -1450,6 +1477,31 @@ impl Owner {
                 action,
                 params,
             } => self.perform_plugin(&PluginId::new(plugin), action, params, depth, target),
+        }
+    }
+
+    /// The steps of a chain in order, each with its depth. After a program with `wait` the
+    /// rest is kept until it has ended.
+    fn perform_steps(&mut self, mut steps: Steps, target: Option<u64>) {
+        while let Some((step, depth)) = steps.pop_front() {
+            match step {
+                ActionSpec::Chain { steps: inner } if depth <= MAX_DEPTH => {
+                    for s in inner.into_iter().rev() {
+                        steps.push_front((s, depth + 1));
+                    }
+                }
+                ActionSpec::Run(r) if r.is_waited_for() && !steps.is_empty() => {
+                    let request = self.new_id();
+                    self.held_steps.insert(request, (steps, target));
+                    self.workers.submit(Job::RunAndWait(WaitedRun {
+                        action: r,
+                        request,
+                        target,
+                    }));
+                    return;
+                }
+                other => self.perform(other, depth, target),
+            }
         }
     }
 

@@ -1706,7 +1706,7 @@ fn full_words(id: &str) -> &'static str {
         "cwd" => "The folder the program works in when it starts.",
         "env" => "Extra variables for the program, as name=value, separated by ;",
         "shell" => "Runs the line through a command shell. Needed only for shell commands.",
-        "wait" => "haven waits until the program ends before it does anything else. For short commands only.",
+        "wait" => "In a chain of actions, the next one starts only when this program has ended.",
         "detach" => "The program runs fully apart from haven. It keeps running without haven either way.",
         "elevate" => "Starts the program with administrator rights. Windows asks you first.",
         "window" => "How the window of the program opens.",

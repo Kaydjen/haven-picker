@@ -1,6 +1,7 @@
 //! The menu state machine (design 3.5): open, pointer, release, keys, nested levels, select,
 //! close. Everything is an `impl State` block; effects go to `State::out`.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::sync::Arc;
 
@@ -8,15 +9,15 @@ use haven_api::config::{MAX_SUBMENU_DEPTH, PointerMode, Position};
 use haven_api::{
     Builtin, ExclusiveMode, FilterMode, ForegroundInfo, FullscreenKind, HookCmd, HotkeyEdge,
     HotkeyEvent, Inject, InjectRequest, Key, KeyCode, KeyEvent, KeyName, LogLevel, MenuId, MonitorInfo,
-    MouseHookCmd, OverlayCmd, Placement, Point, PointerCmd, PointerDelta, Rect, SameHotkey, Stamp,
+    MouseHookCmd, OverlayCmd, Placement, Point, PointerCmd, PointerDelta, Rect, RunAction, SameHotkey, Stamp,
     ToastKind, ToastView, TypingMode, Vector,
 };
 
 use crate::geom::{choose_pointer_mode, pick_monitor};
-use crate::msg::{Effect, SelectionDone};
+use crate::msg::{Effect, RunEnded, SelectionDone, WaitedRun};
 use crate::resolve::{ResolvedAction, Wheel};
 use crate::search::Owner;
-use crate::state::{MenuMode, State, TimerKind};
+use crate::state::{MenuMode, PendingSteps, State, TimerKind};
 
 /// Alt or Win with any key, Ctrl+Esc and Ctrl+Shift+Esc bring another window forward.
 /// Win+Space only changes the keyboard layout.
@@ -1098,14 +1099,7 @@ impl State {
     ) {
         match action {
             ResolvedAction::Run(r) => {
-                let mut r = r.clone();
-                if let Some(sel) = selection {
-                    for a in &mut r.args {
-                        *a = a.replace("{selection}", sel);
-                    }
-                    r.env.insert("HAVEN_SELECTION".to_owned(), sel.to_owned());
-                }
-                self.emit(Effect::Run(r));
+                self.emit(Effect::Run(with_selection(r, selection)));
             }
             ResolvedAction::Open(t) => self.emit(Effect::Open(t.clone())),
             ResolvedAction::Keys(k) => {
@@ -1129,9 +1123,7 @@ impl State {
                 }));
             }
             ResolvedAction::Chain(steps) => {
-                for s in steps {
-                    self.dispatch_action(s, selection, target);
-                }
+                self.run_steps(steps.iter().cloned().collect(), selection, target);
             }
             ResolvedAction::Builtin(
                 b @ (Builtin::Settings
@@ -1155,6 +1147,56 @@ impl State {
                 self.cur_origin = None;
                 self.cur_target = None;
             }
+        }
+    }
+
+    /// Runs the steps of a chain in order. After a program with `wait` the rest is kept until
+    /// it has ended (`on_run_ended`).
+    fn run_steps(
+        &mut self,
+        mut steps: VecDeque<ResolvedAction>,
+        selection: Option<&str>,
+        target: Option<u64>,
+    ) {
+        while let Some(step) = steps.pop_front() {
+            match step {
+                // Laid out flat, so a wait inside holds the steps after it outside too.
+                ResolvedAction::Chain(inner) => {
+                    for s in inner.into_iter().rev() {
+                        steps.push_front(s);
+                    }
+                }
+                ResolvedAction::Run(r) if r.is_waited_for() && !steps.is_empty() => {
+                    let request = self.new_req();
+                    let rest = PendingSteps {
+                        steps,
+                        selection: selection.map(str::to_owned),
+                        target,
+                        origin: self.last_origin.clone(),
+                    };
+                    self.pending_steps.insert(request, rest);
+                    self.emit(Effect::RunAndWait(WaitedRun {
+                        action: with_selection(&r, selection),
+                        request,
+                        target,
+                    }));
+                    return;
+                }
+                other => self.dispatch_action(&other, selection, target),
+            }
+        }
+    }
+
+    /// Goes on with the chain that waited for this program; a program that did not start ends
+    /// the chain.
+    pub(crate) fn on_run_ended(&mut self, r: &RunEnded) {
+        let Some(rest) = self.pending_steps.remove(&r.request) else {
+            return;
+        };
+        if r.started {
+            // A step that fails is reported for the slot of its own chain.
+            self.last_origin = rest.origin;
+            self.run_steps(rest.steps, rest.selection.as_deref(), rest.target);
         }
     }
 
@@ -1345,6 +1387,18 @@ impl State {
         self.m.hook = want;
         self.sync_mouse();
     }
+}
+
+/// The program with the selected text filled in.
+fn with_selection(r: &RunAction, selection: Option<&str>) -> RunAction {
+    let mut r = r.clone();
+    if let Some(sel) = selection {
+        for a in &mut r.args {
+            *a = a.replace("{selection}", sel);
+        }
+        r.env.insert("HAVEN_SELECTION".to_owned(), sel.to_owned());
+    }
+    r
 }
 
 #[cfg(test)]

@@ -16,7 +16,8 @@ pub mod text;
 
 pub use msg::{
     ClipboardDone, Context, Effect, HubCommand, Msg, PluginCall, PluginEffectPlaceholder, PluginFact,
-    PluginMsgPlaceholder, PluginSearchItem, SelectionDone,
+    PluginMsgPlaceholder, PluginSearchItem, RunEnded, SelectionDone,
+    WaitedRun,
 };
 pub use plugins::{PluginDeadlines, PluginState};
 pub use state::{MenuMode, State, update};
