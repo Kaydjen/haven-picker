@@ -219,6 +219,37 @@ fn a_menu_opens_at_its_centre() {
 }
 
 #[test]
+fn a_menu_is_renamed_and_deleted_from_the_list() {
+    let mut w = Window::page(FILE);
+    assert!(w.does("menu-list-delete", "main", "").unwrap().contains("one menu"));
+    w.does("menu-new", "", "");
+    w.does("menu-new", "", "");
+    w.does("menu-open", "main", "");
+
+    // Another menu than the one shown: the page stays where it is.
+    there_and_back(&mut w, "rename in the list", |w| {
+        w.does("menu-list-rename", "menu-2", "games");
+    });
+    assert_eq!(w.view().title, "Menu main");
+    assert_eq!(w.view().menus, ["main", "games", "menu-3"]);
+    assert!(w.does("menu-list-rename", "games", "two words").unwrap().contains("no spaces"));
+    assert!(w.does("menu-list-rename", "games", "Main").unwrap().contains("already"));
+    let mut said = None;
+    there_and_back(&mut w, "delete in the list", |w| {
+        said = w.does("menu-list-delete", "games", "");
+    });
+    assert!(offers_undo(&said.unwrap()));
+    assert_eq!(w.view().title, "Menu main");
+    assert_eq!(w.view().menus, ["main", "menu-3"]);
+
+    // The menu shown: its page follows the name, and gives way to the first menu.
+    w.does("menu-list-rename", "main", "work");
+    assert_eq!(w.view().title, "Menu work");
+    w.does("menu-list-delete", "work", "");
+    assert_eq!(w.view().title, "Menu menu-3");
+}
+
+#[test]
 fn the_hotkey_recorder_quiets_haven_and_lets_it_go() {
     let mut w = Window::page(FILE);
     w.does("menu-centre", "", "");
@@ -286,6 +317,8 @@ fn a_broken_file_is_not_written_by_the_menu_pages() {
         ("menu-new", "", ""),
         ("menu-add", "", ""),
         ("menu-delete-yes", "", ""),
+        ("menu-list-delete", "main", ""),
+        ("menu-list-rename", "main", "other"),
         ("wheel-key", "", "move-next"),
         ("wheel-key", "", "delete"),
         ("item-copy", "", ""),

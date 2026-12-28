@@ -29,6 +29,8 @@ pub(crate) struct MenuState {
     pub drag: Option<(usize, Option<usize>)>,
 }
 
+const ONE_MENU: &str = "haven needs one menu.";
+
 /// The kinds of action, in the words of the page.
 pub(crate) const ACTION_TYPES: &[(&str, &str)] = &[
     ("run", "Start a program"),
@@ -681,14 +683,27 @@ impl<H: Host> App<H> {
             "menu-delete-yes" => {
                 self.menu.asking = false;
                 let name = self.menu_name();
-                let said = self.write("item:bar", vec![Edit::RemoveMenu { name }], "");
-                if !self.errors.contains_key("item:bar") {
-                    self.menu.name.clear();
-                    self.menu.path.clear();
-                    self.menu.pick = None;
-                    return said.or_else(|| self.deleted(MENU_DELETED));
+                return self.delete_menu(&name);
+            }
+            // From the list on the left: the page shown may be another one, so a refusal is said
+            // in the message at the bottom.
+            "menu-list-delete" => {
+                let menus = entries::menus(&self.parsed());
+                if !menus.iter().any(|m| m == id) {
+                    return None;
                 }
-                return said;
+                if menus.len() < 2 {
+                    return Some(ONE_MENU.to_owned());
+                }
+                let said = self.delete_menu(id);
+                return self.errors.remove("item:bar").map(|(why, _)| why).or(said);
+            }
+            "menu-list-rename" => {
+                if !entries::menus(&self.parsed()).iter().any(|m| m == id) {
+                    return None;
+                }
+                let said = self.rename_menu(id, &c.value);
+                return self.errors.remove("item:menuname").map(|(why, _)| why).or(said);
             }
             "menu-look" => {
                 let name = self.menu_name();
@@ -699,6 +714,21 @@ impl<H: Host> App<H> {
             _ => {}
         }
         None
+    }
+
+    fn delete_menu(&mut self, name: &str) -> Option<String> {
+        let shown = self.menu_name() == name;
+        let edit = Edit::RemoveMenu { name: name.to_owned() };
+        let said = self.write("item:bar", vec![edit], "");
+        if self.errors.contains_key("item:bar") {
+            return said;
+        }
+        if shown && self.doc.failure().is_none() {
+            self.menu.name.clear();
+            self.menu.path.clear();
+            self.menu.pick = None;
+        }
+        said.or_else(|| self.deleted(MENU_DELETED))
     }
 
     /// The words after something was deleted, once it is gone from the file.
@@ -866,7 +896,8 @@ impl<H: Host> App<H> {
     /// `set`, `choose` and `toggle` of a row whose id starts with `item:`.
     pub(crate) fn item_value(&mut self, id: &str, value: &str, how: &str) -> Option<String> {
         if id == "item:menuname" {
-            return self.rename_menu(value);
+            let name = self.menu_name();
+            return self.rename_menu(&name, value);
         }
         let (key, slot_id) = split_id(id)?;
         let (level, slot) = self.picked()?;
@@ -1141,9 +1172,10 @@ impl<H: Host> App<H> {
         }
     }
 
-    fn rename_menu(&mut self, typed: &str) -> Option<String> {
+    fn rename_menu(&mut self, from: &str, typed: &str) -> Option<String> {
         let id = "item:menuname";
-        let (from, to) = (self.menu_name(), typed.trim());
+        let to = typed.trim();
+        let shown = self.menu_name() == from;
         if to == from {
             self.errors.remove(id);
             return None;
@@ -1157,18 +1189,20 @@ impl<H: Host> App<H> {
         }
         if entries::menus(&self.parsed())
             .iter()
-            .any(|m| m.eq_ignore_ascii_case(to) && *m != from)
+            .any(|m| m.eq_ignore_ascii_case(to) && m != from)
         {
             return self.refuse(id, "There is already a menu with this name.", typed);
         }
         let edit = Edit::RenameMenu {
-            from: from.clone(),
+            from: from.to_owned(),
             to: to.to_owned(),
         };
         let said = self.write(id, vec![edit], typed);
         if entries::menus(&self.parsed()).iter().any(|m| m == to) {
-            to.clone_into(&mut self.menu.name);
-            if self.scope.as_deref() == Some(from.as_str()) {
+            if shown {
+                to.clone_into(&mut self.menu.name);
+            }
+            if self.scope.as_deref() == Some(from) {
                 self.scope = Some(to.to_owned());
             }
         }
@@ -1619,7 +1653,7 @@ impl<H: Host> App<H> {
                 [if alone { "menu-delete" } else { "" }, ""],
             ));
             if alone {
-                out.push(note("haven needs one menu."));
+                out.push(note(ONE_MENU));
             }
         }
     }
@@ -1736,6 +1770,7 @@ fn split_id(id: &str) -> Option<(&str, &str)> {
 pub(crate) fn changes_menu(c: &UiEvent) -> bool {
     let name = c.name.as_str();
     matches!(name, "menu-new" | "menu-add" | "menu-delete" | "menu-delete-yes" | "wheel-drop")
+        || name.starts_with("menu-list-")
         || name.starts_with("item-")
         || name.starts_with("rec-") && name != "rec-stop"
         || c.id.starts_with("item:") && name != "fold"

@@ -228,6 +228,8 @@ export component Press inherits Rectangle {
     out property <bool> ringed;
     callback run();
     callback key(string) -> bool;
+    // The right button went down, at this place inside.
+    callback right-pressed(length, length);
 
     forward-focus: scope;
     accessible-role: button;
@@ -293,6 +295,11 @@ export component Press inherits Rectangle {
             }
         }
         clicked => { root.run(); }
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down) {
+                root.right-pressed(self.mouse-x, self.mouse-y);
+            }
+        }
     }
 
     @children
@@ -456,6 +463,11 @@ export component Field inherits Rectangle {
 
     public function enter() {
         input.focus();
+    }
+
+    public function enter-all() {
+        input.focus();
+        input.select-all();
     }
 
     property <int> asked: Nav.asked;

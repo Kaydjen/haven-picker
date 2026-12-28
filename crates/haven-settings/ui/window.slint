@@ -34,6 +34,8 @@ component NavItem inherits Press {
     in property <string> count;
     in property <string> badge;
     in property <bool> narrow;
+    // The name of the menu this opens; empty for a page of settings.
+    in property <string> menu;
     height: 38px;
     border-radius: 8px;
     background: self.current ? #1c1c1c : self.hover ? #111111 : transparent;
@@ -76,6 +78,134 @@ component NavItem inherits Press {
         height: parent.height - 18px;
         border-radius: 2px;
         background: Look.red;
+    }
+
+    // Of a menu in the list: what a right click offers.
+    right-pressed(x, y) => { root.offer(x, y); }
+    key(k) => {
+        if (k == Key.Menu) {
+            root.offer(24px, root.height);
+            return true;
+        }
+        return false;
+    }
+
+    property <length> at-x;
+    property <length> at-y;
+    function offer(x: length, y: length) {
+        if (root.menu != "") {
+            Tip.hush();
+            root.at-x = x;
+            root.at-y = y;
+            choices.show();
+        }
+    }
+
+    choices := PopupWindow {
+        // "" offers both, "rename" takes the new name, "delete" asks once more.
+        property <string> step;
+        property <int> lit: -1;
+        x: root.at-x;
+        y: root.at-y;
+        width: 220px;
+        height: 70px;
+        close-policy: close-on-click-outside;
+
+        function choose(i: int) {
+            if (self.step == "delete") {
+                if (i == 0) {
+                    Act.send("menu-list-delete", root.menu, "");
+                }
+                self.close();
+            } else if (i == 0) {
+                self.step = "rename";
+            } else {
+                self.step = "delete";
+                // A second click in the same place keeps the menu.
+                self.lit = 1;
+            }
+        }
+
+        Rectangle {
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: #444444;
+            background: #1b1b1b;
+        }
+
+        FocusScope {
+            init => { self.focus(); }
+            key-pressed(event) => {
+                if (event.text == Key.UpArrow) {
+                    choices.lit = 0;
+                    return accept;
+                }
+                if (event.text == Key.DownArrow) {
+                    choices.lit = choices.lit < 0 ? 0 : 1;
+                    return accept;
+                }
+                if ((event.text == Key.Return || event.text == " ") && choices.lit >= 0) {
+                    choices.choose(choices.lit);
+                    return accept;
+                }
+                if (event.text == Key.Escape) {
+                    choices.close();
+                    return accept;
+                }
+                reject
+            }
+        }
+
+        if choices.step != "rename": VerticalLayout {
+            padding: 5px;
+            for words[i] in choices.step == "delete"
+                ? ["Yes, delete " + root.menu, "Keep it"]
+                : ["Rename", "Delete"]: Rectangle {
+                height: 30px;
+                border-radius: 5px;
+                background: choices.lit == i ? #303030 : transparent;
+                accessible-role: button;
+                accessible-label: words;
+                accessible-action-default => { choices.choose(i); }
+                Body {
+                    x: 8px;
+                    width: parent.width - 16px;
+                    text: words;
+                    font-size: 14px;
+                    color: choices.step == "delete" && i == 0 ? Look.red-text : Look.ink;
+                    overflow: elide;
+                }
+                TouchArea {
+                    changed has-hover => {
+                        if (self.has-hover) {
+                            choices.lit = i;
+                        }
+                    }
+                    clicked => { choices.choose(i); }
+                }
+            }
+        }
+
+        if choices.step == "rename": VerticalLayout {
+            padding: 7px;
+            spacing: 3px;
+            Dim {
+                text: "New name, then Enter";
+                font-size: 12px;
+                wrap: no-wrap;
+            }
+            Field {
+                name: "New name of the menu";
+                value: root.menu;
+                init => { self.enter-all(); }
+                escaped => { choices.close(); }
+                entered(t) => {
+                    // Sent first: the field is gone once the box is closed.
+                    Act.send("menu-list-rename", root.menu, t);
+                    choices.close();
+                }
+            }
+        }
     }
 }
 
@@ -395,6 +525,7 @@ export component SettingsWindow inherits Window {
                     }
                     for name in root.menus: NavItem {
                         text: name;
+                        menu: name;
                         icon: root.ring;
                         current: root.page == "menu" && root.menu == name && !root.searching;
                         enabled: !root.narrow;
@@ -541,6 +672,7 @@ export component SettingsWindow inherits Window {
                 for name in root.menus: NavItem {
                     narrow: true;
                     text: name;
+                    menu: name;
                     icon: root.ring;
                     current: root.page == "menu" && root.menu == name && !root.searching;
                     enabled: root.narrow;
