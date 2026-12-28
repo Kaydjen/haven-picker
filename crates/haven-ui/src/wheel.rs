@@ -1459,8 +1459,12 @@ impl WheelRenderer {
             self.levels.push(Level::default());
         }
         if level == active {
+            // What a closed level last drew is kept, so that its own frame clears the buffer.
             for l in &mut self.levels[active + 1..] {
-                *l = Level::default();
+                *l = Level {
+                    vis: l.vis.take(),
+                    ..Level::default()
+                };
             }
         }
         let (menu, chosen) = match level.cmp(&active) {

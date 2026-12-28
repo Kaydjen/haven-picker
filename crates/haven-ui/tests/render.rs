@@ -206,6 +206,33 @@ fn parent_levels_are_faded_by_constant_alpha_without_animation() {
 }
 
 #[test]
+fn a_closed_folder_is_cleared_after_the_wheel_under_it_was_drawn() {
+    let Some((mut w, menu, side)) = wheel() else {
+        return;
+    };
+    let mut child = (*menu).clone();
+    child.id = "m/s0".into();
+    let child = Arc::new(child);
+    let mut root = Buf::new(side, side);
+    let mut top = Buf::new(side, side);
+    let mut v = demo::open_view(&child, None, Point::default());
+    v.dynamic.trail = vec![TrailLevel {
+        menu: menu.clone(),
+        centre: Point::default(),
+        chosen: 0,
+    }];
+    w.frame_level(&v, 0, 1000, &mut root.pb());
+    w.frame_level(&v, 1, 1000, &mut top.pb());
+    assert!(top.data.iter().any(|&p| p != 0));
+    // back to the root: its frame comes first, as the app draws the levels
+    let back = demo::open_view(&menu, None, Point::default());
+    w.frame_level(&back, 0, 1100, &mut root.pb());
+    let gone = w.frame_level(&back, 1, 1100, &mut top.pb());
+    assert!(gone.dirty.is_some(), "the folder's buffer must be committed");
+    assert!(top.data.iter().all(|&p| p == 0), "and be empty");
+}
+
+#[test]
 fn panel_card_returns_button_rects() {
     let Some(fonts) = demo::load_fonts() else {
         return;
