@@ -670,7 +670,7 @@ impl<H: Host> App<H> {
     pub(crate) fn menu_command(&mut self, c: &UiEvent) -> Option<String> {
         let id = c.id.as_str();
         match c.name.as_str() {
-            "menu-open" => self.open_menu(id, Some(0)),
+            "menu-open" => self.open_menu(id, None),
             "menu-new" => return self.new_menu(),
             "menu-centre" => self.pick_item(None),
             "menu-add" => return self.add_item(),
@@ -685,7 +685,7 @@ impl<H: Host> App<H> {
                 if !self.errors.contains_key("item:bar") {
                     self.menu.name.clear();
                     self.menu.path.clear();
-                    self.menu.pick = Some(0);
+                    self.menu.pick = None;
                     return said.or_else(|| self.deleted(MENU_DELETED));
                 }
                 return said;

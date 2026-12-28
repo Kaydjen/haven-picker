@@ -67,7 +67,7 @@ impl Window {
     fn page(text: &str) -> Self {
         let mut w = Self::open(text);
         w.app.show(Page::Menu);
-        w.does("menu-open", "main", "");
+        w.app.open_menu("main", Some(0));
         w
     }
 
@@ -209,6 +209,13 @@ fn a_menu_is_made_renamed_and_deleted() {
     assert_eq!(w.view().title, "Menu menu-2");
     w.does("redo", "", "");
     assert_eq!(w.view().title, "Menu other");
+}
+
+#[test]
+fn a_menu_opens_at_its_centre() {
+    let mut w = Window::page(FILE);
+    w.does("menu-open", "main", "");
+    assert!(w.view().items.iter().any(|i| i.id == "item:menuname"));
 }
 
 #[test]
