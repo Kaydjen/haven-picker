@@ -51,7 +51,9 @@ pub use platform::{
     Injector, KeyCapture, Launcher, Overlay, PinnedRegions, PinnedWindows, PixelBuffer, PlatformError, PlatformInfo,
     PlatformResult, PointerFeed, SelectionReader, Surface, Tray,
 };
-pub use theme::{DEFAULT_INNER_RADIUS, DEFAULT_RING_RADIUS, THEME_SECTIONS, ThemeConfig};
+pub use theme::{
+    BAND_APART, DEFAULT_INNER_RADIUS, DEFAULT_RING_RADIUS, THEME_SECTIONS, ThemeConfig,
+};
 pub use time::{Clock, Stamp};
 pub use value::Value;
 pub use view::{

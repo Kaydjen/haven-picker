@@ -218,8 +218,8 @@ impl State {
         self.m.field_below &= self.m.field_shown;
         self.m.forced_scope = None;
         self.show_cursor(false);
-        if let Some(centre) = self.m.levels.last().map(|l| l.centre) {
-            self.m.p = centre;
+        if let Some(rest) = self.m.levels.last().map(|l| l.centre + l.rest) {
+            self.m.p = rest;
         }
         self.m.hot = None;
         self.m.latch = false;
@@ -714,9 +714,16 @@ impl State {
             && self.m.typing_ok
             && self.m.mode == MenuMode::Sticky
             && self.m.kind == Kind::Wheel;
+        // In a tapped wheel with an open semicircle the right button goes back, so the mouse is
+        // taken whole there too.
+        let back = self.m.typing_ok
+            && self.m.mode == MenuMode::Sticky
+            && self.m.kind == Kind::Wheel
+            && self.band_open();
         // With the pointer in the hole of a shown player (or the button held on it, or not back
         // from a turn yet), the mouse is the player's.
-        let want = if self.player_shown() && (self.m.press.is_some() || self.on_record()) {
+        let want = if back || self.player_shown() && (self.m.press.is_some() || self.on_record())
+        {
             MouseHookCmd::Hub {
                 armed: self.m.typing_ok,
                 side,

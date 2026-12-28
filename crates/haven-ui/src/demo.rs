@@ -82,6 +82,7 @@ pub fn slots(n: usize, weights: &[f32], heights: &[f32]) -> Vec<SlotView> {
 
 pub fn menu(id: &str, slots: Vec<SlotView>, scale: f32) -> MenuView {
     MenuView {
+        band: false,
         id: MenuId::new(id),
         theme_rev: 1,
         slot_rev: 1,

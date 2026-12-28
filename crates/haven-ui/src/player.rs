@@ -843,6 +843,8 @@ pub(crate) struct Place<'a> {
     /// Half-size of the wheel's window.
     pub extent: i32,
     pub lit: bool,
+    /// A folder is open around the wheel: the record stays, the plate does not.
+    pub pale: bool,
     pub hub_alpha: u8,
     pub now_ms: u64,
     pub stamp: Stamp,
@@ -958,7 +960,7 @@ impl PlayerLayer {
             self.art_rev = self.art_rev.wrapping_add(1);
         }
 
-        let plate = step.plate.and_then(|k| {
+        let plate = step.plate.filter(|_| !at.pale).and_then(|k| {
             let src = PlateSource {
                 key: k,
                 track: Arc::clone(&view.track),

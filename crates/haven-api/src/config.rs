@@ -94,6 +94,8 @@ pub struct Tuning {
     pub tap_ms: u32,
     pub move_threshold: f32,
     pub settle_ms: u32,
+    /// A folder's items appear as a semicircle around the open wheel instead of a new wheel.
+    pub semicircle_folders: bool,
     pub flash_ms: u32,
     pub max_open_ms: u32,
     pub pointer_source: PointerSource,
@@ -123,6 +125,7 @@ impl Default for Tuning {
             tap_ms: 250,
             move_threshold: 6.0,
             settle_ms: 80,
+            semicircle_folders: false,
             flash_ms: 110,
             max_open_ms: 120_000,
             pointer_source: PointerSource::Auto,

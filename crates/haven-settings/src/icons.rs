@@ -5,6 +5,7 @@ use crate::view::{Item, ItemKind};
 
 const TARGET: &str = "M12 4 A8 8 0 1 0 12 20 A8 8 0 1 0 12 4 M12 10 A2 2 0 1 0 12 14 A2 2 0 1 0 12 10";
 const START: &str = "M9 8 A4 4 0 1 0 9 16 A4 4 0 1 0 9 8 M13 12 L21 12 M18 9 L21 12 L18 15";
+const FOLDER_ARC: &str = "M12 10 A4 4 0 1 0 12 18 A4 4 0 1 0 12 10 M3 14 A9 9 0 0 1 21 14";
 const SPEED: &str = "M4.7 17 A8.5 8.5 0 1 1 19.3 17 M12 13 L15.5 8.5";
 const PAUSE: &str = "M9 6 L9 18 M15 6 L15 18";
 const CLOCK: &str = "M12 4 A8 8 0 1 0 12 20 A8 8 0 1 0 12 4 M12 8 L12 12 L15 14";
@@ -134,6 +135,7 @@ fn row(item: &Item) -> &'static str {
         ("tuning", "pointer_speed" | "raw_scale") => SPEED,
         ("tuning", "settle_ms" | "pause_in_fullscreen") | ("apps", "fullscreen") => PAUSE,
         ("tuning", "play_mode") => POWER,
+        ("tuning", "semicircle_folders") => FOLDER_ARC,
         ("play-line", _) => COPY,
         ("exceptions" | "exception", _) => PROGRAM,
         ("tuning", "tap_ms") => TAP,

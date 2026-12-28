@@ -85,6 +85,10 @@ pub struct MenuView {
     /// The centre may show the music player: the window needs room for its plate.
     #[serde(default)]
     pub player: bool,
+    /// A folder shown as a semicircle around the wheel behind it: no disc and no hub. Its
+    /// radii are `inner` and `outer`.
+    #[serde(default)]
+    pub band: bool,
 }
 
 /// A parent wheel kept as a faded trail behind the active one.

@@ -294,6 +294,17 @@ fn submenu_depth_and_size_are_checked() {
 }
 
 #[test]
+fn semicircle_folders_defaults_off_and_can_be_turned_on() {
+    let (cfg, _) = ok("");
+    assert!(!cfg.tuning.semicircle_folders);
+    let (cfg, issues) = ok("[tuning]\nsemicircle_folders = true\n");
+    assert!(cfg.tuning.semicircle_folders);
+    assert!(issues.is_empty(), "{issues:?}");
+    let issues = rejected("[tuning]\nsemicircle_folders = \"on\"\n");
+    assert_eq!(issues[0].kind, IssueKind::Type);
+}
+
+#[test]
 fn out_of_range_tuning_falls_back_with_a_warning() {
     let (cfg, issues) = ok("[tuning]\ndead_zone = 900\ntap_ms = 0\nsettle_ms = 5\n");
     assert_eq!(cfg.tuning.dead_zone, 25.0);

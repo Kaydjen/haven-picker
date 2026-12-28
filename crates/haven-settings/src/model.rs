@@ -138,9 +138,15 @@ pub const BEHAVIOUR: &[Group] = &[
             number(
                 "settle_ms",
                 "Pause in a new wheel",
-                "When a smaller wheel opens, nothing can start for this long, so the item under your hand is not started by mistake.",
+                "When a folder opens, nothing in it can start for this long, so the item under your hand is not started by mistake.",
                 80.0,
                 whole(0.0, 1000.0, 0.0, 400.0, 10.0, "ms"),
+            ),
+            set(
+                "semicircle_folders",
+                "Semicircle folders",
+                "On: a folder's items appear as a semicircle around the wheel you already have. Off: a folder opens as a new wheel where your hand is.",
+                Kind::Switch(false),
             ),
         ],
     },

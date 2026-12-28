@@ -125,7 +125,16 @@
 #   A short pause after a smaller wheel opens (or you step back to the bigger one):
 #   for this long the pointer cannot start anything, so the item under your hand is not
 #   started by mistake. Range 0 to 1000 ms. 0 = no pause. Raise it if you start items
-#   of the new wheel by accident.
+#   of the new wheel by accident. With semicircle_folders on, it is the pause after a
+#   folder opens or closes.
+
+# semicircle_folders = false
+#   true = a folder's items appear as a semicircle around the wheel you already have.
+#   Move out into it to start an item; move back inside the wheel, or click the right
+#   button after a quick press, to close the folder. Near the edge of the screen the
+#   wheel moves over to make room. While a folder is open, the middle button and the
+#   scroll wheel do not reach the window under the menu.
+#   false = a folder opens as a new wheel where your hand is.
 
 # flash_ms = 110
 #   After an item is chosen it blinks briefly before the menu closes. This is how long

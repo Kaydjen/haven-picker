@@ -5,10 +5,12 @@
 //! fontdue, icon by resvg or the png decoder); a frame is only a blit of those layers into the
 //! platform's premultiplied BGRA buffer, limited to the rectangle that changed.
 
+use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
 use haven_api::{
-    DimKind, DynView, MenuView, PixelBuffer, Point, Rect, SlotView, Stamp, View, ViewMode,
+    BAND_APART, DimKind, DynView, MenuView, PixelBuffer, Point, Rect, SlotView, Stamp, View,
+    ViewMode,
 };
 use tiny_skia::{
     FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Stroke, StrokeDash,
@@ -207,18 +209,25 @@ fn shadow_profile(e: f32, spread: f32) -> f32 {
     }
 }
 
-/// Fills `pm` (centre at `(rr, rr + down)` for the disc of radius `body_r`) with a smooth
-/// premultiplied shadow of peak alpha `peak`.
-fn paint_shadow(pm: &mut Pixmap, rr: i32, down: f32, body_r: f32, spread: f32, colour: Rgba, peak: f32) {
+/// Fills `pm` with a smooth premultiplied shadow of peak alpha `peak` under a body whose
+/// centre is at `(cx, cy)` of the pixmap. `outside` says how far a point (relative to that
+/// centre) is outside the body; zero or less is inside.
+fn paint_shadow(
+    pm: &mut Pixmap,
+    (cx, cy): (f32, f32),
+    spread: f32,
+    colour: Rgba,
+    peak: f32,
+    outside: impl Fn(f32, f32) -> f32,
+) {
     let w = pm.width() as usize;
-    let (cx, cy) = (rr as f32, rr as f32 + down);
     let peak = peak.clamp(0.0, 1.0) * 255.0;
     let rgb = [colour.r, colour.g, colour.b].map(f32::from);
     for (y, row) in pm.data_mut().chunks_exact_mut(w * 4).enumerate() {
         let dy = y as f32 + 0.5 - cy;
         for (x, px) in row.chunks_exact_mut(4).enumerate() {
             let dx = x as f32 + 0.5 - cx;
-            let e = (dx * dx + dy * dy).sqrt() - body_r;
+            let e = outside(dx, dy);
             if e >= spread {
                 continue;
             }
@@ -235,6 +244,31 @@ fn paint_shadow(pm: &mut Pixmap, rr: i32, down: f32, body_r: f32, spread: f32, c
             px[3] = a8 as u8;
         }
     }
+}
+
+/// How far the point `(x, y)` is outside the half ring between `r_in` and `r_out` whose middle
+/// points along the unit vector `m`.
+fn outside_half_ring((x, y): (f32, f32), m: (f32, f32), r_in: f32, r_out: f32) -> f32 {
+    let along = x * m.0 + y * m.1;
+    let across = (y * m.0 - x * m.1).abs();
+    if along >= 0.0 {
+        let r = x.hypot(y);
+        (r_in - r).max(r - r_out)
+    } else {
+        // nearest to one of the two straight ends
+        along.hypot((r_in - across).max(across - r_out).max(0.0))
+    }
+}
+
+/// Strength of the names and marks of a wheel that stays readable behind a semicircle.
+const QUIET: f32 = 0.4;
+
+/// The view of a parent wheel behind a semicircle: the same content under its own cache
+/// identity, built pale by [`build_quiet_layers`].
+pub fn quiet_view(menu: &MenuView) -> MenuView {
+    let mut m = menu.clone();
+    m.slot_rev ^= 0x7175_6965 << 32;
+    m
 }
 
 /// The view of a parent wheel kept as trail: no labels, icons or quick keys, so the nested
@@ -267,6 +301,10 @@ struct Ctx<'a> {
     theme: &'a Theme,
     s: f32,
     fonts: &'a Fonts,
+    /// The cells are those of a semicircle.
+    band: bool,
+    /// A wheel behind a semicircle: resting cells are pale, the hot look is lit but not lifted.
+    quiet: bool,
 }
 
 struct SlotContent {
@@ -289,12 +327,19 @@ fn draw_slot(
     look: Look,
     lb: &LayerBox,
 ) -> Pixmap {
-    let Ctx { theme: t, s, fonts } = ctx;
-    let s = *s;
+    let Ctx {
+        theme: t,
+        s,
+        fonts,
+        band,
+        quiet,
+    } = ctx;
+    let (s, band, quiet) = (*s, *band, *quiet);
     let (origin, size) = (lb.origin, lb.size);
     let mut pm = Pixmap::new(size.0, size.1).expect("layer size is non-zero");
     let ts = Transform::from_translate(-(origin.0 as f32), -(origin.1 as f32));
     let hot = look == Look::Hot;
+    let strength = if quiet && !hot { QUIET } else { 1.0 };
     let r_out = g.r_out * s;
     let r_in = g.r_in * s;
     let gap = t.gap * s;
@@ -304,7 +349,7 @@ fn draw_slot(
 
     // The lifted cell: a short soft shadow under it, baked here so lifting is only a move. The
     // resting wheel has one shadow for the whole ring (in the ring layer), not one per sector.
-    if hot && dim.is_none() {
+    if hot && dim.is_none() && !quiet {
         let shift = Transform::from_translate(-(origin.0 as f32), -(origin.1 as f32) + 3.0 * s);
         for k in 1..=2 {
             let w = 2.0 * 2.0 * s * k as f32;
@@ -364,7 +409,7 @@ fn draw_slot(
     } else {
         base_col.with_alpha_f(0.8)
     }
-    .with_alpha_f(dimf);
+    .with_alpha_f(dimf * strength);
     let px = t.label_font_size * s;
     let span = (g.a1 - g.a0).min(180.0);
     let chord = 2.0 * r_c * (span.to_radians() / 2.0).sin() - gap - 8.0 * s;
@@ -374,8 +419,9 @@ fn draw_slot(
     // depth x chord box turned by `mid`.
     let (sin, cos) = (mid.to_radians().sin().abs(), mid.to_radians().cos().abs());
     let across = |len: f32, part: f32| if part > 1e-3 { len / part } else { f32::INFINITY };
-    // Keep clear of the hub dot at the inner edge and of the outer arc.
-    let max_w = across((r_n - r_in) - 24.0 * s, sin)
+    // Keep clear of the hub dot at the inner edge and of the outer arc; a semicircle has no hub.
+    let room = if band { 12.0 } else { 24.0 };
+    let max_w = across((r_n - r_in) - room * s, sin)
         .min(across(chord, cos))
         .clamp(24.0 * s, 130.0 * s);
     let line_h = px * 1.15;
@@ -400,8 +446,8 @@ fn draw_slot(
         let mut ic = ic.clone();
         if t.icon_style == IconStyle::Mono {
             icons::tint(&mut ic, col);
-        } else if dimf < 1.0 {
-            icons::fade(&mut ic, dimf);
+        } else if dimf * strength < 1.0 {
+            icons::fade(&mut ic, dimf * strength);
         }
         let x = (cx - ic.width() as f32 / 2.0 - ox).round() as i32;
         let yy = (y - oy).round() as i32;
@@ -433,7 +479,7 @@ fn draw_slot(
         if let Some(p) = pb.finish() {
             pm.stroke_path(
                 &p,
-                &paint(t.fg_dim),
+                &paint(t.fg_dim.with_alpha_f(strength)),
                 &Stroke {
                     width: 1.5 * s,
                     line_cap: LineCap::Round,
@@ -455,7 +501,7 @@ fn draw_slot(
             if let Some(p) = pb.finish() {
                 pm.stroke_path(
                     &p,
-                    &paint(t.fg_dim.with_alpha_f(0.8)),
+                    &paint(t.fg_dim.with_alpha_f(0.8 * strength)),
                     &Stroke {
                         width: 1.6 * s,
                         dash: StrokeDash::new(vec![4.0 * s, 4.0 * s], 0.0),
@@ -469,7 +515,8 @@ fn draw_slot(
         Some(DimKind::Failed) => {
             let (x, y) = pt(rim - 7.0 * s, mid);
             if let Some(p) = PathBuilder::from_circle(x, y, 2.6 * s) {
-                pm.fill_path(&p, &paint(t.danger), FillRule::Winding, ts, None);
+                let c = t.danger.with_alpha_f(strength);
+                pm.fill_path(&p, &paint(c), FillRule::Winding, ts, None);
             }
         }
         _ => {}
@@ -491,12 +538,108 @@ fn centred_pixmap(side: i32) -> Pixmap {
     Pixmap::new(side as u32 * 2, side as u32 * 2).expect("layer size is non-zero")
 }
 
+/// One soft drop shadow under the whole wheel: a smooth radial falloff (cosine bell on the
+/// distance from the body edge), dithered so 8-bit alpha shows no rings. Then an opaque dark
+/// base under every sector, so the gaps between sectors and the band between hub and sectors
+/// read as thin dark lines on any background.
+fn disc_base(theme: &Theme, geom: &Geom, s: f32) -> Layer {
+    let ring_r = ring_radius(geom, theme.lift_px) * s;
+    let spread = theme.shadow_radius * 2.0 * s;
+    let down = 8.0 * s;
+    let rr = (ring_r + spread + down + 3.0 * s).ceil() as i32;
+    let mut pm = centred_pixmap(rr);
+    if theme.shadow_alpha > 0.0 {
+        let body_r = (body_radius(geom) * s).max(1.0);
+        let at = (rr as f32, rr as f32 + down);
+        paint_shadow(&mut pm, at, spread, theme.shadow, theme.shadow_alpha * 0.7, |x, y| {
+            (x * x + y * y).sqrt() - body_r
+        });
+    }
+    let base = theme.hub.with_alpha_f(theme.fill_alpha);
+    for g in &geom.slots {
+        // a hair wider than the sector so neighbours overlap and no anti-aliased seam shows
+        let r_in = (1.0 * s).max(1.0);
+        if let Some((p, rule)) = sector_path(g.a0 - 0.4, g.a1 + 0.4, r_in, g.r_out * s, 0.0) {
+            pm.fill_path(
+                &p,
+                &paint(base),
+                rule,
+                Transform::from_translate(rr as f32, rr as f32),
+                None,
+            );
+        }
+    }
+    Layer::from_pixmap(&pm, -rr, -rr)
+}
+
+/// Shadow and dark base of a semicircle, only as large as its shape. The base also fills the
+/// line towards the wheel behind it, so nothing shines through there.
+fn band_base(theme: &Theme, geom: &Geom, s: f32) -> Layer {
+    let (Some(first), Some(last)) = (geom.slots.first(), geom.slots.last()) else {
+        return Layer::new(0, 0, 0, 0, Vec::new());
+    };
+    let (lo, hi) = (first.a0, last.a1);
+    let r_in = (geom.inner - BAND_APART - 1.0).max(1.0) * s;
+    let r_out = body_radius(geom) * s;
+    let spread = theme.shadow_radius * 2.0 * s;
+    let down = 8.0 * s;
+    let Some((shape, _)) = sector_path(lo, hi, r_in, r_out, 0.0) else {
+        return Layer::new(0, 0, 0, 0, Vec::new());
+    };
+    let b = bounds_of(&shape, spread + down + 3.0 * s);
+    let mut pm = Pixmap::new((b.x1 - b.x0) as u32, (b.y1 - b.y0) as u32)
+        .expect("layer size is non-zero");
+    let (cx, cy) = (-b.x0 as f32, -b.y0 as f32);
+    if theme.shadow_alpha > 0.0 {
+        let middle = pt(1.0, f32::midpoint(lo, hi));
+        paint_shadow(
+            &mut pm,
+            (cx, cy + down),
+            spread,
+            theme.shadow,
+            theme.shadow_alpha * 0.7,
+            |x, y| outside_half_ring((x, y), middle, r_in, r_out),
+        );
+    }
+    let base = paint(theme.hub.with_alpha_f(theme.fill_alpha));
+    let n = geom.slots.len();
+    for (i, g) in geom.slots.iter().enumerate() {
+        // as on the wheel, but the two ends of the semicircle stay straight
+        let a0 = if i == 0 { g.a0 } else { g.a0 - 0.4 };
+        let a1 = if i + 1 == n { g.a1 } else { g.a1 + 0.4 };
+        if let Some((p, rule)) = sector_path(a0, a1, r_in, g.r_out * s, 0.0) {
+            pm.fill_path(&p, &base, rule, Transform::from_translate(cx, cy), None);
+        }
+    }
+    Layer::from_pixmap(&pm, b.x0, b.y0)
+}
+
 /// Builds every layer of a menu at `scale`.
 pub fn build_layers(
     menu: &MenuView,
     scale: f32,
     fonts: &Fonts,
     icon_src: &dyn IconSource,
+) -> WheelLayers {
+    build(menu, scale, fonts, icon_src, false)
+}
+
+/// The layers of a wheel that stays readable behind a semicircle, see [`quiet_view`].
+pub fn build_quiet_layers(
+    menu: &MenuView,
+    scale: f32,
+    fonts: &Fonts,
+    icon_src: &dyn IconSource,
+) -> WheelLayers {
+    build(menu, scale, fonts, icon_src, true)
+}
+
+fn build(
+    menu: &MenuView,
+    scale: f32,
+    fonts: &Fonts,
+    icon_src: &dyn IconSource,
+    quiet: bool,
 ) -> WheelLayers {
     let theme = Theme::resolve(&menu.theme);
     let geom = geometry(menu, &theme);
@@ -505,6 +648,8 @@ pub fn build_layers(
         theme: &theme,
         s,
         fonts,
+        band: menu.band,
+        quiet,
     };
     let icon_px = (theme.icon_size * s).round().max(1.0) as u32;
     let pad = (theme.shadow_radius + theme.border_width + 3.0) * s + 3.0;
@@ -556,44 +701,27 @@ pub fn build_layers(
         });
     }
 
-    // One soft drop shadow under the whole wheel: a smooth radial falloff (cosine bell on the
-    // distance from the body edge), dithered so 8-bit alpha shows no rings. Then an opaque dark
-    // base under every sector, so the gaps between sectors and the band between hub and sectors
-    // read as thin dark lines on any background.
-    let ring_r = ring_radius(&geom, theme.lift_px) * s;
-    let spread = theme.shadow_radius * 2.0 * s;
-    let down = 8.0 * s;
-    let rr = (ring_r + spread + down + 3.0 * s).ceil() as i32;
-    let mut pm = centred_pixmap(rr);
-    if theme.shadow_alpha > 0.0 {
-        let body_r = (body_radius(&geom) * s).max(1.0);
-        paint_shadow(&mut pm, rr, down, body_r, spread, theme.shadow, theme.shadow_alpha * 0.7);
-    }
-    let base = theme.hub.with_alpha_f(theme.fill_alpha);
-    for g in &geom.slots {
-        // a hair wider than the sector so neighbours overlap and no anti-aliased seam shows
-        let r_in = (1.0 * s).max(1.0);
-        if let Some((p, rule)) = sector_path(g.a0 - 0.4, g.a1 + 0.4, r_in, g.r_out * s, 0.0) {
-            pm.fill_path(
-                &p,
-                &paint(base),
-                rule,
-                Transform::from_translate(rr as f32, rr as f32),
-                None,
-            );
-        }
-    }
-    let ring = Layer::from_pixmap(&pm, -rr, -rr);
+    let ring = if menu.band {
+        band_base(&theme, &geom, s)
+    } else {
+        disc_base(&theme, &geom, s)
+    };
     bytes += ring.bytes();
-    extent = extent.max(rr);
+    let r = ring.rect();
+    extent = extent.max(-r.x0).max(-r.y0).max(r.x1).max(r.y1);
 
-    let hr = (theme.centre_radius * s + 3.0 * s).ceil() as i32;
-    let mut pm = centred_pixmap(hr);
-    let tr = Transform::from_translate(hr as f32, hr as f32);
-    if let Some(p) = disc(theme.centre_radius * s) {
-        pm.fill_path(&p, &paint(theme.hub), FillRule::Winding, tr, None);
-    }
-    let hub = Layer::from_pixmap(&pm, -hr, -hr);
+    // A semicircle has no hub: the one of the wheel behind it stays in view.
+    let hub = if menu.band {
+        Layer::new(0, 0, 0, 0, Vec::new())
+    } else {
+        let hr = (theme.centre_radius * s + 3.0 * s).ceil() as i32;
+        let mut pm = centred_pixmap(hr);
+        let tr = Transform::from_translate(hr as f32, hr as f32);
+        if let Some(p) = disc(theme.centre_radius * s) {
+            pm.fill_path(&p, &paint(theme.hub), FillRule::Winding, tr, None);
+        }
+        Layer::from_pixmap(&pm, -hr, -hr)
+    };
     bytes += hub.bytes();
 
     let dr = (6.5 * s).ceil() as i32 + 2;
@@ -771,6 +899,8 @@ pub struct Vis {
     pub hub: u8,
     /// Dot offset from the wheel centre and its alpha; `None` = hidden.
     pub dot: Option<(i32, i32, u8)>,
+    /// A slot drawn in its hot look where it rests: the opened folder behind a semicircle.
+    pub lit: Option<usize>,
 }
 
 fn q8(v: f32) -> u8 {
@@ -803,6 +933,7 @@ pub fn visual(layers: &WheelLayers, anim: &AnimFrame, dot: Option<(f32, f32)>) -
         slots,
         hub,
         dot: dot.map(|(x, y)| (x.round() as i32, y.round() as i32, hub)),
+        lit: None,
     }
 }
 
@@ -838,6 +969,13 @@ pub fn diff_rect(layers: &WheelLayers, old: &Vis, new: &Vis) -> IRect {
         r = r
             .union(hub_rect(layers, old.hub))
             .union(hub_rect(layers, new.hub));
+    }
+    if old.lit != new.lit {
+        for i in [old.lit, new.lit].into_iter().flatten() {
+            if let Some(l) = layers.slots.get(i) {
+                r = r.union(l.bounds);
+            }
+        }
     }
     if old.dot != new.dot {
         for d in [old.dot, new.dot].into_iter().flatten() {
@@ -995,7 +1133,7 @@ fn compose(
     vis: &Vis,
     centre: (i32, i32),
     clip: IRect,
-    player: &PlayerLayer,
+    player: Option<&PlayerLayer>,
 ) {
     let (cx, cy) = centre;
     let clip_abs = clip.translate(cx, cy);
@@ -1005,9 +1143,10 @@ fn compose(
         v.alpha != 0 && !slot_rect(l, *v).translate(cx, cy).intersect(clip_abs).is_empty()
     };
     // resting cells first, lifted ones on top of their neighbours
-    for (l, v) in layers.slots.iter().zip(&vis.slots) {
+    for (i, (l, v)) in layers.slots.iter().zip(&vis.slots).enumerate() {
         if v.hot == 0 && touches(l, v) {
-            blit(dst, &l.normal, cx, cy, v.alpha, clip_abs);
+            let look = if vis.lit == Some(i) { &l.hot } else { &l.normal };
+            blit(dst, look, cx, cy, v.alpha, clip_abs);
         }
     }
     for (i, (l, v)) in layers.slots.iter().zip(&vis.slots).enumerate() {
@@ -1037,9 +1176,11 @@ fn compose(
         }
     }
     blit(dst, &layers.hub, cx, cy, vis.hub, clip_abs);
-    player.paint(dst, centre, clip_abs);
+    if let Some(p) = player {
+        p.paint(dst, centre, clip_abs);
+    }
     if let Some(d) = vis.dot {
-        let dot = player.dot().unwrap_or(&layers.dot);
+        let dot = player.and_then(PlayerLayer::dot).unwrap_or(&layers.dot);
         blit(dst, dot, cx + d.0, cy + d.1, d.2, clip_abs);
     }
 }
@@ -1058,9 +1199,36 @@ pub fn scale_snapshot(
     sc: f32,
     half: i32,
 ) -> IRect {
+    let square = IRect::new(centre.0 - half, centre.1 - half, centre.0 + half, centre.1 + half);
+    scale_area(dst, snap, centre, sc, square)
+}
+
+/// The part of the buffer an opening semicircle can cover, relative to the centre: what it was
+/// drawn on, plus the same drawn `from` times as large, where the animation starts.
+fn band_reach(layers: &WheelLayers, vis: &Vis, from: f32) -> IRect {
+    let ring = &layers.ring;
+    let full = layers.slots.iter().zip(&vis.slots).fold(
+        IRect::new(ring.x, ring.y, ring.x + ring.w as i32, ring.y + ring.h as i32),
+        |r, (l, v)| r.union(slot_rect(l, *v)),
+    );
+    let near = |v: i32| (v as f32 * from).floor() as i32;
+    let far = |v: i32| (v as f32 * from).ceil() as i32;
+    let small = IRect::new(near(full.x0), near(full.y0), far(full.x1), far(full.y1));
+    let both = full.union(small);
+    // the bilinear filter reaches one source pixel further
+    IRect::new(both.x0 - 2, both.y0 - 2, both.x1 + 2, both.y1 + 2)
+}
+
+/// [`scale_snapshot`] for the pixels of `area` only; the rest of the buffer is not touched.
+fn scale_area(
+    dst: &mut PixelBuffer<'_>,
+    snap: &[u8],
+    centre: (i32, i32),
+    sc: f32,
+    area: IRect,
+) -> IRect {
     let (w, h) = (dst.width as i32, dst.height as i32);
-    let area = IRect::new(centre.0 - half, centre.1 - half, centre.0 + half, centre.1 + half)
-        .intersect(IRect::new(0, 0, w, h));
+    let area = area.intersect(IRect::new(0, 0, w, h));
     if area.is_empty() || sc <= 0.0 {
         return area;
     }
@@ -1163,6 +1331,8 @@ pub struct WheelRenderer {
     cache: LayerCache,
     levels: Vec<Level>,
     pending_trail: Vec<Arc<MenuView>>,
+    /// The wanted trail looks that are the pale ones: [`Self::prepare`] builds them that way.
+    quiet: HashSet<CacheKey>,
     reduce_motion: bool,
     flash_ms: u32,
     /// The music player in the centre of the root wheel.
@@ -1179,6 +1349,7 @@ impl WheelRenderer {
             cache: LayerCache::new(DEFAULT_CAP_BYTES),
             levels: Vec::new(),
             pending_trail: Vec::new(),
+            quiet: HashSet::new(),
             reduce_motion: false,
             flash_ms: 110,
             player: PlayerLayer::default(),
@@ -1237,8 +1408,14 @@ impl WheelRenderer {
     pub fn prepare(&mut self, menu: &MenuView) -> Arc<WheelLayers> {
         let key = CacheKey::new(&menu.id, menu.scale, menu.theme_rev, menu.slot_rev);
         let (fonts, icons) = (&*self.fonts, &*self.icons);
-        self.cache
-            .get_or_build(&key, || build_layers(menu, menu.scale, fonts, icons))
+        let quiet = self.quiet.contains(&key);
+        self.cache.get_or_build(&key, || {
+            if quiet {
+                build_quiet_layers(menu, menu.scale, fonts, icons)
+            } else {
+                build_layers(menu, menu.scale, fonts, icons)
+            }
+        })
     }
 
     /// Half-size of the window the menu needs, physical pixels.
@@ -1267,6 +1444,8 @@ impl WheelRenderer {
 
     /// Frame of the wheel at `level`: the active one animates, parents (`level < trail.len()`)
     /// are drawn at rest with their chosen slot hot, and `alpha` says how faded their window is.
+    /// Behind a semicircle a parent is not faded: it is pale, its chosen slot is lit, and it
+    /// goes away together with the active level.
     pub fn frame_level(
         &mut self,
         view: &View,
@@ -1292,7 +1471,8 @@ impl WheelRenderer {
             std::cmp::Ordering::Equal => (view.menu.clone(), None),
             std::cmp::Ordering::Greater => (None, None),
         };
-        let alpha = trail_alpha(active.saturating_sub(level));
+        let quiet = level < active && view.menu.as_ref().is_some_and(|m| m.band);
+        let alpha = trail_alpha(if quiet { 0 } else { active.saturating_sub(level) });
         let full = IRect::new(0, 0, buf.width as i32, buf.height as i32);
         let closed = dynv.mode == ViewMode::Closed;
         let Some(menu) = menu.filter(|_| !closed) else {
@@ -1314,15 +1494,18 @@ impl WheelRenderer {
             };
         };
 
-        // A parent behind a nested wheel is drawn without labels. Its look is built on first
-        // need, not ahead (it would double the memory of every menu with submenus); until it
-        // exists the parent keeps its normal look.
+        // A parent behind a nested wheel is drawn without labels, one behind a semicircle pale.
+        // Its look is built on first need, not ahead (it would double the memory of every menu
+        // with submenus); until it exists the parent keeps its normal look.
         let menu = if level < active {
-            let tv = Arc::new(trail_view(&menu));
+            let tv = Arc::new(if quiet { quiet_view(&menu) } else { trail_view(&menu) });
             let key = CacheKey::new(&tv.id, tv.scale, tv.theme_rev, tv.slot_rev);
             if self.cache.contains(&key) {
                 tv
             } else {
+                if quiet {
+                    self.quiet.insert(key);
+                }
                 if !self.pending_trail.iter().any(|p| p.slot_rev == tv.slot_rev && p.id == tv.id) {
                     self.pending_trail.push(tv);
                 }
@@ -1335,7 +1518,22 @@ impl WheelRenderer {
         let key = CacheKey::new(&menu.id, menu.scale, menu.theme_rev, menu.slot_rev);
         let lvl = &mut self.levels[level];
         let n = menu.slots.len();
-        let (anim, dot) = if let Some(chosen) = chosen {
+        let (anim, dot) = if quiet {
+            // It fades for the search and at closing as the active level does; what that one
+            // lights or flashes is not taken over.
+            if dynv.mode != ViewMode::Closing {
+                lvl.anim.settle(n, None, now_ms);
+            }
+            let calm = DynView {
+                hot: None,
+                flash: None,
+                ..dynv.clone()
+            };
+            let a = lvl
+                .anim
+                .update(&calm, n, &layers.theme, self.reduce_motion, now_ms);
+            (a, None)
+        } else if let Some(chosen) = chosen {
             lvl.anim.settle(n, Some(chosen), now_ms);
             (AnimFrame::rest(n, Some(chosen)), None)
         } else {
@@ -1353,7 +1551,8 @@ impl WheelRenderer {
                 show_dot.then(|| (v.dx * layers.scale * k, v.dy * layers.scale * k)),
             )
         };
-        let vis = visual(&layers, &anim, dot);
+        let mut vis = visual(&layers, &anim, dot);
+        vis.lit = chosen.filter(|_| quiet);
         let centre = (buf.width as i32 / 2, buf.height as i32 / 2);
         let redraw_all = lvl.vis.is_none()
             || lvl.key.as_ref() != Some(&key)
@@ -1364,7 +1563,9 @@ impl WheelRenderer {
         let opening = chosen.is_none() && anim.open < 1.0;
         // The player belongs to the centre of the root wheel, held open or not.
         let player = if level == 0 {
-            let shown = active == 0 && matches!(dynv.mode, ViewMode::Hold | ViewMode::Sticky);
+            // With a semicircle open it stays in view, pale.
+            let shown = (active == 0 || quiet)
+                && matches!(dynv.mode, ViewMode::Hold | ViewMode::Sticky);
             match dynv.player.as_ref().filter(|_| shown) {
                 Some(view) => {
                     if redraw_all {
@@ -1380,8 +1581,9 @@ impl WheelRenderer {
                         centre_y: dynv.centre.y,
                         work_bottom: dynv.monitor.as_ref().map(|m| m.work_area.bottom()),
                         extent: extent_px(&menu, &layers.theme, layers.scale),
-                        lit: dynv.hot.is_some(),
-                        hub_alpha: vis.hub,
+                        lit: !quiet && dynv.hot.is_some(),
+                        pale: quiet,
+                        hub_alpha: if quiet { q8(anim.hub_alpha * QUIET) } else { vis.hub },
                         now_ms,
                         stamp: self.stamp,
                         reduce_motion: self.reduce_motion,
@@ -1405,7 +1607,7 @@ impl WheelRenderer {
                     &vis,
                     centre,
                     full.translate(-centre.0, -centre.1),
-                    &self.player,
+                    (level == 0).then_some(&self.player),
                 );
                 if level == 0 {
                     self.player.painted();
@@ -1421,8 +1623,15 @@ impl WheelRenderer {
             }
             let sc = open_scale_at(layers.theme.open_scale, anim.open);
             if sc < 0.999 {
-                let half = layers.extent + 2;
-                let scaled = scale_snapshot(buf, &lvl.snap, centre, sc, half);
+                // Half of a semicircle's square is empty: only its own part is scaled.
+                let scaled = match lvl.vis.as_ref().filter(|_| menu.band) {
+                    Some(drawn) => {
+                        let reach = band_reach(&layers, drawn, layers.theme.open_scale);
+                        let area = reach.translate(centre.0, centre.1);
+                        scale_area(buf, &lvl.snap, centre, sc, area)
+                    }
+                    None => scale_snapshot(buf, &lvl.snap, centre, sc, layers.extent + 2),
+                };
                 // A buffer composed just now goes out whole: the window may be wider than the
                 // square that is scaled.
                 dirty = Some(dirty.unwrap_or(scaled));
@@ -1451,7 +1660,8 @@ impl WheelRenderer {
         };
         dirty = if restored { Some(full) } else { d };
         if d.is_some() {
-            compose(buf, &layers, &vis, centre, clip, &self.player);
+            let player = (level == 0).then_some(&self.player);
+            compose(buf, &layers, &vis, centre, clip, player);
         }
         if level == 0 {
             self.player.painted();
@@ -1491,6 +1701,52 @@ mod tests {
         (0..n)
             .map(|i| slot(i, start + w * i as f32, start + w * (i + 1) as f32))
             .collect()
+    }
+
+    fn square(side: u32, data: &mut [u8]) -> PixelBuffer<'_> {
+        PixelBuffer {
+            width: side,
+            height: side,
+            stride: side as usize * 4,
+            data,
+        }
+    }
+
+    #[test]
+    fn an_opening_semicircle_scales_all_of_its_picture() {
+        let fonts = crate::demo::load_fonts().expect("fonts");
+        // up, to the side and down
+        for middle in [0.0f32, 90.0, 180.0] {
+            let slots = (0..6)
+                .map(|i| {
+                    let a = (middle - 90.0 + 30.0 * i as f32).rem_euclid(360.0);
+                    slot(i, a, a + 30.0)
+                })
+                .collect();
+            let menu = MenuView {
+                band: true,
+                inner: Some(175.0),
+                outer: Some(285.0),
+                ..test_menu(slots)
+            };
+            let layers = build_layers(&menu, 1.5, &fonts, &crate::NoIcons);
+            let vis = visual(&layers, &AnimFrame::rest(6, Some(2)), None);
+            let half = layers.extent + 2;
+            let side = half as u32 * 2;
+            let buffer = || vec![0u8; (side * side * 4) as usize];
+            let centre = (half, half);
+            let mut snap = buffer();
+            let full = IRect::new(-half, -half, half, half);
+            compose(&mut square(side, &mut snap), &layers, &vis, centre, full, None);
+            let from = 0.8;
+            let reach = band_reach(&layers, &vis, from).translate(half, half);
+            for sc in [from, 0.9, 0.99] {
+                let (mut whole, mut part) = (snap.clone(), snap.clone());
+                scale_snapshot(&mut square(side, &mut whole), &snap, centre, sc, half);
+                scale_area(&mut square(side, &mut part), &snap, centre, sc, reach);
+                assert!(whole == part, "middle {middle}, scale {sc}");
+            }
+        }
     }
 
     #[test]
@@ -1563,6 +1819,7 @@ mod tests {
 
     fn test_menu(slots: Vec<SlotView>) -> MenuView {
         MenuView {
+            band: false,
             id: MenuId::new("t"),
             theme_rev: 1,
             slot_rev: 1,
@@ -1718,6 +1975,7 @@ mod tests {
             slots: vec![sv, sv],
             hub: 255,
             dot: None,
+            lit: None,
         };
         assert!(diff_rect(&layers, &a, &a).is_empty());
         let mut b = a.clone();

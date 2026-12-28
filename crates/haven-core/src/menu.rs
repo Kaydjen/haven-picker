@@ -8,7 +8,7 @@ use haven_api::config::{MAX_SUBMENU_DEPTH, PointerMode, Position};
 use haven_api::{
     Builtin, ExclusiveMode, FilterMode, ForegroundInfo, FullscreenKind, HookCmd, HotkeyEdge,
     HotkeyEvent, Inject, InjectRequest, Key, KeyCode, KeyEvent, KeyName, LogLevel, MenuId, MonitorInfo,
-    MouseHookCmd, OverlayCmd, Placement, Point, PointerCmd, PointerDelta, SameHotkey, Stamp,
+    MouseHookCmd, OverlayCmd, Placement, Point, PointerCmd, PointerDelta, Rect, SameHotkey, Stamp,
     ToastKind, ToastView, TypingMode, Vector,
 };
 
@@ -49,6 +49,14 @@ fn typing_allowed(blind: bool, elevated: bool, rule: Option<&haven_api::config::
     !blind && !elevated && rule.and_then(|r| r.typing) != Some(TypingMode::Off)
 }
 
+/// A semicircle closes when the hand is this far inside the start line of what is before it
+/// (logical px), if that is nearer to the centre than its inner edge.
+const CLOSE_SLIP: f32 = 6.0;
+/// The least room between a semicircle and the edge of the screen (logical px).
+const SCREEN_MARGIN: f32 = 14.0;
+/// How far past the cells the hand can go (logical px).
+const ROOM_OUTSIDE: f32 = 10.0;
+
 /// Text of the refusal for `keys` and `text` over an elevated window (design critic UIPI).
 pub const ELEVATED_REFUSAL: &str = "cannot act on admin window";
 
@@ -61,6 +69,15 @@ pub(crate) struct Level {
     pub centre: Point,
     /// Slot of this wheel that opened the next level.
     pub chosen: Option<usize>,
+    /// Where the hand is put on this level, from the centre: the centre itself on a wheel,
+    /// the point where it opened on a semicircle.
+    pub rest: Vector,
+}
+
+impl Level {
+    fn rest_point(&self) -> Point {
+        self.centre + self.rest
+    }
 }
 
 #[derive(Debug)]
@@ -298,13 +315,17 @@ impl State {
             return;
         }
         self.m.last_input = at;
-        let hot = self.m.hot;
+        // Short of a semicircle no item is started, and the folder stays open.
+        let short = self.short_of_band();
+        let hot = self.m.hot.filter(|_| !short);
         let wheel = self.active_wheel();
         let (Some(wheel), Some(i)) = (wheel, hot) else {
             // No slot under the pointer: a short press is a tap, even if the pointer moved.
             let press_ms = at.since(self.m.pressed_at);
             if press_ms < u64::from(self.config.tuning.tap_ms) {
                 self.recentre(at);
+                self.go_sticky();
+            } else if self.band_open() {
                 self.go_sticky();
             } else {
                 let moved = self.m.moved;
@@ -347,7 +368,7 @@ impl State {
             return;
         }
         if let Some(level) = self.m.levels.last() {
-            self.m.p = level.origin;
+            self.m.p = level.rest_point();
         }
         self.m.moved = false;
         self.m.hot = None;
@@ -403,6 +424,7 @@ impl State {
             origin: centre,
             centre,
             chosen: None,
+            rest: Vector::default(),
         }];
         self.m.p = centre;
         self.m.hot = None;
@@ -515,6 +537,7 @@ impl State {
                 origin: centre,
                 centre,
                 chosen: None,
+                rest: Vector::default(),
             }],
             p: centre,
             pressed_at: at,
@@ -644,7 +667,8 @@ impl State {
         };
         // The speed applies to every source (cursor, raw and edge-rule deltas alike).
         let k = k * self.config.tuning.pointer_speed;
-        self.m.p = self.m.p + Vector::new(d.delta.dx * k, d.delta.dy * k);
+        let was = self.m.p;
+        self.m.p = was + Vector::new(d.delta.dx * k, d.delta.dy * k);
         if self.m.press.is_some() {
             // The hand is on the record: no item gets hot, wherever it goes.
             self.turn_moved();
@@ -654,10 +678,40 @@ impl State {
             self.stray(d.at);
             return;
         }
-        self.process_pointer(d.at);
+        self.keep_near();
+        self.process_pointer(d.at, was);
     }
 
-    fn process_pointer(&mut self, at: Stamp) {
+    /// With semicircle folders the hand stays at the wheel: however far the mouse ran past it,
+    /// the way back starts at once. Not with the mouse pointer in view, which would be elsewhere.
+    fn keep_near(&mut self) {
+        let t = &self.config.tuning;
+        if !t.semicircle_folders || !t.hide_cursor {
+            return;
+        }
+        let Some(level) = self.m.levels.last() else {
+            return;
+        };
+        let wheel = &level.wheel;
+        // Never short of the point where an item starts.
+        let start = (wheel.launch_radius(t.launch_at) * self.m.dpi).max(t.dead_zone * self.m.dpi);
+        let far = (wheel.reach * wheel.scale * self.m.dpi).max(start) + ROOM_OUTSIDE * self.m.dpi;
+        let v = self.m.p - level.origin;
+        if v.len() > far {
+            let k = far / v.len();
+            self.m.p = level.origin + Vector::new(v.dx * k, v.dy * k);
+        }
+    }
+
+    /// `was`: where the hand was before this movement.
+    fn process_pointer(&mut self, at: Stamp, was: Point) {
+        if at < self.m.settle_until && self.band_open() {
+            self.hold_back(was);
+        }
+        // Before anything else: the hand that went back over the inner edge closes the folder.
+        while self.over_inner_edge() {
+            self.drop_level(at);
+        }
         let t = &self.config.tuning;
         let dpi = self.m.dpi;
         let (dead, thresh) = (t.dead_zone * dpi, t.move_threshold * dpi);
@@ -665,14 +719,20 @@ impl State {
         let Some(wheel) = self.active_wheel() else {
             return;
         };
-        // The dead zone wins when it reaches past the launch point.
-        let launch = (wheel.launch_radius(launch_at) * dpi).max(dead);
+        let band = wheel.view.band;
+        // The dead zone wins when it reaches past the launch point; a semicircle has none.
+        let launch = wheel.launch_radius(launch_at) * dpi;
+        let launch = if band { launch } else { launch.max(dead) };
         let v = self.m.p - self.origin();
         let dist = v.len();
         if dist > thresh {
             self.m.moved = true;
         }
-        if dist < dead {
+        if band {
+            if dist < wheel.ring.0 * wheel.scale * dpi {
+                self.m.latch = false;
+            }
+        } else if dist < dead {
             self.m.latch = false;
             self.m.hot = None;
             return;
@@ -699,7 +759,7 @@ impl State {
         let Some(wheel) = self.active_wheel() else {
             return false;
         };
-        let Some(ResolvedAction::Submenu(child)) = wheel.slots[idx].action.clone() else {
+        let Some(ResolvedAction::Submenu(mut child)) = wheel.slots[idx].action.clone() else {
             return false;
         };
         if self.m.levels.len() >= MAX_SUBMENU_DEPTH {
@@ -710,26 +770,76 @@ impl State {
             .monitor
             .clone()
             .unwrap_or_else(|| pick_monitor(&self.monitors, None));
-        let radius = child.radius() * self.m.dpi;
-        let centre = monitor.work_area.clamp_centre(self.m.p, radius);
+        // Nothing is drawn in blind mode: the hand needs the whole circle of a new wheel.
+        if self.m.blind
+            && let Some(full) = child.full.clone()
+        {
+            child = full;
+        }
+        let band = child.view.band;
+        let dpi = self.m.dpi;
+        let radius = child.radius() * dpi;
+        let (centre, rest) = if band {
+            // The wheel stays where it is; the hand is pulled back towards its centre.
+            let origin = self.origin();
+            let v = self.m.p - origin;
+            let line = wheel.launch_radius(self.config.tuning.launch_at);
+            let far = line.min(child.ring.0 * child.scale) * dpi;
+            let k = if v.len() > f32::EPSILON {
+                far / v.len()
+            } else {
+                0.0
+            };
+            (origin, Vector::new(v.dx * k, v.dy * k))
+        } else {
+            let centre = monitor.work_area.clamp_centre(self.m.p, radius);
+            (centre, Vector::default())
+        };
         if let Some(l) = self.m.levels.last_mut() {
             l.chosen = Some(idx);
         }
-        self.m.p = centre;
+        self.m.p = centre + rest;
         self.m.levels.push(Level {
             wheel: child,
             origin: centre,
             centre,
             chosen: None,
+            rest,
         });
         self.m.hot = None;
         self.m.latch = false;
         self.m.settle_until = at.plus_ms(u64::from(self.config.tuning.settle_ms));
         let level = (self.m.levels.len() - 1) as u8;
+        // A semicircle may reach over the screen's edge: the wheel moves in before it shows.
+        let shift = if band {
+            self.shift_inside(monitor.work_area)
+        } else {
+            Vector::default()
+        };
+        if shift != Vector::default() {
+            for l in &mut self.m.levels {
+                l.origin = l.origin + shift;
+                l.centre = l.centre + shift;
+            }
+            self.m.p = self.m.p + shift;
+            let placed: Vec<Placement> = self.m.levels[..usize::from(level)]
+                .iter()
+                .zip(0..)
+                .map(|(l, level)| Placement {
+                    monitor: monitor.clone(),
+                    centre: l.centre,
+                    radius: l.wheel.radius() * dpi,
+                    level,
+                })
+                .collect();
+            for p in placed {
+                self.emit(Effect::Overlay(OverlayCmd::Place(p)));
+            }
+        }
         if !self.m.blind {
             self.emit(Effect::Overlay(OverlayCmd::Show(Placement {
                 monitor,
-                centre,
+                centre: centre + shift,
                 radius,
                 level,
             })));
@@ -737,15 +847,108 @@ impl State {
         true
     }
 
-    /// Back one level; the pointer returns to where the parent wheel measures from.
+    /// How far the open wheel has to move so that everything drawn is inside `work`; a side
+    /// with too little room gets the whole of it in its middle.
+    fn shift_inside(&self, work: Rect) -> Vector {
+        let Some(root) = self.m.levels.first() else {
+            return Vector::default();
+        };
+        let dpi = self.m.dpi;
+        let (mut min, mut max) = (Vector::default(), Vector::default());
+        for level in &self.m.levels {
+            let wheel = &level.wheel;
+            let r = wheel.reach * wheel.scale * dpi;
+            let (from, sweep) = match (wheel.view.band, wheel.spans.first(), wheel.spans.last()) {
+                (true, Some(a), Some(b)) => (a.start, b.end - a.start),
+                _ => (0.0, 360.0),
+            };
+            // An arc reaches furthest at its ends or where it passes straight up, right,
+            // down or left.
+            let straight = (0..8_u8)
+                .map(|k| f32::from(k) * 90.0)
+                .filter(|a| (a - from).rem_euclid(360.0) < sweep);
+            for angle in straight.chain([from, from + sweep]) {
+                let a = angle.to_radians();
+                let (x, y) = (r * a.sin(), -r * a.cos());
+                min = Vector::new(min.dx.min(x), min.dy.min(y));
+                max = Vector::new(max.dx.max(x), max.dy.max(y));
+            }
+        }
+        let margin = SCREEN_MARGIN * dpi;
+        let axis = |at: f32, lo: f32, hi: f32, start: f32, size: f32| {
+            if hi - lo + 2.0 * margin > size {
+                start + size / 2.0 - f32::midpoint(lo, hi)
+            } else {
+                at.clamp(start + margin - lo, start + size - margin - hi)
+            }
+        };
+        let c = root.centre;
+        Vector::new(
+            axis(c.x, min.dx, max.dx, work.x, work.w) - c.x,
+            axis(c.y, min.dy, max.dy, work.y, work.h) - c.y,
+        )
+    }
+
+    // ---- semicircles ----
+
+    /// The newest level is a semicircle around the wheel.
+    pub(crate) fn band_open(&self) -> bool {
+        self.m.levels.last().is_some_and(|l| l.wheel.view.band)
+    }
+
+    /// The hand is nearer to the centre than the open semicircle.
+    fn short_of_band(&self) -> bool {
+        let Some(level) = self.m.levels.last() else {
+            return false;
+        };
+        let wheel = &level.wheel;
+        wheel.view.band && (self.m.p - level.origin).len() < wheel.ring.0 * wheel.scale * self.m.dpi
+    }
+
+    /// The hand went back far enough to close the open semicircle.
+    fn over_inner_edge(&self) -> bool {
+        let [.., before, top] = self.m.levels.as_slice() else {
+            return false;
+        };
+        if !top.wheel.view.band {
+            return false;
+        }
+        let wheel = &before.wheel;
+        let line = wheel.launch_radius(self.config.tuning.launch_at) - CLOSE_SLIP * wheel.scale;
+        let edge = line.min(wheel.ring.0 * wheel.scale) * self.m.dpi;
+        (self.m.p - top.origin).len() < edge
+    }
+
+    /// Just after a semicircle opened the hand can turn and go back, not further out: a
+    /// movement that runs on does not start an item.
+    fn hold_back(&mut self, was: Point) {
+        let Some(level) = self.m.levels.last() else {
+            return;
+        };
+        let limit = level.rest.len().max((was - level.origin).len());
+        let v = self.m.p - level.origin;
+        if v.len() > limit {
+            let k = limit / v.len();
+            self.m.p = level.origin + Vector::new(v.dx * k, v.dy * k);
+        }
+    }
+
+    /// Back one level by a key or a button; the pointer returns to the parent's rest point.
     pub(crate) fn pop_level(&mut self, at: Stamp) {
         if self.m.levels.len() < 2 {
             return;
         }
+        self.drop_level(at);
+        if let Some(l) = self.m.levels.last() {
+            self.m.p = l.rest_point();
+        }
+    }
+
+    /// Closes the newest level and leaves the pointer where it is.
+    fn drop_level(&mut self, at: Stamp) {
         self.m.levels.pop();
         if let Some(l) = self.m.levels.last_mut() {
             l.chosen = None;
-            self.m.p = l.origin;
         }
         self.m.hot = None;
         self.m.latch = false;

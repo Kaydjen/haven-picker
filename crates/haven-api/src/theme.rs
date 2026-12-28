@@ -125,6 +125,8 @@ pub struct ThemeConfig {
 pub const DEFAULT_INNER_RADIUS: f32 = 54.0;
 /// Default outer radius of the ring in logical pixels (token `ring.outer_radius`).
 pub const DEFAULT_RING_RADIUS: f32 = 150.0;
+/// Dark line between a semicircle of a folder and the longest cell inside it, logical pixels.
+pub const BAND_APART: f32 = 6.0;
 
 impl ThemeConfig {
     /// Inner and outer radius of the ring in logical pixels at wheel scale 1: the menu's own

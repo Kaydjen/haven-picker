@@ -1007,3 +1007,28 @@ fn look_settings_are_read_and_wrong_values_fall_back() {
     assert_eq!(warnings, 3);
     assert_eq!(seek_tenths(&turn(&mut s, 90.0)), 175);
 }
+
+#[test]
+fn a_semicircle_around_the_record_leaves_the_music_alone() {
+    let mut c = config();
+    c.tuning.semicircle_folders = true;
+    let mut s = open_with(c, content("a"));
+    let folder = s.aim(90.0, 80.0);
+    assert_eq!(s.state.depth(), 1);
+    // the record stays in view, and the plugin hears of no change
+    assert_eq!(shown(&folder), Vec::<bool>::new());
+    let seen = player(&s).expect("player");
+    assert!(!seen.in_hole && !seen.can_turn);
+    s.advance(100);
+    s.aim(90.0, 60.0);
+    assert_eq!(s.state.depth(), 1);
+    assert!(!player(&s).expect("player").in_hole);
+    for input in [HubMouse::Wheel { notches: 1.0 }, HubMouse::MiddleDown, HubMouse::LeftDown] {
+        assert_eq!(sent(&mouse(&mut s, input)), Vec::<HubCommand>::new(), "{input:?}");
+    }
+    assert_eq!(sent(&s.click()), Vec::<HubCommand>::new());
+    // the right button is one folder back, and the record's again after that
+    assert_eq!(sent(&mouse(&mut s, HubMouse::RightDown)), Vec::<HubCommand>::new());
+    assert_eq!(s.state.depth(), 0);
+    assert_eq!(sent(&mouse(&mut s, HubMouse::RightDown)), [HubCommand::Right]);
+}

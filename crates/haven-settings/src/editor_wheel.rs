@@ -42,7 +42,9 @@ fn look_at(
     menu: &str,
     path: &[usize],
 ) -> Option<(MenuView, Option<PlayerLook>)> {
-    let config = haven_config::parse(text, os).ok()?.config;
+    let mut config = haven_config::parse(text, os).ok()?.config;
+    // A folder is edited as a wheel of its own, however haven shows it.
+    config.tuning.semicircle_folders = false;
     let (menus, _) = resolve_config(&config, 1);
     let mut wheel = &menus
         .iter()
@@ -335,4 +337,30 @@ fn outline(
         ..Stroke::default()
     };
     pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_editor_shows_folders_as_wheels_of_their_own() {
+        let slot = |id: &str, action: &str| {
+            format!("[[menus.main.slots]]\nid = \"{id}\"\naction = {{ {action} }}\n")
+        };
+        let open = "type = \"open\", target = \"x\"";
+        let inside: Vec<String> = (0..4)
+            .map(|i| format!("{{ id = \"b{i}\", action = {{ {open} }} }}"))
+            .collect();
+        let folder = format!("type = \"submenu\", items = [{}]", inside.join(", "));
+        let mut text = String::from("[tuning]\nsemicircle_folders = true\n[menus.main]\n");
+        text.push_str(&slot("f", &folder));
+        for i in 0..3 {
+            text.push_str(&slot(&format!("a{i}"), open));
+        }
+        let view = view_at(&text, Os::current(), "main", &[0]).expect("the folder");
+        assert!(!view.band);
+        assert_eq!(view.slots.len(), 4);
+        assert!((view.slots[0].span.end - view.slots[0].span.start - 90.0).abs() < 1e-3);
+    }
 }

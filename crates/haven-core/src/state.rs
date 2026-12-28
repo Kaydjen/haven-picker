@@ -712,8 +712,13 @@ impl State {
         let t = &self.config.tuning;
         let dpi = self.m.dpi;
         let dead = t.dead_zone * dpi;
-        let launch = (wheel.launch_radius(t.launch_at) * dpi).max(dead);
-        crate::geom::launch_progress((self.m.p - self.origin()).len(), dead, launch)
+        let launch = wheel.launch_radius(t.launch_at) * dpi;
+        // On a semicircle the red line grows from the rest point.
+        let (from, launch) = match self.m.levels.last() {
+            Some(l) if wheel.view.band => (l.rest.len(), launch),
+            _ => (dead, launch.max(dead)),
+        };
+        crate::geom::launch_progress((self.m.p - self.origin()).len(), from, launch)
     }
 
     fn search_view(&self) -> Option<haven_api::SearchView> {

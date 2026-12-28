@@ -269,12 +269,13 @@ impl State {
 
     // ---- the centre ----
 
-    /// The wheel on screen can have a player: a music menu at its top level.
+    /// The wheel on screen can have a player: a music menu at its top level, or with folders
+    /// open as semicircles around it.
     fn player_place(&self) -> bool {
         matches!(self.m.mode, MenuMode::Hold | MenuMode::Sticky)
             && self.m.kind == Kind::Wheel
             && self.m.music
-            && self.m.levels.len() == 1
+            && self.m.levels.iter().skip(1).all(|l| l.wheel.view.band)
             && !self.m.blind
     }
 
@@ -286,7 +287,8 @@ impl State {
     /// The record is on screen and takes the mouse. Not while the hotkey is held: there,
     /// letting go in the centre closes the menu.
     pub(crate) fn player_shown(&self) -> bool {
-        self.m.mode == MenuMode::Sticky && self.player_seen()
+        // Around it an open folder is seen only: the hand is out in the semicircle.
+        self.m.mode == MenuMode::Sticky && self.m.levels.len() == 1 && self.player_seen()
     }
 
     /// Physical px of one logical px of the open wheel.
@@ -416,6 +418,12 @@ impl State {
         // A button acts on the newest content.
         if matches!(input, HubMouse::LeftDown | HubMouse::LeftUp) {
             self.apply_hub(at);
+        }
+        if input == HubMouse::RightDown && self.m.mode == MenuMode::Sticky && self.band_open() {
+            if at >= self.m.settle_until {
+                self.pop_level(at);
+            }
+            return;
         }
         let in_hole = self.player_shown() && self.on_record();
         match input {

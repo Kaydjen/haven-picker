@@ -11,7 +11,9 @@ use haven_api::{
     MenuView, PluginId, Position, SlotId, SlotView, ThemeConfig, Value,
 };
 
-use crate::geom::{DEFAULT_OUTER_RADIUS, slot_at, slot_spans};
+use crate::geom::{
+    BAND_APART, BAND_DEPTH, DEFAULT_OUTER_RADIUS, band_spans, cell_reach, slot_at, slot_spans,
+};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ResolvedAction {
@@ -91,6 +93,11 @@ pub struct Wheel {
     /// Inner and outer radius of the drawn ring in logical pixels at wheel scale 1 (what the
     /// renderer draws; the launch point is a fraction of the depth between them).
     pub ring: (f32, f32),
+    /// How far out the longest cell is drawn, logical pixels at wheel scale 1.
+    pub reach: f32,
+    /// Set on a semicircle: the same folder as a wheel of its own, for blind mode, where
+    /// nothing is drawn and a folder opens as a new wheel.
+    pub full: Option<Arc<Wheel>>,
     pub scale: f32,
     pub has_plugin_slots: bool,
 }
@@ -169,25 +176,55 @@ struct WheelParams<'a> {
     /// Identity of the wheel inside its menu (root 0, a child mixes the parent's with the slot
     /// position), so every level has its own cached layers.
     path: u64,
+    /// Folders open as semicircles (`tuning.semicircle_folders`).
+    semicircle: bool,
+    /// This wheel is a semicircle: the direction of its middle and its radii.
+    band: Option<(f32, (f32, f32))>,
 }
 
-fn resolve_action(spec: &ActionSpec, p: &WheelParams<'_>, depth: usize, index: usize) -> ResolvedAction {
+/// Where the cell that opens a folder sits, for the folder's semicircle.
+#[derive(Clone, Copy)]
+struct Folder {
+    /// Position of the cell in its wheel.
+    index: usize,
+    /// Direction of the middle of the cell, degrees.
+    middle: f32,
+    /// How far out the cells of its wheel reach.
+    reach: f32,
+}
+
+fn resolve_action(spec: &ActionSpec, p: &WheelParams<'_>, depth: usize, at: Folder) -> ResolvedAction {
     match spec {
         ActionSpec::Run(r) => ResolvedAction::Run(r.clone()),
         ActionSpec::Open { target } => ResolvedAction::Open(target.clone()),
         ActionSpec::Keys { keys } => ResolvedAction::Keys(keys.clone()),
         ActionSpec::Text { text } => ResolvedAction::Text(text.clone()),
         ActionSpec::Chain { steps } => {
-            ResolvedAction::Chain(steps.iter().map(|s| resolve_action(s, p, depth, index)).collect())
+            ResolvedAction::Chain(steps.iter().map(|s| resolve_action(s, p, depth, at)).collect())
         }
         ActionSpec::Submenu { items } => {
             let child = WheelParams {
                 start_angle: 0.0,
                 sweep: 360.0,
-                path: mix_rev(&[p.path, index as u64 + 1]),
+                path: mix_rev(&[p.path, at.index as u64 + 1]),
+                semicircle: false,
+                band: None,
                 ..*p
             };
-            ResolvedAction::Submenu(Arc::new(build_wheel(items, &child, depth + 1)))
+            let full = build_wheel(items, &child, depth + 1);
+            if !p.semicircle {
+                return ResolvedAction::Submenu(Arc::new(full));
+            }
+            let inner = at.reach + BAND_APART;
+            let band = WheelParams {
+                path: mix_rev(&[p.path, at.index as u64 + 1, u64::from(u32::MAX)]),
+                semicircle: true,
+                band: Some((at.middle, (inner, inner + BAND_DEPTH))),
+                ..child
+            };
+            let mut wheel = build_wheel(items, &band, depth + 1);
+            wheel.full = Some(Arc::new(full));
+            ResolvedAction::Submenu(Arc::new(wheel))
         }
         ActionSpec::Builtin { name, scope } => ResolvedAction::Builtin(*name, scope.clone()),
         ActionSpec::Plugin {
@@ -204,13 +241,26 @@ fn resolve_action(spec: &ActionSpec, p: &WheelParams<'_>, depth: usize, index: u
 
 fn build_wheel(slots: &[Slot], p: &WheelParams<'_>, depth: usize) -> Wheel {
     let weights: Vec<f32> = slots.iter().map(|s| s.weight).collect();
-    let spans = slot_spans(&weights, p.start_angle, p.sweep);
+    let spans = match p.band {
+        Some((middle, _)) => band_spans(&weights, middle),
+        None => slot_spans(&weights, p.start_angle, p.sweep),
+    };
+    let (inner, outer) = p
+        .band
+        .map_or((p.inner, p.outer), |(_, (i, o))| (Some(i), Some(o)));
+    let ring = p.theme.ring_radii(inner, outer);
+    let reach = cell_reach(ring, slots.iter().map(|s| s.height));
     let mut resolved = Vec::with_capacity(slots.len());
     let mut views = Vec::with_capacity(slots.len());
     let mut has_plugin_slots = false;
     for (index, (slot, span)) in slots.iter().zip(&spans).enumerate() {
         let mut disabled = slot.disabled.clone();
-        let mut action = slot.action.as_ref().map(|a| resolve_action(a, p, depth, index));
+        let folder = Folder {
+            index,
+            middle: f32::midpoint(span.start, span.end),
+            reach,
+        };
+        let mut action = slot.action.as_ref().map(|a| resolve_action(a, p, depth, folder));
         if matches!(action, Some(ResolvedAction::Submenu(_))) && depth >= MAX_SUBMENU_DEPTH {
             action = None;
             disabled.get_or_insert_with(|| "menus nest at most 3 levels".to_owned());
@@ -247,16 +297,19 @@ fn build_wheel(slots: &[Slot], p: &WheelParams<'_>, depth: usize) -> Wheel {
             slot_rev: mix_rev(&[p.path]) << 32,
             theme: p.theme.clone(),
             scale: p.scale,
-            inner: p.inner,
-            outer: p.outer,
+            inner,
+            outer,
             slots: views,
             dim: None,
             player: false,
+            band: p.band.is_some(),
         }),
         slots: resolved,
         spans,
-        outer: p.outer.unwrap_or(DEFAULT_OUTER_RADIUS),
-        ring: p.theme.ring_radii(p.inner, p.outer),
+        outer: outer.unwrap_or(DEFAULT_OUTER_RADIUS),
+        ring,
+        reach,
+        full: None,
         scale: p.scale,
         has_plugin_slots,
     }
@@ -283,6 +336,8 @@ pub fn resolve_config(config: &Config, rev: u64) -> (BTreeMap<MenuId, ResolvedMe
             start_angle: menu.start_angle,
             sweep: menu.sweep,
             path: 0,
+            semicircle: config.tuning.semicircle_folders,
+            band: None,
         };
         let mut wheel = build_wheel(&menu.slots, &params, 1);
         Arc::make_mut(&mut wheel.view).player = menu.centre == MenuCentre::Music;

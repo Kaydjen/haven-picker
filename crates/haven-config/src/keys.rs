@@ -16,6 +16,7 @@ pub const TUNING: &[&str] = &[
     "tap_ms",
     "move_threshold",
     "settle_ms",
+    "semicircle_folders",
     "flash_ms",
     "max_open_ms",
     "pointer_source",

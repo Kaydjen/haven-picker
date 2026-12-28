@@ -8,6 +8,31 @@ use haven_api::{
 /// Outer radius of a wheel in logical pixels when the menu does not set one.
 pub const DEFAULT_OUTER_RADIUS: f32 = 170.0;
 
+/// Depth of the semicircle of a folder, logical pixels at wheel scale 1.
+pub const BAND_DEPTH: f32 = 76.0;
+
+pub use haven_api::BAND_APART;
+
+/// Clamp of the radial depth factor of a cell (`height` in the file), as it is drawn.
+const HEIGHT_RANGE: (f32, f32) = (0.5, 1.2);
+
+/// How far out the cells of a wheel with this ring reach: its outer radius, or further where a
+/// cell is longer than the ring is deep.
+pub fn cell_reach(ring: (f32, f32), heights: impl Iterator<Item = f32>) -> f32 {
+    let (inner, outer) = ring;
+    heights
+        .map(|h| inner + (outer - inner) * h.clamp(HEIGHT_RANGE.0, HEIGHT_RANGE.1))
+        .fold(outer, f32::max)
+}
+
+/// The spans of a semicircle whose middle is at `middle` degrees.
+pub fn band_spans(weights: &[f32], middle: f32) -> Vec<AngleSpan> {
+    let first = slot_spans(weights, 0.0, 180.0)
+        .first()
+        .map_or(0.0, |s| s.end - s.start);
+    slot_spans(weights, middle - 90.0 + first / 2.0, 180.0)
+}
+
 /// Smallest angular weight; keeps a zero or broken weight from collapsing a slot.
 const MIN_WEIGHT: f32 = 0.01;
 
