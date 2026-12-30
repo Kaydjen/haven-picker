@@ -1,9 +1,12 @@
 //! What the window asks of the haven around it. `haven` implements it over the pipe of the
 //! running process; the tests use a stand-in.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
+
+/// Shows a file dialog and waits for the answer; `None` when it was cancelled.
+pub type ProgramPicker = fn() -> Result<Option<PathBuf>, String>;
 
 pub trait Host: Send {
     /// The `state` answer of a running haven; `None` when none answers.
@@ -24,6 +27,14 @@ pub trait Host: Send {
     /// What goes into Steam's launch options so that haven is closed while the game runs;
     /// `None` where that cannot be done.
     fn play_line(&self) -> Option<String>;
+    /// The file dialog for a program; `None` where there is none.
+    fn program_picker(&self) -> Option<ProgramPicker> {
+        None
+    }
+    /// Whether the system finds the program; `true` where the window cannot tell.
+    fn program_found(&self, _exe: &str) -> bool {
+        true
+    }
 }
 
 impl Host for Box<dyn Host> {
@@ -61,5 +72,13 @@ impl Host for Box<dyn Host> {
 
     fn play_line(&self) -> Option<String> {
         (**self).play_line()
+    }
+
+    fn program_picker(&self) -> Option<ProgramPicker> {
+        (**self).program_picker()
+    }
+
+    fn program_found(&self, exe: &str) -> bool {
+        (**self).program_found(exe)
     }
 }

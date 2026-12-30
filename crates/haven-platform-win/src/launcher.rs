@@ -27,9 +27,11 @@ fn show_cmd(w: Option<WindowMode>) -> i32 {
 
 /// Program and arguments after the optional shell wrapper.
 pub fn effective_command(a: &RunAction) -> (String, Vec<String>) {
-    let plain = || (a.exe.clone(), a.args.clone());
+    // "Copy as path" puts quotes around a path; no file name has any.
+    let exe = a.exe.trim().trim_matches('"');
+    let plain = || (exe.to_owned(), a.args.clone());
     let Some(kind) = a.shell else { return plain() };
-    let inner = build_command_line(&a.exe, &a.args);
+    let inner = build_command_line(exe, &a.args);
     match kind {
         ShellKind::Cmd => ("cmd.exe".to_owned(), vec!["/c".to_owned(), inner]),
         ShellKind::Sh => ("sh".to_owned(), vec!["-c".to_owned(), inner]),
@@ -135,6 +137,12 @@ mod tests {
         let (e, a) = effective_command(&action("notepad.exe", &["a b"], None));
         assert_eq!(e, "notepad.exe");
         assert_eq!(a, vec!["a b".to_owned()]);
+    }
+
+    #[test]
+    fn the_quotes_of_a_copied_path_are_dropped() {
+        let (e, _) = effective_command(&action("\"C:\\My Games\\a.exe\"", &[], None));
+        assert_eq!(e, "C:\\My Games\\a.exe");
     }
 
     #[test]

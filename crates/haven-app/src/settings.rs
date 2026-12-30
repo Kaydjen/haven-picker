@@ -249,6 +249,20 @@ impl haven_settings::Host for PipeHost {
         let _ = self.ask(&Request::PauseHotkeys { seconds });
     }
 
+    fn program_picker(&self) -> Option<haven_settings::ProgramPicker> {
+        #[cfg(windows)]
+        return Some(haven_platform_win::choose_program);
+        #[cfg(target_os = "linux")]
+        return Some(haven_platform_linux::choose_program);
+        #[cfg(not(any(windows, target_os = "linux")))]
+        None
+    }
+
+    #[cfg(windows)]
+    fn program_found(&self, exe: &str) -> bool {
+        haven_api::ExecutableFinder::exists(&haven_platform_win::WinExeFinder, exe)
+    }
+
     fn play_line(&self) -> Option<String> {
         #[cfg(target_os = "linux")]
         let exe = crate::guard_linux::own_exe().ok()?;

@@ -1,8 +1,10 @@
 //! The window without the window: which page is open, what it shows and what every action of the
 //! user does to the file. Nothing here draws.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
+use std::time::Instant;
 
 use haven_api::{Hotkey, Os};
 use haven_config::edit::{Edit, Seg, Val};
@@ -64,7 +66,7 @@ pub struct App<H: Host> {
     pub(crate) doc: Doc,
     pub(crate) host: H,
     pub(crate) os: Os,
-    page: Page,
+    pub(crate) page: Page,
     pub(crate) tab: usize,
     pub(crate) scope: Option<String>,
     search: String,
@@ -88,6 +90,10 @@ pub struct App<H: Host> {
     daemon: Option<Value>,
     autostart: Option<bool>,
     programs: Vec<String>,
+    /// The last program asked about, when, and whether it was found.
+    pub(crate) found: RefCell<Option<(String, Instant, bool)>>,
+    /// The row a file dialog is open for, with its menu and wheel.
+    pub(crate) choosing: Option<(String, String, Vec<usize>)>,
     /// The window was asked to close while something was not saved.
     closing: bool,
 }
@@ -120,6 +126,8 @@ impl<H: Host> App<H> {
             daemon,
             autostart,
             programs,
+            found: RefCell::new(None),
+            choosing: None,
             closing: false,
         }
     }

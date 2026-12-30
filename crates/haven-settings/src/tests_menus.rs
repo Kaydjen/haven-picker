@@ -617,3 +617,45 @@ fn folders_written_as_a_list_stay_apart_when_edited() {
     w.does("set", id, &format!("{};/d", row.value));
     assert!(w.file().contains("folders = \"/a, b;/c;/d\""), "{}", w.file());
 }
+
+#[test]
+fn a_program_is_chosen_from_a_file_dialog() {
+    let mut w = Window::page(FILE);
+    w.app.pick_item(Some(0));
+    assert!(w.app.choose_program("item:exe:a").is_some());
+    assert!(w.app.choose_program("item:exe:a").is_none(), "one dialog at a time");
+    assert_eq!(w.app.program_chosen(Ok(Some("/opt/my apps/run".into()))), None);
+    assert!(w.file().contains(r#"exe = "/opt/my apps/run""#), "{}", w.file());
+
+    let before = w.file();
+    assert!(w.app.choose_program("item:exe:a").is_some());
+    assert_eq!(w.app.program_chosen(Ok(None)), None, "cancelled");
+    assert!(w.app.choose_program("item:exe:a").is_some());
+    let said = w.app.program_chosen(Err("no portal".into()));
+    assert!(said.is_some_and(|s| s.contains("no portal")));
+    assert!(w.app.choose_program("item:exe:a").is_some());
+    w.app.pick_item(Some(1));
+    let said = w.app.program_chosen(Ok(Some("/bin/other".into())));
+    assert_eq!(said.as_deref(), Some("Not changed: another item is open now."));
+    assert_eq!(w.file(), before);
+}
+
+#[test]
+fn the_program_field_knows_windows() {
+    let mut w = Window::open_on(FILE, Os::Windows);
+    w.does("menu-open", "main", "");
+    w.app.pick_item(Some(0));
+    let program = |w: &mut Window| {
+        let row = w.view().items.into_iter().find(|i| i.id == "item:exe:a");
+        row.expect("the row of the program")
+    };
+    let row = program(&mut w);
+    assert!(row.on, "it has the button");
+    assert_eq!(row.value2, "notepad");
+    // As "Copy as path" of the Explorer gives it.
+    w.does("set", "item:exe:a", r#" "C:\Games\My game\a.exe" "#);
+    let row = program(&mut w);
+    assert_eq!((row.value.as_str(), row.error.as_str()), (r"C:\Games\My game\a.exe", ""));
+    w.does("set", "item:exe:a", r"C:\missing.exe");
+    assert!(program(&mut w).error.contains("did not find"));
+}

@@ -5,7 +5,7 @@ use haven_api::{ActionSpec, Config, ExecutableFinder, Issue, IssueKind, Scope, S
 
 /// An `exe` the finder can judge: a path or a bare program name. URIs (`mailto:`, `shell:...`),
 /// placeholders and variables are left alone: the shell resolves those at run time.
-fn checkable(exe: &str) -> bool {
+pub fn checkable(exe: &str) -> bool {
     let exe = exe.trim();
     if exe.is_empty() || exe.contains(['{', '%', '$']) || exe.starts_with('~') {
         return false;

@@ -63,6 +63,8 @@ enum Msg {
     FloatSide(u32),
     /// The user wants the window gone.
     CloseAsked,
+    /// What the file dialog answered.
+    Chosen(Result<Option<PathBuf>, String>),
     /// Another program asks the window to close; nothing unsaved is dropped for it.
     Dismiss,
     Close,
@@ -381,6 +383,14 @@ fn work(
                     if matches!(c.name.as_str(), "slide" | "pointer" | "wheel-drag" | "wheel-hover")
                         && matches!(messages.peek(), Some(Msg::Ui(n)) if n.name == c.name) => {}
                 Msg::Ui(c) if c.name == "close-anyway" => leave = true,
+                Msg::Ui(c) if c.name == "choose-program" => {
+                    if let Some(picker) = app.choose_program(&c.id) {
+                        // On a thread of its own: the window goes on while the dialog is open.
+                        let send = send.clone();
+                        thread::spawn(move || send.send(Msg::Chosen(picker())));
+                    }
+                }
+                Msg::Chosen(answer) => toast = app.program_chosen(answer).or(toast),
                 Msg::Ui(c) => toast = app.command(&c).or(toast),
                 Msg::CloseAsked => {
                     if app.ask_close() {

@@ -2,12 +2,15 @@
 //! settings. Every action becomes edits of the file. The hotkey recorder is in `recorder.rs`,
 //! the drawing of the wheel in `editor_wheel.rs`.
 
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
 use haven_api::{MAX_SLOTS, MIN_SLOTS, Os};
 use haven_config::edit::{Edit, Seg, Val};
 use toml_edit::{Item as Toml, Value};
 
 use crate::entries::{self, Entry};
-use crate::host::Host;
+use crate::host::{Host, ProgramPicker};
 use crate::model::{LOOK, MENU, PLUGINS};
 use crate::state::{App, UiEvent, format_number, heading, note, shown_text, ITEM_DELETED, MENU_DELETED};
 use crate::editor_wheel::Spot;
@@ -530,14 +533,24 @@ fn free_id(taken: &[Val], wanted: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Whether the system finds the program; `true` where the window cannot tell.
-fn program_found(exe: &str, os: Os) -> bool {
-    if os != Os::Linux || exe.contains(['/', '{', '$', '~', '%']) {
+/// Whether a folder of `PATH` has the program; `true` for what is no plain name.
+fn on_path(exe: &str) -> bool {
+    if exe.contains(['/', '{', '$', '~', '%']) {
         return true;
     }
     std::env::var_os("PATH")
         .is_none_or(|paths| std::env::split_paths(&paths).any(|dir| dir.join(exe).is_file()))
 }
+
+/// A path without the quotes that "Copy as path" of Windows puts around it.
+fn unquoted(text: &str) -> &str {
+    text.strip_prefix('"')
+        .and_then(|t| t.strip_suffix('"'))
+        .map_or(text, str::trim)
+}
+
+/// How long an answer about a program holds: the page is made anew at every move of the pointer.
+const FOUND_FOR: Duration = Duration::from_secs(2);
 
 fn row(id: String, label: &str, control: Control, value: String) -> Item {
     Item {
@@ -646,6 +659,54 @@ impl<H: Host> App<H> {
             self.stop_recording();
         }
         self.menu.pick = pick;
+    }
+
+    /// Whether the system finds the program of an item; `true` where the window cannot tell.
+    fn program_found(&self, exe: &str) -> bool {
+        match self.os {
+            Os::Linux => on_path(exe),
+            Os::Windows if haven_config::checkable(exe) => {
+                let mut asked = self.found.borrow_mut();
+                if let Some((name, at, found)) = &*asked
+                    && name == exe
+                    && at.elapsed() < FOUND_FOR
+                {
+                    return *found;
+                }
+                let found = self.host.program_found(exe);
+                *asked = Some((exe.to_owned(), Instant::now(), found));
+                found
+            }
+            _ => true,
+        }
+    }
+
+    /// The file dialog for the row `id`; `None` while one is open or nothing can be changed.
+    pub fn choose_program(&mut self, id: &str) -> Option<ProgramPicker> {
+        if self.choosing.is_some() || self.doc.mistake().is_some() {
+            return None;
+        }
+        let picker = self.host.program_picker()?;
+        self.choosing = Some((id.to_owned(), self.menu_name(), self.menu.path.clone()));
+        Some(picker)
+    }
+
+    /// The answer of the file dialog. It is for the item it was opened for, or for none.
+    pub fn program_chosen(&mut self, answer: Result<Option<PathBuf>, String>) -> Option<String> {
+        let (id, menu, path) = self.choosing.take()?;
+        let file = match answer {
+            Ok(file) => file?,
+            Err(why) => return Some(format!("The file dialog did not open: {why}.")),
+        };
+        let slot = split_id(&id).map(|(_, slot)| slot.to_owned());
+        let here = self.page == Page::Menu
+            && self.menu_name() == menu
+            && self.menu.path == path
+            && self.picked().map(|(_, s)| s.id) == slot;
+        if !here {
+            return Some("Not changed: another item is open now.".to_owned());
+        }
+        self.command(&UiEvent::new("set", &id, &file.to_string_lossy()))
     }
 
     fn enter_submenu(&mut self) {
@@ -908,7 +969,7 @@ impl<H: Host> App<H> {
         if slot.id != slot_id {
             return None;
         }
-        let text = value.trim();
+        let text = if key == "exe" { unquoted(value.trim()) } else { value.trim() };
         let action = slot.action();
         match key {
             "name" => return self.set_field(id, &slot, "label", value),
@@ -1133,7 +1194,11 @@ impl<H: Host> App<H> {
             None => {
                 let kind = text_of(&old, "type");
                 let key = main_key(kind);
-                let text = if kind == "text" { value } else { value.trim() };
+                let text = match kind {
+                    "text" => value,
+                    "run" => unquoted(value.trim()),
+                    _ => value.trim(),
+                };
                 if text.is_empty() {
                     return self.refuse(id, "This cannot be empty.", value);
                 }
@@ -1444,8 +1509,9 @@ impl<H: Host> App<H> {
         match kind {
             "run" => {
                 let exe = text("exe");
-                let mut program = line("exe", "Program", exe.clone(), "konsole");
-                if !exe.is_empty() && !program_found(&exe, self.os) {
+                let mut program = line("exe", "Program", exe.clone(), new_value("run", self.os));
+                program.on = self.host.program_picker().is_some();
+                if !exe.is_empty() && !self.program_found(&exe) {
                     program.error = format!("haven did not find \"{exe}\" on this computer.");
                 }
                 out.push(program);

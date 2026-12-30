@@ -24,7 +24,7 @@ mod window;
 use std::path::PathBuf;
 
 pub use doc::{Doc, Mistake, Refused, Written};
-pub use host::Host;
+pub use host::{Host, ProgramPicker};
 pub use state::{App, PreviewSpec, UiEvent};
 pub use editor_wheel::EditShot;
 pub use view::{

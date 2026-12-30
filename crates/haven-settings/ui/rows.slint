@@ -205,6 +205,16 @@ component Ctl inherits HorizontalLayout {
             id: item.id;
             value: item.value;
         }
+        if item.on: HorizontalLayout {
+            padding-top: 8px;
+            alignment: start;
+            Button {
+                small: true;
+                text: "Choose a file\u{2026}";
+                accessible-label: "Choose a file: " + item.label;
+                run => { Act.send("choose-program", item.id, ""); }
+            }
+        }
     }
     if item.control == "icons": VerticalLayout {
         spacing: 8px;

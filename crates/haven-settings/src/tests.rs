@@ -99,6 +99,14 @@ impl Host for Haven {
         Some("\"/opt/haven\" play %command%".into())
     }
 
+    fn program_picker(&self) -> Option<crate::ProgramPicker> {
+        Some(|| Ok(None))
+    }
+
+    fn program_found(&self, exe: &str) -> bool {
+        !exe.contains("missing")
+    }
+
     fn programs(&self) -> Vec<String> {
         vec!["game.exe".into(), "editor".into()]
     }
@@ -112,12 +120,16 @@ pub(crate) struct Window {
 
 impl Window {
     pub(crate) fn open(text: &str) -> Self {
+        Self::open_on(text, Os::Linux)
+    }
+
+    pub(crate) fn open_on(text: &str, os: Os) -> Self {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("config.toml"), text).unwrap();
         let haven = Haven::default();
         *haven.state.lock().unwrap() = Some(json!({ "plugins": [] }));
-        let doc = Doc::open(ConfigDirs::new(dir.path()), Os::Linux);
-        let app = App::new(doc, haven.clone(), Os::Linux);
+        let doc = Doc::open(ConfigDirs::new(dir.path()), os);
+        let app = App::new(doc, haven.clone(), os);
         Self { app, haven, dir }
     }
 

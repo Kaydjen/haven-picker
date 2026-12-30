@@ -25,6 +25,6 @@ pub mod save;
 mod validate;
 
 pub use defaults::{CONFIG_REFERENCE_TOML, STARTER_CONFIG_TOML, builtin_default};
-pub use exes::dim_missing_executables;
+pub use exes::{checkable, dim_missing_executables};
 pub use fields::{load_fields, save_fields};
 pub use parse::{Parsed, parse};
