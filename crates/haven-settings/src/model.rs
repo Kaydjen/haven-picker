@@ -162,6 +162,12 @@ pub const BEHAVIOUR: &[Group] = &[
                 250.0,
                 whole(1.0, 5000.0, 80.0, 800.0, 10.0, "ms"),
             ),
+            set(
+                "keep_open_on_release",
+                "Keep open on release",
+                "On: when you hold the hotkey and let go in the centre, on no item, the menu stays open. Close it with Esc or a click outside. Off: letting go there closes it.",
+                Kind::Switch(false),
+            ),
             number(
                 "move_threshold",
                 "Ignore small slips",

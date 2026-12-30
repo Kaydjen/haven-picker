@@ -202,6 +202,7 @@ fn a_switch_changes_its_line_only() {
     one_line("toggle", "tuning/hide_cursor", "0", "hide_cursor = false");
     one_line("toggle", "tuning/side_buttons", "0", "side_buttons = false");
     one_line("toggle", "tuning/semicircle_folders", "1", "semicircle_folders = true");
+    one_line("toggle", "tuning/keep_open_on_release", "1", "keep_open_on_release = true");
 }
 
 #[test]

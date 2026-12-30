@@ -41,7 +41,8 @@
 #                 with no click. Press the hotkey again (or Esc) to close it.
 #   hold          The other way: keep the hotkey pressed, move the mouse towards an item
 #                 and let go of the hotkey to start it. Letting go while the pointer
-#                 is still in the centre circle closes the menu and starts nothing.
+#                 is still in the centre circle closes the menu and starts nothing
+#                 (or leaves it open: see keep_open_on_release below).
 #
 # UNITS
 #   "pixels" are screen pixels at 100 % display scaling. On a display set to 150 %
@@ -114,6 +115,12 @@
 #   sooner than this and the menu stays open; later and it counts as "hold" (and
 #   letting go in the centre circle then closes it). Range 1 to 5000 ms.
 #   Raise it if the menu closes when you press the hotkey a little slowly.
+
+# keep_open_on_release = false
+#   What happens when you hold the hotkey for longer than a quick press and let go
+#   while the pointer is still in the centre circle, on no item. false = the menu
+#   closes. true = it stays open, just as after a quick press; close it with Esc or a
+#   click outside. Letting go over an item starts that item either way.
 
 # move_threshold = 6
 #   While you quickly press the hotkey, the mouse may slip a little. Slips shorter

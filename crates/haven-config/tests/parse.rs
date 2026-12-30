@@ -305,6 +305,15 @@ fn semicircle_folders_defaults_off_and_can_be_turned_on() {
 }
 
 #[test]
+fn keep_open_on_release_defaults_off_and_can_be_turned_on() {
+    let (cfg, _) = ok("");
+    assert!(!cfg.tuning.keep_open_on_release);
+    let (cfg, issues) = ok("[tuning]\nkeep_open_on_release = true\n");
+    assert!(cfg.tuning.keep_open_on_release);
+    assert!(issues.is_empty(), "{issues:?}");
+}
+
+#[test]
 fn out_of_range_tuning_falls_back_with_a_warning() {
     let (cfg, issues) = ok("[tuning]\ndead_zone = 900\ntap_ms = 0\nsettle_ms = 5\n");
     assert_eq!(cfg.tuning.dead_zone, 25.0);

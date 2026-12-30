@@ -195,6 +195,45 @@ fn hold_release_on_leaf_selects_and_closes_after_flash() {
 }
 
 #[test]
+fn a_long_release_in_the_centre_can_leave_the_menu_open() {
+    each_caps(|caps| {
+        if !caps.hotkey_release {
+            return;
+        }
+        let mut cfg = std_config();
+        cfg.tuning.keep_open_on_release = true;
+        let held = |fg: Option<ForegroundInfo>| {
+            let mut s = Sim::with_config(caps, cfg.clone(), 1.0);
+            if let Some(fg) = fg {
+                s.set_foreground(fg);
+            }
+            s.press("main");
+            s.aim(0.0, 15.0);
+            s.advance(3000);
+            s
+        };
+        let mut s = held(None);
+        s.release("main");
+        assert_eq!(s.state.mode(), MenuMode::Sticky);
+        // It goes on as after a quick press: from the centre, towards an item.
+        assert_eq!(s.state.pointer(), s.state.origin());
+        s.advance(1000);
+        assert_eq!(Sim::runs(&s.aim(45.0, 150.0)), vec!["s1.exe".to_owned()]);
+
+        // Over an item it still starts that item.
+        let mut s = held(None);
+        s.aim(45.0, 40.0);
+        assert_eq!(Sim::runs(&s.release("main")), vec!["s1.exe".to_owned()]);
+        assert_eq!(s.state.mode(), MenuMode::Closing);
+
+        // A menu that cannot be seen never stays behind.
+        let mut s = held(Some(fullscreen(FullscreenKind::Exclusive)));
+        s.release("main");
+        assert_eq!(s.state.mode(), MenuMode::Closed);
+    });
+}
+
+#[test]
 fn hold_release_on_dim_slot_toasts_once_and_goes_sticky() {
     each_caps(|caps| {
         let mut s = Sim::new(caps);

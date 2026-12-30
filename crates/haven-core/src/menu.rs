@@ -323,7 +323,9 @@ impl State {
         let (Some(wheel), Some(i)) = (wheel, hot) else {
             // No slot under the pointer: a short press is a tap, even if the pointer moved.
             let press_ms = at.since(self.m.pressed_at);
-            if press_ms < u64::from(self.config.tuning.tap_ms) {
+            let tuning = &self.config.tuning;
+            let stays = tuning.keep_open_on_release && !self.band_open();
+            if press_ms < u64::from(tuning.tap_ms) || stays {
                 self.recentre(at);
                 self.go_sticky();
             } else if self.band_open() {

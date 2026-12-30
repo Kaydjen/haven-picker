@@ -14,6 +14,7 @@ pub const TUNING: &[&str] = &[
     "dead_zone",
     "launch_at",
     "tap_ms",
+    "keep_open_on_release",
     "move_threshold",
     "settle_ms",
     "semicircle_folders",

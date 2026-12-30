@@ -92,6 +92,8 @@ pub struct Tuning {
     /// outer edge of the wheel. Follows the wheel size and the display scale.
     pub launch_at: f32,
     pub tap_ms: u32,
+    /// A hotkey let go in the centre after a long press leaves the menu open, as a tap does.
+    pub keep_open_on_release: bool,
     pub move_threshold: f32,
     pub settle_ms: u32,
     /// A folder's items appear as a semicircle around the open wheel instead of a new wheel.
@@ -123,6 +125,7 @@ impl Default for Tuning {
             dead_zone: 25.0,
             launch_at: DEFAULT_LAUNCH_AT,
             tap_ms: 250,
+            keep_open_on_release: false,
             move_threshold: 6.0,
             settle_ms: 80,
             semicircle_folders: false,

@@ -139,6 +139,7 @@ fn row(item: &Item) -> &'static str {
         ("play-line", _) => COPY,
         ("exceptions" | "exception", _) => PROGRAM,
         ("tuning", "tap_ms") => TAP,
+        ("tuning", "keep_open_on_release") => WHEEL,
         ("tuning", "move_threshold") => WAVE,
         ("tuning", "same_hotkey") => AGAIN,
         ("tuning", "hide_cursor") => HIDDEN,
