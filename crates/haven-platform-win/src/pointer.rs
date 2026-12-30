@@ -8,25 +8,26 @@ use haven_api::{
     Clock, PlatformEvent, PlatformResult, Point, PointerDelta, PointerFeed, PointerMode, Sink,
     Vector,
 };
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromPoint};
 use windows_sys::Win32::UI::Input::{
     GetRawInputData, HRAWINPUT, MOUSE_MOVE_ABSOLUTE, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER,
     RID_INPUT, RIDEV_INPUTSINK, RIDEV_REMOVE, RIM_TYPEMOUSE, RegisterRawInputDevices,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, GetCursorPos, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WM_INPUT,
+    DestroyWindow, GetClipCursor, GetCursorPos, WM_INPUT,
 };
 
+use crate::edge::stuck_axes;
 use crate::host::{Handler, LoopThread, create_message_window, register_class};
 use crate::shared::Shared;
 use crate::util::{SinkCell, last_error};
 
 const COALESCE_MS: u32 = 2;
 
-/// Decides what a cursor-mode tick reports: `(cursor delta, raw delta, cursor pinned at an
-/// edge, raw factor) -> delta`. The app passes the core's `edge_rule_delta`.
-pub type EdgeRule = fn(Vector, Vector, bool, f32) -> Vector;
+/// Decides what a cursor-mode tick reports: `(cursor delta, raw delta, axes on which the cursor
+/// cannot follow, raw factor) -> delta`. The app passes the core's `edge_rule_delta`.
+pub type EdgeRule = fn(Vector, Vector, (bool, bool), f32) -> Vector;
 
 struct State {
     hwnd: HWND,
@@ -40,18 +41,16 @@ struct State {
     shared: Arc<Shared>,
 }
 
-/// The cursor sits on the border of the virtual desktop (it cannot move further).
-fn at_desktop_edge(p: (i32, i32)) -> bool {
-    // SAFETY: plain metric queries.
-    let (x0, y0, w, h) = unsafe {
-        (
-            GetSystemMetrics(SM_XVIRTUALSCREEN),
-            GetSystemMetrics(SM_YVIRTUALSCREEN),
-            GetSystemMetrics(SM_CXVIRTUALSCREEN),
-            GetSystemMetrics(SM_CYVIRTUALSCREEN),
-        )
-    };
-    p.0 <= x0 || p.1 <= y0 || p.0 >= x0 + w - 1 || p.1 >= y0 + h - 1
+/// Whether the cursor can be at `p`: a monitor is there, and no program keeps the cursor in
+/// another place (`ClipCursor`).
+fn reachable(p: (i32, i32)) -> bool {
+    let mut clip = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    // SAFETY: a valid out pointer and a query by value.
+    unsafe {
+        let clipped = GetClipCursor(&raw mut clip) != 0
+            && !(clip.left <= p.0 && p.0 < clip.right && clip.top <= p.1 && p.1 < clip.bottom);
+        !clipped && !MonitorFromPoint(POINT { x: p.0, y: p.1 }, MONITOR_DEFAULTTONULL).is_null()
+    }
 }
 
 fn cursor() -> (i32, i32) {
@@ -177,11 +176,7 @@ impl Handler for State {
             self.raw_acc = (0.0, 0.0);
             let d = match self.edge {
                 Some((rule, factor)) => {
-                    let pinned = by_cursor.dx == 0.0
-                        && by_cursor.dy == 0.0
-                        && (by_raw.dx != 0.0 || by_raw.dy != 0.0)
-                        && at_desktop_edge(now);
-                    rule(by_cursor, by_raw, pinned, factor)
+                    rule(by_cursor, by_raw, stuck_axes(now, by_raw, reachable), factor)
                 }
                 None => by_cursor,
             };
@@ -227,8 +222,8 @@ impl WinPointer {
         Ok(Self { thread, sink })
     }
 
-    /// Sets the edge rule of cursor mode: when the cursor is pinned at the border of the desktop
-    /// while the mouse keeps moving, `rule` picks the raw deltas times `factor`. Takes effect at
+    /// Sets the edge rule of cursor mode: where the cursor is stopped by the border of a monitor
+    /// while the mouse keeps moving, `rule` picks the raw delta times `factor`. Takes effect at
     /// the next `start`.
     pub fn set_edge_rule(&self, rule: EdgeRule, factor: f32) {
         let _ = self.thread.call(move |s| s.edge = Some((rule, factor)));

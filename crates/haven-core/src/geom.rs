@@ -134,15 +134,19 @@ pub fn choose_pointer_mode(
     }
 }
 
-/// Edge rule of the `auto` source (design 4.3): when the cursor is pinned at a monitor edge (its
-/// position stops while raw deltas go on) the tick uses the raw deltas times the pointer-speed
-/// factor, otherwise the cursor delta.
-pub fn edge_rule_delta(cursor: Vector, raw: Vector, pinned: bool, factor: f32) -> Vector {
-    if pinned {
-        Vector::new(raw.dx * factor, raw.dy * factor)
-    } else {
-        cursor
-    }
+/// Edge rule of the `auto` source (design 4.3): on an axis where the edge of a monitor stops the
+/// cursor (`stuck`: across, down) while the mouse goes on, the tick uses the raw delta times the
+/// pointer-speed factor, otherwise the cursor delta. In the tick that reaches the edge the cursor
+/// still went a part of the way: the longer of the two counts.
+pub fn edge_rule_delta(cursor: Vector, raw: Vector, stuck: (bool, bool), factor: f32) -> Vector {
+    let axis = |cursor: f32, raw: f32, stuck: bool| {
+        let raw = raw * factor;
+        if stuck && raw.abs() > cursor.abs() { raw } else { cursor }
+    };
+    Vector::new(
+        axis(cursor.dx, raw.dx, stuck.0),
+        axis(cursor.dy, raw.dy, stuck.1),
+    )
 }
 
 /// True when `p` sits on the border of `monitor` (one pixel tolerance).
@@ -270,8 +274,16 @@ mod tests {
     fn edge_rule_uses_raw_when_pinned() {
         let c = Vector::new(0.0, 0.0);
         let r = Vector::new(4.0, -2.0);
-        assert_eq!(edge_rule_delta(c, r, false, 2.0), c);
-        assert_eq!(edge_rule_delta(c, r, true, 2.0), Vector::new(8.0, -4.0));
+        assert_eq!(edge_rule_delta(c, r, (false, false), 2.0), c);
+        assert_eq!(edge_rule_delta(c, r, (true, true), 2.0), Vector::new(8.0, -4.0));
+        // Sliding down along the right edge: only the way across is missing.
+        let sliding = Vector::new(0.0, 9.0);
+        let push = Vector::new(4.0, 5.0);
+        assert_eq!(edge_rule_delta(sliding, push, (true, false), 2.0), Vector::new(8.0, 9.0));
+        // The tick that reaches the edge is not cut short, nor made shorter by a slow factor.
+        let last = Vector::new(3.0, 0.0);
+        assert_eq!(edge_rule_delta(last, r, (true, false), 2.0).dx, 8.0);
+        assert_eq!(edge_rule_delta(last, r, (true, false), 0.5).dx, 3.0);
         let m = Rect::new(0.0, 0.0, 100.0, 100.0);
         assert!(at_monitor_edge(&m, Point::new(99.0, 50.0)));
         assert!(!at_monitor_edge(&m, Point::new(50.0, 50.0)));

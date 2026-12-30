@@ -12,6 +12,7 @@
 )]
 
 pub mod cmdline;
+pub mod edge;
 pub mod fullscreen;
 pub mod hookcore;
 // Used only by the Windows hooks; elsewhere just its tests run.
