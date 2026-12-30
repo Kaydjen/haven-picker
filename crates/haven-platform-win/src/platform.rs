@@ -96,7 +96,7 @@ impl WinPlatform {
             launcher: Arc::new(WinLauncher),
             tray: Arc::new(WinTray::new(&shared)?),
             env: Arc::new(WinEnvWatch::new(&shared)),
-            cursor: Arc::new(WinCursor::new()),
+            cursor: Arc::new(WinCursor::new(&shared)),
             finder: Arc::new(WinExeFinder),
         })
     }

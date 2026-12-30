@@ -517,6 +517,7 @@ impl State {
             .then(|| self.bufs()[SLOT_PANEL].as_ref().map(|d| (s.x, s.y, d.w, d.h)))
             .flatten();
         self.shared.set_panel_rect(rect);
+        self.shared.set_panel_window(if rect.is_some() { s.hwnd() } else { ptr::null_mut() });
     }
 
     fn resize(&mut self, slot: usize, w: i32, h: i32) -> PlatformResult<()> {

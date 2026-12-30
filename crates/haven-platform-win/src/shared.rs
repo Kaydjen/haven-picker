@@ -1,10 +1,11 @@
 //! State shared by the adapters: the clock and the chords of the registered menu hotkeys
 //! (the keyboard hook lets them through, the injector waits for them to be released).
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use haven_api::{Clock, Mods};
+use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 
 use crate::clock::QpcClock;
@@ -18,6 +19,8 @@ pub struct Shared {
     active: Mutex<Option<Chord>>,
     /// Screen rectangle of the clickable panel window, packed (see `pack_rect`); 0 = none.
     panel: AtomicU64,
+    /// The clickable panel window itself; null = none.
+    panel_window: AtomicPtr<core::ffi::c_void>,
     /// True while the foreground window is in exclusive fullscreen (`0xE8` mask tap skipped).
     exclusive_fullscreen: AtomicBool,
 }
@@ -51,8 +54,17 @@ impl Shared {
             chords: Mutex::new(Vec::new()),
             active: Mutex::new(None),
             panel: AtomicU64::new(0),
+            panel_window: AtomicPtr::new(std::ptr::null_mut()),
             exclusive_fullscreen: AtomicBool::new(false),
         })
+    }
+
+    pub fn set_panel_window(&self, window: HWND) {
+        self.panel_window.store(window, Ordering::Relaxed);
+    }
+
+    pub fn panel_window(&self) -> HWND {
+        self.panel_window.load(Ordering::Relaxed)
     }
 
     pub fn set_exclusive_fullscreen(&self, v: bool) {

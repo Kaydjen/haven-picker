@@ -1,5 +1,7 @@
-//! Hides the mouse cursor system-wide in two ways at once:
+//! Hides the mouse cursor system-wide in three ways at once:
 //!
+//! - a window of haven over the whole screen shows no cursor (`shield`), so no program below
+//!   can set one, whatever it draws;
 //! - the Magnification API (`MagShowSystemCursor`) hides any cursor shape, also the ones an
 //!   application draws from its own resources (VS Code's text cursor), and the OS gives the
 //!   cursor back by itself when haven ends;
@@ -7,8 +9,8 @@
 //!   where the Magnification hide had no effect (seen once when haven was started from a
 //!   console).
 //!
-//! The Magnification runtime belongs to the thread that initialised it, so both run on one
-//! thread of their own. Unlike the Magnification hide, a swapped cursor stays blank when haven
+//! The Magnification runtime belongs to the thread that initialised it, so these two run on one
+//! thread of their own; the window has another, which has to answer its messages. Unlike the Magnification hide, a swapped cursor stays blank when haven
 //! dies, so the way back is guarded three times: the guard process restores the cursors when
 //! haven ends in any way but a normal quit ([`restore_system_cursors`]), haven restores them
 //! once at every start, and a hang is caught here: the owner sends a refresh about once a
@@ -20,7 +22,7 @@
 //! posted and not waited for, so launching an action is not delayed by it.
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, channel, sync_channel};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -32,14 +34,17 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     OCR_SIZEWE, OCR_UP, OCR_WAIT, SPI_SETCURSORS, SetSystemCursor, SystemParametersInfoW,
 };
 
+use crate::shared::Shared;
+use crate::shield::Shield;
+
 /// How long a caller waits for the cursor thread to finish a call.
 const WAIT: Duration = Duration::from_millis(500);
 
 /// A hidden cursor comes back when no refresh arrived for this long.
-const STALE: Duration = Duration::from_secs(3);
+pub(crate) const STALE: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Cmd {
+pub(crate) enum Cmd {
     Hide,
     Show,
     /// "Still alive"; sent without waiting for an answer.
@@ -51,19 +56,19 @@ type Ack = SyncSender<()>;
 /// The rule behind the safety net, free of the OS and of the real clock: when did the last
 /// word from the owner arrive, and is the cursor hidden.
 #[derive(Debug)]
-struct Watchdog {
+pub(crate) struct Watchdog {
     /// When the cursor was hidden or last vouched for; `None` while it is shown.
     since: Option<Instant>,
     stale: Duration,
 }
 
 impl Watchdog {
-    fn new(stale: Duration) -> Self {
+    pub(crate) fn new(stale: Duration) -> Self {
         Self { since: None, stale }
     }
 
     /// Notes a command; returns the visibility to apply, if the command changes it.
-    fn on_cmd(&mut self, cmd: Cmd, now: Instant) -> Option<bool> {
+    pub(crate) fn on_cmd(&mut self, cmd: Cmd, now: Instant) -> Option<bool> {
         match cmd {
             Cmd::Hide => {
                 self.since = Some(now);
@@ -83,6 +88,11 @@ impl Watchdog {
         }
     }
 
+    /// The cursor is hidden, so the time runs.
+    pub(crate) fn watching(&self) -> bool {
+        self.since.is_some()
+    }
+
     /// How long to wait for the next command; `None` waits for ever (the cursor is shown).
     fn wait(&self, now: Instant) -> Option<Duration> {
         self.since
@@ -90,7 +100,7 @@ impl Watchdog {
     }
 
     /// The time ran out with the cursor hidden: show it, once.
-    fn on_timeout(&mut self, now: Instant) -> bool {
+    pub(crate) fn on_timeout(&mut self, now: Instant) -> bool {
         match self.since {
             Some(s) if now.saturating_duration_since(s) >= self.stale => {
                 self.since = None;
@@ -273,12 +283,13 @@ impl Cursors for SysCursors {
 
 pub struct WinCursor {
     tx: Mutex<std::sync::mpsc::Sender<(Cmd, Option<Ack>)>>,
+    shield: Option<Shield>,
 }
 
 impl WinCursor {
     /// Starts the thread; it reloads the cursor scheme once first (whatever a dead run left
     /// behind).
-    pub fn new() -> Self {
+    pub fn new(shared: &Arc<Shared>) -> Self {
         let (tx, rx) = channel();
         let spawned = thread::Builder::new()
             .name("haven-cursor".into())
@@ -286,7 +297,10 @@ impl WinCursor {
         if let Err(e) = spawned {
             tracing::warn!(target: "cursor", "cursor thread not started: {e}");
         }
-        Self { tx: Mutex::new(tx) }
+        let shield = Shield::new(shared)
+            .inspect_err(|e| tracing::warn!(target: "cursor", "no window to hide the cursor: {e}"))
+            .ok();
+        Self { tx: Mutex::new(tx), shield }
     }
 
     /// Sends a command and waits (a little) until it is done.
@@ -302,6 +316,12 @@ impl WinCursor {
         }
     }
 
+    fn shield(&self, cmd: Cmd) {
+        if let Some(shield) = &self.shield {
+            shield.send(cmd);
+        }
+    }
+
     /// Sends a command and does not wait for it to be done.
     fn post(&self, cmd: Cmd) {
         let _ = self
@@ -312,26 +332,26 @@ impl WinCursor {
     }
 }
 
-impl Default for WinCursor {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl CursorVisibility for WinCursor {
     fn hide(&self) {
+        self.shield(Cmd::Hide);
         self.send(Cmd::Hide);
     }
 
     fn show(&self) {
+        self.shield(Cmd::Show);
         self.post(Cmd::Show);
     }
 
     fn show_now(&self) {
+        if let Some(shield) = &self.shield {
+            shield.send_now(Cmd::Show);
+        }
         self.send(Cmd::Show);
     }
 
     fn refresh(&self) {
+        self.shield(Cmd::Refresh);
         self.post(Cmd::Refresh);
     }
 }

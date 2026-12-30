@@ -68,6 +68,8 @@ mod selection;
 #[cfg(windows)]
 mod shared;
 #[cfg(windows)]
+mod shield;
+#[cfg(windows)]
 mod tray;
 #[cfg(windows)]
 mod util;
