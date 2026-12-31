@@ -392,6 +392,7 @@ impl State {
             self.cancel_timer(&TimerKind::InvokeWait(id.clone(), req));
             self.send_call(id, req, call);
         }
+        self.search_plugin_ready(id);
     }
 
     fn on_exited(&mut self, id: &PluginId, code: Option<i32>, at: Stamp) {

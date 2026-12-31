@@ -76,6 +76,8 @@ pub(crate) struct SearchSession {
     /// The rows on screen belong to `current` (its first answer came, or 50 ms passed).
     pub fresh: bool,
     pub pending: Vec<PluginId>,
+    /// Plugins that were not running yet when `current` was asked; each gets it once it is ready.
+    waiting: Vec<PluginId>,
     /// Enter was pressed before the first row; the variant waits with it.
     pub enter_pending: Option<RowAction>,
 }
@@ -92,6 +94,7 @@ impl SearchSession {
             current: None,
             fresh: true,
             pending: Vec::new(),
+            waiting: Vec::new(),
             enter_pending: None,
         }
     }
@@ -218,6 +221,7 @@ impl State {
             return;
         };
         s.pending.clear();
+        s.waiting.clear();
         if s.query.trim().is_empty() {
             // Empty query shows nothing (design 6.5).
             s.rows.clear();
@@ -249,14 +253,18 @@ impl State {
                 .collect(),
         };
         let mut asked = Vec::new();
+        let mut waiting = Vec::new();
         for p in targets {
             if self.search_call(&p, id, &query, scope_str.clone()) {
                 asked.push(p);
+            } else {
+                waiting.push(p);
             }
         }
         let Some(s) = self.search.as_mut() else {
             return;
         };
+        s.waiting = waiting;
         if asked.is_empty() {
             s.fresh = true;
             s.rows.clear();
@@ -265,6 +273,25 @@ impl State {
         } else {
             s.pending = asked;
             self.set_timer(TimerKind::SearchRows(id), ROWS_AFTER_MS);
+        }
+    }
+
+    /// A plugin became ready: it gets the search it was not running for.
+    pub(crate) fn search_plugin_ready(&mut self, plugin: &PluginId) {
+        let Some(s) = self.search.as_mut() else {
+            return;
+        };
+        let Some(at) = s.waiting.iter().position(|p| p == plugin) else {
+            return;
+        };
+        s.waiting.remove(at);
+        let (Some(id), query, scope) = (s.current, s.query.clone(), s.scope.clone()) else {
+            return;
+        };
+        if self.search_call(plugin, id, &query, scope.map(|p| p.to_string()))
+            && let Some(s) = self.search.as_mut()
+        {
+            s.pending.push(plugin.clone());
         }
     }
 

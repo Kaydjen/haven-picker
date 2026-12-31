@@ -464,3 +464,34 @@ fn search_error_answer_ends_the_wait_for_that_plugin() {
         "a failed search is not a toast"
     );
 }
+
+#[test]
+fn a_plugin_that_gets_ready_later_is_asked_what_was_typed() {
+    let mut s = Sim::new(Capabilities::default());
+    s.discover("a", true, true, None);
+    s.tap("main");
+    s.text("ab");
+    assert!(search_calls(&s.advance(200)).is_empty());
+    let calls = search_calls(&s.plugin_ready("a"));
+    let [(plugin, search, query)] = &calls[..] else {
+        panic!("{calls:?}")
+    };
+    assert_eq!((plugin.as_str(), query.as_str()), ("a", "ab"));
+    s.search_items("a", *search, &["row"]);
+    assert_eq!(titles(&s), ["row"]);
+}
+
+#[test]
+fn a_plugin_that_gets_ready_during_the_pause_is_asked_once() {
+    let mut s = Sim::new(Capabilities::default());
+    s.discover("a", true, true, None);
+    s.tap("main");
+    s.text("a");
+    s.advance(200);
+    s.text("b");
+    // The older text is of no interest any more.
+    assert!(search_calls(&s.plugin_ready("a")).is_empty());
+    let calls = search_calls(&s.advance(200));
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].2, "ab");
+}
