@@ -221,3 +221,27 @@ fn watcher_sees_the_file_being_created() {
         ConfigEvent::Changed
     );
 }
+
+#[test]
+fn a_lost_config_does_not_take_the_last_good_copy_with_it() {
+    let tmp = tempdir().unwrap();
+    let dirs = ConfigDirs::new(tmp.path());
+    let own = format!("{STARTER_CONFIG_TOML}\n# my own menus\n");
+    fs::write(dirs.config_file(), &own).unwrap();
+    load(&dirs, Os::Linux);
+    fs::remove_file(dirs.config_file()).unwrap();
+
+    let l = load(&dirs, Os::Linux);
+    assert_eq!(l.source, Source::ConfigFile);
+    assert!(l.issues.iter().any(|i| i.to_string().contains("earlier settings")), "{:?}", l.issues);
+    // Also at the next start.
+    let l = load(&dirs, Os::Linux);
+    assert!(l.issues.is_empty(), "{:?}", l.issues);
+    assert_eq!(fs::read_to_string(dirs.last_good_file()).unwrap(), own);
+
+    // Settings made since then are kept as ever.
+    let new = format!("{STARTER_CONFIG_TOML}\n# new menus\n");
+    fs::write(dirs.config_file(), &new).unwrap();
+    load(&dirs, Os::Linux);
+    assert_eq!(fs::read_to_string(dirs.last_good_file()).unwrap(), new);
+}

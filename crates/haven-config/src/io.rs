@@ -201,12 +201,16 @@ impl ExecutableFinder for AllPresent {
 /// The starter `config.toml` written on first run. On Windows the terminal slot starts Windows
 /// Terminal when `wt.exe` is found and plain PowerShell otherwise.
 pub fn first_run_config(os: Os, finder: &dyn ExecutableFinder) -> String {
+    starter(os != Os::Windows || finder.exists("wt.exe"))
+}
+
+fn starter(windows_terminal: bool) -> String {
     const WT: &str = r#"action = { type = "run", exe = "wt.exe" }"#;
     const PS: &str = r#"action = { type = "run", exe = "powershell.exe" }"#;
-    if os == Os::Windows && !finder.exists("wt.exe") {
-        STARTER_CONFIG_TOML.replacen(WT, PS, 1)
-    } else {
+    if windows_terminal {
         STARTER_CONFIG_TOML.to_owned()
+    } else {
+        STARTER_CONFIG_TOML.replacen(WT, PS, 1)
     }
 }
 
@@ -232,6 +236,14 @@ fn load_file(dirs: &ConfigDirs, os: Os, finder: &dyn ExecutableFinder) -> Loaded
     if !file.exists() {
         let text = first_run_config(os, finder);
         match atomic_write(&file, text.as_bytes()) {
+            Ok(()) if keeps_own_settings(&dirs.last_good_file()) => issues.push(io_issue(
+                IssueKind::Io,
+                &file,
+                format!(
+                    "config.toml was gone, so a new one was made; your earlier settings are in {}",
+                    dirs.last_good_file().display()
+                ),
+            )),
             Ok(()) => {}
             Err(e) => issues.push(io_issue(
                 IssueKind::Io,
@@ -303,9 +315,22 @@ fn load_file(dirs: &ConfigDirs, os: Os, finder: &dyn ExecutableFinder) -> Loaded
     }
 }
 
+fn is_starter(text: &str) -> bool {
+    [true, false].into_iter().any(|wt| text == starter(wt))
+}
+
+/// Whether the last good copy holds settings that somebody made.
+fn keeps_own_settings(path: &Path) -> bool {
+    fs::read_to_string(path).is_ok_and(|text| !is_starter(&text))
+}
+
 fn save_last_good(dirs: &ConfigDirs, text: &str, issues: &mut Vec<Issue>) {
     let path = dirs.last_good_file();
     if fs::read(&path).is_ok_and(|old| old == text.as_bytes()) {
+        return;
+    }
+    // A starter file that took the place of a lost config.toml is no reason to lose the copy too.
+    if is_starter(text) && keeps_own_settings(&path) {
         return;
     }
     if let Err(e) = atomic_write(&path, text.as_bytes()) {
