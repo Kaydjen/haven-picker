@@ -573,3 +573,18 @@ fn deadlines_outside_the_bounds_are_moved_in() {
     assert_eq!(d.first_init_ms, 15_000);
     assert_eq!(PluginDeadlines::with_overrides(&DeadlineOverrides::default()), PluginDeadlines::default());
 }
+
+#[test]
+fn an_answer_within_the_grace_keeps_the_plugin() {
+    let mut s = ready_sim();
+    let fx = select_plug(&mut s);
+    let req = Sim::calls(&fx, "demo")[0].0;
+    // Host and core notice the deadline at the same time: it counts once.
+    s.advance(9_999);
+    let fx = s.plugin_fact("demo", PluginFact::Timeout { req });
+    assert_eq!(cancels(&fx), vec![req]);
+    assert!(cancels(&s.advance(100)).is_empty());
+    s.plugin_fact("demo", PluginFact::Response { req });
+    assert!(!has_kill(&s.advance(60_000)));
+    assert_eq!(state(&s), PluginState::Ready);
+}

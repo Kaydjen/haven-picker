@@ -475,6 +475,8 @@ impl State {
         else {
             return;
         };
+        // The host and the core both keep the time: whoever is first speaks for both.
+        self.cancel_timer(&TimerKind::RequestDeadline(req));
         self.emit(Effect::Plugin(PluginEffectPlaceholder::Cancel {
             plugin: id.clone(),
             req,

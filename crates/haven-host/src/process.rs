@@ -292,13 +292,27 @@ impl Shared {
             .map_err(|e| Error::Write(self.id.clone(), e))
     }
 
-    /// Forgets a request (its answer and results are dropped) and tells the plugin.
+    /// Drops the answer and the results of a request and tells the plugin. An action still has
+    /// to be answered within the grace, as after its deadline.
     pub(crate) fn cancel(&self, handle: u64) {
         let mut st = self.lock();
-        if st.exited || st.pending.remove(&handle).is_none() {
+        if st.exited {
             return;
         }
+        match st.pending.get_mut(&handle) {
+            None => return,
+            Some(p) if p.expired => return, // told already
+            Some(p) if p.kind == RequestKind::Invoke => {
+                p.expired = true;
+                p.kill_at = Some(Instant::now() + self.deadlines.kill_grace);
+            }
+            Some(_) => {
+                st.pending.remove(&handle);
+            }
+        }
         self.send_cancel(&st, handle);
+        drop(st);
+        self.cv.notify_all();
     }
 
     fn send_cancel(&self, st: &State, handle: u64) {
@@ -395,7 +409,9 @@ impl Shared {
         // Unknown id: a late answer of a cancelled or expired request.
         let Some(p) = st.pending.remove(&handle) else { return true };
         if p.expired {
-            return true; // The deadline error was already reported; the plugin lived.
+            // The deadline error was already reported; the plugin lives.
+            self.emit(HostEvent::LateAnswer { request: handle });
+            return true;
         }
         match p.kind {
             RequestKind::Initialize => self.on_initialize(st, handle, r.outcome),

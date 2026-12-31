@@ -388,12 +388,16 @@ impl Bridge {
     }
 
     pub fn cancel(&mut self, plugin: &PluginId, req: RequestId) {
-        let handle = self.handles.iter().find_map(|(h, (_, t))| match t {
-            Tracked::Invoke(r) | Tracked::Search(r, _) | Tracked::Hub(r) if *r == req => Some(*h),
+        let found = self.handles.iter().find_map(|(h, (_, t))| match t {
+            Tracked::Search(r, _) if *r == req => Some((*h, true)),
+            // Kept: the plugin may still answer within the grace.
+            Tracked::Invoke(r) | Tracked::Hub(r) if *r == req => Some((*h, false)),
             _ => None,
         });
-        if let Some(h) = handle {
-            self.handles.remove(&h);
+        if let Some((h, forget)) = found {
+            if forget {
+                self.handles.remove(&h);
+            }
             self.host.cancel(&host_id(plugin), h);
         }
     }
@@ -432,6 +436,13 @@ impl Bridge {
                     _ => Vec::new(),
                 }
             }
+            // Nothing is done with the answer, but the core must not end the plugin.
+            HostEvent::LateAnswer { request } => match self.handles.remove(&request) {
+                Some((_, Tracked::Invoke(req) | Tracked::Hub(req))) => {
+                    vec![Out::Fact(PluginFact::Response { req })]
+                }
+                _ => Vec::new(),
+            },
             HostEvent::HubUpdate { content } => {
                 vec![Out::Fact(PluginFact::HubUpdate(content))]
             }
@@ -455,6 +466,12 @@ impl Bridge {
     }
 
     fn error(&mut self, request: u64, kind: &RequestKind, error: &HostError) -> Vec<Out> {
+        // After its deadline an action has the grace to answer: `LateAnswer`.
+        if matches!(error, HostError::Deadline { .. })
+            && let Some((_, Tracked::Invoke(req) | Tracked::Hub(req))) = self.handles.get(&request)
+        {
+            return vec![Out::Fact(PluginFact::Timeout { req: *req })];
+        }
         let tracked = self.handles.remove(&request).map(|(_, t)| t);
         let Some(Tracked::Invoke(req) | Tracked::Search(req, _) | Tracked::Hub(req)) = tracked
         else {
@@ -792,6 +809,29 @@ mod late_rows_tests {
         (0..n)
             .map(|i| loading(&format!("id{i}"), &format!("t{i}"), -(i as f64), &format!("run{i}")))
             .collect()
+    }
+
+    #[test]
+    fn a_late_answer_of_an_action_still_reaches_the_core() {
+        let mut r = Rig::new();
+        let a = HostId::new("a");
+        let req = RequestId(900);
+        let late = [PluginFact::Response { req }];
+        let missed = HostEvent::Error {
+            request: 77,
+            kind: RequestKind::Invoke,
+            error: HostError::Deadline { after_ms: 1 },
+        };
+        r.bridge.handles.insert(77, ("a".to_owned(), Tracked::Invoke(req)));
+        let facts = |event: HostEvent, bridge: &mut Bridge| -> Vec<PluginFact> {
+            let outs = bridge.event(&a, event).into_iter();
+            outs.filter_map(|o| if let Out::Fact(f) = o { Some(f) } else { None }).collect()
+        };
+        assert_eq!(facts(missed, &mut r.bridge), [PluginFact::Timeout { req }]);
+        // The core cancels what it was told is late.
+        r.bridge.cancel(&api_id(&a), req);
+        assert_eq!(facts(HostEvent::LateAnswer { request: 77 }, &mut r.bridge), late);
+        assert!(r.bridge.handles.values().all(|(_, t)| !matches!(t, Tracked::Invoke(_))));
     }
 
     #[test]

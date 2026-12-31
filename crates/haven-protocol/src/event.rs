@@ -138,6 +138,9 @@ pub enum HostEvent {
     Response { request: u64, kind: RequestKind, result: Value },
     /// A request failed. `request` is the handle `Host::invoke`/`search`/`spawn` returned.
     Error { request: u64, kind: RequestKind, error: HostError },
+    /// An action that had missed its deadline or was cancelled answered within the grace. The
+    /// answer itself is dropped; the plugin lives on.
+    LateAnswer { request: u64 },
     /// A streamed batch of search rows; `done` is true on the final (empty) event of a search.
     /// Rows of cancelled or timed-out searches are never delivered.
     SearchItems { search_id: u64, items: Vec<SearchItem>, done: bool },

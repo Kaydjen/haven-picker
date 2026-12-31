@@ -229,7 +229,8 @@ impl Host {
     }
 
     /// Cancels a request: its answer and further rows are dropped and the plugin gets
-    /// `$/cancelRequest`. No event is sent for it.
+    /// `$/cancelRequest`. An action still has the grace to answer: `LateAnswer` if it does, a
+    /// kill if not. For anything else no event is sent.
     pub fn cancel(&self, id: &PluginId, request: u64) {
         if let Ok(p) = self.get(id) {
             p.cancel(request);

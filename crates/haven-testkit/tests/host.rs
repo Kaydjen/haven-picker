@@ -280,9 +280,9 @@ fn late_answer_after_the_deadline_keeps_the_plugin_alive() {
     rig.start();
     rig.host.invoke(&rig.id, &invoke("slow", Value::Null)).expect("invoke");
     rig.wait(|e| matches!(e, HostEvent::Error { error: HostError::Deadline { .. }, .. }));
-    // The late answer is dropped silently.
+    // The answer itself is dropped, only that it came is told.
     let rest = rig.drain(Duration::from_secs(6));
-    assert!(rest.is_empty(), "{rest:?}");
+    assert!(matches!(rest[..], [HostEvent::LateAnswer { .. }]), "{rest:?}");
     assert!(rig.host.is_ready(&rig.id));
 }
 
@@ -459,4 +459,24 @@ fn own_window_comes_to_the_front() {
     };
     assert_eq!(result["ok"], true);
     assert_eq!(result["foreground"], true, "the window did not become the foreground window");
+}
+
+#[test]
+fn a_cancelled_action_may_answer_within_the_grace() {
+    let mut rig = Rig::with(short(60_000, 10_000), |_| {});
+    rig.start();
+    let handle = rig.host.invoke(&rig.id, &invoke("slow", Value::Null)).expect("invoke");
+    rig.host.cancel(&rig.id, handle);
+    let event = rig.wait(|_| true);
+    assert_eq!(event, HostEvent::LateAnswer { request: handle });
+    assert!(rig.host.is_ready(&rig.id));
+}
+
+#[test]
+fn a_cancelled_action_that_never_answers_is_killed() {
+    let mut rig = Rig::with(short(60_000, 300), |_| {});
+    rig.start();
+    let handle = rig.host.invoke(&rig.id, &invoke("hang", Value::Null)).expect("invoke");
+    rig.host.cancel(&rig.id, handle);
+    rig.wait(|e| matches!(e, HostEvent::Exited { .. }));
 }
