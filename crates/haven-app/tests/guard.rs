@@ -63,6 +63,7 @@ impl Run {
     }
 
     #[cfg(windows)]
+    #[allow(clippy::unused_self)] // the Linux one needs it
     fn command(&self) -> Command {
         Command::new(HAVEN)
     }

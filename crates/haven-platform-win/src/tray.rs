@@ -368,8 +368,8 @@ mod tests {
         assert_eq!(px(&v, 32, 0, 0)[3], 0);
         assert_eq!(px(&v, 32, 31, 31)[3], 0);
         let plain = haven_icon::rgba(32);
-        let [r, g, b, a] = px(&plain, 32, 16, 16);
-        assert_eq!(px(&v, 32, 16, 16), [b, g, r, a]);
+        let [red, green, blue, alpha] = px(&plain, 32, 16, 16);
+        assert_eq!(px(&v, 32, 16, 16), [blue, green, red, alpha]);
     }
 
     #[test]
