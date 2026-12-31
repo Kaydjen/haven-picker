@@ -1,12 +1,14 @@
 # Unpacks a build outside the source tree, starts it without windows and waits until the
 # bundled plugins are ready. A missing plugin.toml or plugin program fails this.
 param(
-    [Parameter(Mandatory = $true)][string]$Zip,
+    # The .zip or .tar.gz of a build.
+    [Parameter(Mandatory = $true)][Alias('Zip')][string]$Archive,
     [Parameter(Mandatory = $true)][string]$WorkDir,
     [string]$Instance = 'ci',
     [int]$Seconds = 60
 )
 $ErrorActionPreference = 'Stop'
+$Archive = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Archive)
 $suffix = if ($env:OS -eq 'Windows_NT') { '.exe' } else { '' }
 
 $WorkDir = [IO.Path]::GetFullPath($WorkDir)
@@ -20,9 +22,15 @@ if (Test-Path -LiteralPath $WorkDir) { Remove-Item -LiteralPath $WorkDir -Recurs
 $app = Join-Path $WorkDir 'app'
 $config = Join-Path $WorkDir 'config'
 $null = New-Item -ItemType Directory -Force -Path $app, $config
-Expand-Archive -LiteralPath $Zip -DestinationPath $app
-# Unpacking a zip drops the execute bit, which only matters outside Windows.
-if ($suffix -eq '') { Get-ChildItem -LiteralPath $app -File | ForEach-Object { & chmod +x $_.FullName } }
+if ($Archive.EndsWith('.tar.gz')) {
+    # tar keeps the execute bit. On Windows the system's own tar takes Windows paths.
+    $tar = if ($env:OS -eq 'Windows_NT') { Join-Path $env:SystemRoot 'System32\tar.exe' } else { 'tar' }
+    & $tar -xzf $Archive -C $app
+    if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
+}
+else {
+    Expand-Archive -LiteralPath $Archive -DestinationPath $app
+}
 $haven = Join-Path $app "haven$suffix"
 
 # A menu with the music player in the centre: only then its plugin starts.
@@ -94,7 +102,7 @@ try {
     $answer = Send-Haven 'quit'
     if (-not $answer -or $answer.Code -ne 0) { throw 'haven quit failed' }
     if (-not $running.WaitForExit(20000)) { throw 'haven did not end after quit' }
-    Write-Host 'The build works: calc, launcher and music are ready.'
+    Write-Host "The build works: calc, launcher and music are ready. $($state.build)"
 }
 catch {
     Write-Host '--- last state'

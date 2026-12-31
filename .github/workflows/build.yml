@@ -1,0 +1,110 @@
+# Builds haven for Windows and Linux, tries each build and keeps it as a file of the run for
+# 14 days. Runs after a push to any branch, by hand, and as the build step of a release.
+name: Test build
+
+on:
+  push:
+    branches: ['**']
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        description: The number of a release; empty for a test build.
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+# A newer push of a branch stops the older build of it. Builds of main and of a release each have
+# a group of their own, so none of them is stopped or dropped. In a called workflow github.workflow
+# and github.ref are the caller's, hence the fixed first part of the name.
+concurrency:
+  group: test-build-${{ (inputs.version != '' || github.ref == 'refs/heads/main') && github.run_id || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.system }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: windows
+            os: windows-latest
+            archive: haven-windows.zip
+          - system: linux
+            os: ubuntu-24.04
+            archive: haven-linux.tar.gz
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # libxkbcommon: the crate xkbcommon (keyboard of the Wayland adapter) links to it.
+      # fontconfig: yeslogic-fontconfig-sys (fonts of the settings window) links to it.
+      # pkg-config: how the build finds fontconfig.
+      - name: Install system libraries
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libfontconfig1-dev
+
+      # The version named in rust-toolchain.toml; before the cache, whose key depends on it.
+      - name: Install Rust
+        run: rustup toolchain install --profile minimal --no-self-update
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.system }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Name the build
+        env:
+          VERSION: ${{ inputs.version }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          $seconds = git log -1 --format=%ct
+          $date = [DateTimeOffset]::FromUnixTimeSeconds([long]$seconds).UtcDateTime
+          $culture = [Globalization.CultureInfo]::InvariantCulture
+          $short = $env:GITHUB_SHA.Substring(0, 7)
+          $name = if ($env:VERSION) { "HAVEN_VERSION=$env:VERSION" }
+          else { "HAVEN_BUILD=$env:BRANCH, $($date.ToString('d MMM yyyy', $culture)), $short" }
+          @(
+              $name
+              "SHORT=$short"
+              "BUILD_BRANCH=$env:BRANCH"
+              "BUILD_DATE=$($date.ToString('yyyy-MM-ddTHH:mm:ssZ', $culture))"
+          ) | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build
+        run: cargo build --release --locked -p haven-app -p haven-plugin-launcher -p haven-plugin-calc -p haven-plugin-music
+
+      - name: Check the files and pack them
+        env:
+          ARCHIVE: ${{ matrix.archive }}
+        run: ./.github/pack.ps1 -TargetDir target/release -Out "$env:RUNNER_TEMP/$env:ARCHIVE" -Commit $env:GITHUB_SHA -Branch $env:BUILD_BRANCH -Date $env:BUILD_DATE
+
+      - name: Try the build
+        env:
+          ARCHIVE: ${{ matrix.archive }}
+        run: ./.github/test-build.ps1 -Archive "$env:RUNNER_TEMP/$env:ARCHIVE" -WorkDir "$env:RUNNER_TEMP/try"
+
+      # No "/" in the name: branch names may have one, names of artifacts may not.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: haven-${{ matrix.system }}-${{ env.SHORT }}
+          path: ${{ runner.temp }}/${{ matrix.archive }}
+          retention-days: 14
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0

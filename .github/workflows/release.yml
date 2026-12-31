@@ -1,0 +1,84 @@
+# Started by hand on main with the number of the new release: builds it and makes a draft
+# release. A person reads the text, edits it and publishes it on the Releases page.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Number of the new release, three numbers with dots, for example 0.1.0 (no "v" in front). Choose the branch main above.'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# One release at a time; a running one is never stopped.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: check the number
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Only from main
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if ($env:REF -cne 'refs/heads/main') {
+              Write-Host '::error::A release can only be made from the branch main. Start again and choose "main" in "Use workflow from".'
+              exit 1
+          }
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The number is well formed and free
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+        run: ./.github/draft.ps1 -Version $env:VERSION -CheckOnly
+
+  build:
+    needs: check
+    uses: ./.github/workflows/build.yml
+    with:
+      version: ${{ inputs.version }}
+
+  draft:
+    name: make the draft
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      # The whole history and the tags: the text lists the commits since the last release.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: haven-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/builds
+
+      - name: Make the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+        run: ./.github/draft.ps1 -Version $env:VERSION -Commit $env:GITHUB_SHA -Downloads "$env:RUNNER_TEMP/builds"
