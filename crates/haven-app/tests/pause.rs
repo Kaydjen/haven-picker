@@ -239,8 +239,19 @@ fn a_full_screen_program_in_front_at_start_is_seen() {
 fn no_window_in_front_ends_the_pause_only_after_a_while() {
     let app = App::start(&plain(ON), game());
 
-    app.show(None);
-    app.paused_for(&["full_screen"]);
+    // An answer that comes later than the pause lasts says nothing: then once more.
+    let in_time = (0..30).any(|_| {
+        let gone = Instant::now();
+        app.show(None);
+        let state = app.h.state();
+        if gone.elapsed() < Duration::from_millis(300) {
+            assert_eq!(state["pause_reasons"], json!(["full_screen"]), "{state}");
+            return true;
+        }
+        app.show(Some(game()));
+        false
+    });
+    assert!(in_time, "no answer within 300 ms in 30 tries");
     thread::sleep(Duration::from_millis(100));
     app.show(Some(game()));
     thread::sleep(SETTLE);
