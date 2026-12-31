@@ -971,7 +971,7 @@ fn random_edits_over_the_starter_config() {
     run("starter", STARTER_CONFIG_TOML, 60);
     run(
         "starter crlf",
-        &STARTER_CONFIG_TOML.replace('\n', "\r\n"),
+        &STARTER_CONFIG_TOML.replace("\r\n", "\n").replace('\n', "\r\n"),
         20,
     );
 }

@@ -334,10 +334,18 @@ fn commas_without_spaces_separate_arguments() {
 
 #[test]
 fn input_beyond_reason_gives_no_answer() {
-    for q in ["(", "-", "~", "sqrt "] {
-        assert!(evaluate(&format!("{}1", q.repeat(5_000)), false).is_empty(), "{q}");
-    }
-    assert_eq!(eval_one(&format!("{}1 + 1", "(".repeat(50))).title, "2");
+    // A build without optimization needs more stack than a test thread has on Windows.
+    std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(|| {
+            for q in ["(", "-", "~", "sqrt "] {
+                assert!(evaluate(&format!("{}1", q.repeat(5_000)), false).is_empty(), "{q}");
+            }
+            assert_eq!(eval_one(&format!("{}1 + 1", "(".repeat(50))).title, "2");
+        })
+        .unwrap()
+        .join()
+        .unwrap();
     assert_eq!(eval_one("1 << 4").title, "16");
     for q in [
         "255 << 125",
