@@ -206,7 +206,11 @@ struct Parser<'a> {
     pos: usize,
     has_base_or_bitwise: bool,
     has_trigger: bool,
+    depth: usize,
 }
+
+/// Brackets and signs inside each other; more would use up the stack.
+const MAX_DEPTH: usize = 200;
 
 impl<'a> Parser<'a> {
     fn new(tokens: &'a [Token]) -> Self {
@@ -215,6 +219,7 @@ impl<'a> Parser<'a> {
             pos: 0,
             has_base_or_bitwise: false,
             has_trigger: false,
+            depth: 0,
         }
     }
 
@@ -291,7 +296,8 @@ impl<'a> Parser<'a> {
             }
             let shift = u32::try_from(b).ok()?;
             lhs = if is_shl {
-                NumVal::Int(a.checked_shl(shift)?)
+                // Bits pushed out at the top would make the answer wrong.
+                NumVal::Int(a.checked_shl(shift).filter(|r| r >> shift == a)?)
             } else {
                 NumVal::Int(a.checked_shr(shift)?)
             };
@@ -399,7 +405,18 @@ impl<'a> Parser<'a> {
         )
     }
 
+    /// Every nesting goes through here.
     fn parse_unary(&mut self) -> Option<ParsedVal> {
+        if self.depth >= MAX_DEPTH {
+            return None;
+        }
+        self.depth += 1;
+        let val = self.parse_signed();
+        self.depth -= 1;
+        val
+    }
+
+    fn parse_signed(&mut self) -> Option<ParsedVal> {
         match self.peek() {
             Some(Token::Plus) => {
                 self.next();

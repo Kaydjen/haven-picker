@@ -10,6 +10,8 @@ use crate::normalize::{fold_yo, has_cyrillic, normalize_spaces, ru_to_en_layout}
 
 const SECS_PER_DAY: i64 = 86_400;
 const MS_THRESHOLD: i64 = 100_000_000_000;
+/// Results are dates of the years 0 to 9999, as they can be typed.
+const YEARS: std::ops::RangeInclusive<i64> = 0..=9999;
 
 /// Evaluates date, time, and Unix timestamp queries using the current system UTC time.
 pub fn eval_datetime(query: &str, scoped: bool) -> Vec<CalcRow> {
@@ -275,6 +277,9 @@ fn try_time_arith(s: &str, now_utc_secs: i64) -> Option<CalcRow> {
             let days = target.div_euclid(SECS_PER_DAY);
             let rem = target.rem_euclid(SECS_PER_DAY);
             let (y, m, d) = civil_from_days(days);
+            if !YEARS.contains(&y) {
+                return None;
+            }
             let hh = rem / 3600;
             let mm = (rem % 3600) / 60;
             let ss = rem % 60;
@@ -339,7 +344,7 @@ fn try_time_arith(s: &str, now_utc_secs: i64) -> Option<CalcRow> {
 
     // Case B: `<HH:MM> +/- <duration>`
     let (delta_secs, dur_has_secs) = parse_time_duration_secs(rhs)?;
-    let total = base_secs + sign * delta_secs;
+    let total = base_secs.checked_add(sign * delta_secs)?;
     let day_offset = total.div_euclid(SECS_PER_DAY);
     let rem = total.rem_euclid(SECS_PER_DAY);
     let hh = rem / 3600;
@@ -515,16 +520,20 @@ impl CivilDate {
         days_from_civil(self.year, self.month, self.day)
     }
 
-    fn add_months(self, delta_months: i64) -> Self {
-        let total = self.year * 12 + i64::from(self.month - 1) + delta_months;
+    fn add_months(self, delta_months: i64) -> Option<Self> {
+        let total = self.year * 12 + i64::from(self.month - 1);
+        let total = total.checked_add(delta_months)?;
         let new_y = total.div_euclid(12);
+        if !YEARS.contains(&new_y) {
+            return None;
+        }
         let new_m = (total.rem_euclid(12) + 1) as u32;
         let max_d = days_in_month(new_y, new_m);
-        Self {
+        Some(Self {
             year: new_y,
             month: new_m,
             day: self.day.min(max_d),
-        }
+        })
     }
 
     fn format_iso(self) -> String {
@@ -681,13 +690,17 @@ fn try_date_arith(s: &str, now_local_secs: i64) -> Option<CalcRow> {
         };
         let kind = match_date_unit(&unit).or_else(|| match_date_unit(&mapped))?;
         match kind {
-            DateUnit::Day => day_delta += n,
-            DateUnit::Week => day_delta += n * 7,
-            DateUnit::Month => cur = cur.add_months(n),
-            DateUnit::Year => cur = cur.add_months(n * 12),
+            DateUnit::Day => day_delta = day_delta.checked_add(n)?,
+            DateUnit::Week => day_delta = day_delta.checked_add(n.checked_mul(7)?)?,
+            DateUnit::Month => cur = cur.add_months(n)?,
+            DateUnit::Year => cur = cur.add_months(n.checked_mul(12)?)?,
         }
     }
-    let final_days = cur.to_days() + day_delta;
+    let final_days = cur.to_days().checked_add(day_delta)?;
+    let last_day = days_from_civil(*YEARS.end(), 12, 31);
+    if !(days_from_civil(*YEARS.start(), 1, 1)..=last_day).contains(&final_days) {
+        return None;
+    }
     let final_date = CivilDate::from_days(final_days);
     let iso = final_date.format_iso();
     let wd = weekday_short(final_days);

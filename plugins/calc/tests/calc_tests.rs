@@ -331,3 +331,24 @@ fn commas_without_spaces_separate_arguments() {
     assert_eq!(eval_one("max(1,5; 2,5)").title, "2.5");
     assert_eq!(eval_one("1,5 + 2").title, "3.5");
 }
+
+#[test]
+fn input_beyond_reason_gives_no_answer() {
+    for q in ["(", "-", "~", "sqrt "] {
+        assert!(evaluate(&format!("{}1", q.repeat(5_000)), false).is_empty(), "{q}");
+    }
+    assert_eq!(eval_one(&format!("{}1 + 1", "(".repeat(50))).title, "2");
+    assert_eq!(eval_one("1 << 4").title, "16");
+    for q in [
+        "255 << 125",
+        "1 << 127",
+        "today + 99999999999999999999 days",
+        "today + 9999999999999 weeks",
+        "today - 99999999999999999999 years",
+        "2026-12-31 + 99999999 days",
+        "14:30 + 99999999999999999999 h",
+        "now + 99999999999999999999 h",
+    ] {
+        assert!(evaluate(q, false).is_empty(), "{q}: {:?}", evaluate(q, false));
+    }
+}
