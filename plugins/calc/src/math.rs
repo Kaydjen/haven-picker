@@ -300,7 +300,10 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_add_sub(&mut self) -> Option<NumVal> {
-        let mut lhs = self.parse_mul_div()?.val;
+        let first = self.parse_mul_div()?;
+        let mut lhs = first.val;
+        // Percents added to each other stay percents: `10% + 10% + 5%` is 25%.
+        let mut lhs_pct = first.percent_raw;
         loop {
             let op = match self.peek() {
                 Some(Token::Plus) => '+',
@@ -310,6 +313,13 @@ impl<'a> Parser<'a> {
             self.next();
             self.has_trigger = true;
             let rhs = self.parse_mul_div()?;
+            if let (Some(a), Some(b)) = (lhs_pct, rhs.percent_raw) {
+                let sum = if op == '+' { num_add(a, b) } else { num_sub(a, b) };
+                lhs = num_div(sum, NumVal::Int(100))?;
+                lhs_pct = Some(sum);
+                continue;
+            }
+            lhs_pct = None;
             if let Some(pct_raw) = rhs.percent_raw {
                 // Human percentage: `A + B%` -> `A * (1 + B/100)`, `A - B%` -> `A * (1 - B/100)`.
                 let delta = num_div(num_mul(lhs, pct_raw), NumVal::Int(100))?;
@@ -372,6 +382,8 @@ impl<'a> Parser<'a> {
         Some(lhs)
     }
 
+    /// Whether a number follows, which makes a `%` before it the remainder. A sign does not count:
+    /// in `100 + 10% - 5` the `%` is a percent.
     fn next_starts_primary(&self, offset: usize) -> bool {
         matches!(
             self.tokens.get(self.pos + offset),
@@ -379,8 +391,6 @@ impl<'a> Parser<'a> {
                 Token::Int(..)
                     | Token::Float(_)
                     | Token::LParen
-                    | Token::Plus
-                    | Token::Minus
                     | Token::Tilde
             )
         ) || matches!(

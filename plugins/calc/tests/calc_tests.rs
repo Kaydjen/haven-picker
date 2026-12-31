@@ -305,3 +305,16 @@ fn strict_false_positive_guard() {
         );
     }
 }
+
+#[test]
+fn a_percent_before_a_sign_is_a_percent() {
+    assert_eq!(eval_one("100 + 10% - 5").title, "105");
+    assert_eq!(eval_one("100 - 20% - 10%").title, "72");
+    assert_eq!(eval_one("200 - 10% + 3").title, "183");
+    assert_eq!(eval_one("50% + 50%").title, "1");
+    assert_eq!(eval_one("10% + 10% + 5%").title, "0.25");
+    assert_eq!(eval_one("15% + 5").title, "5.15");
+    // The remainder stays.
+    assert_eq!(eval_one("10 % 3").title, "1");
+    assert_eq!(eval_one("10 % (3)").title, "1");
+}
