@@ -45,7 +45,8 @@ pub fn to_json(s: &Snapshot<'_>) -> Value {
         })
         .collect();
     json!({
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": haven_api::build::number(),
+        "build": haven_api::build::name(),
         "pid": std::process::id(),
         "config_dir": s.config_dir.display().to_string(),
         "config_source": s.source,

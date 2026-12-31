@@ -1,6 +1,6 @@
 // The settings window: sidebar, the open page and the message at the bottom.
 
-import { ScrollView, ListView } from "std-widgets.slint";
+import { ScrollView, ListView, Palette } from "std-widgets.slint";
 import { Item, Opt, Banner, Line, Ref, Look, Act, Nav, Tip, Body, Dim, Press, Button, Link, Field, Segmented, Dropdown, Icon, Pictures, Picture } from "common.slint";
 import { Entry } from "rows.slint";
 import { FloatWindow } from "float.slint";
@@ -340,7 +340,11 @@ export component SettingsWindow inherits Window {
         Tip.leave("Put wheel back");
     }
     changed preview-side => { self.preview-sized(); }
-    init => { self.preview-sized(); }
+    init => {
+        // The window is dark whatever the system says; the widgets of the toolkit follow.
+        Palette.color-scheme = ColorScheme.dark;
+        self.preview-sized();
+    }
     changed toast-serial => {
         self.toast-shown = true;
         toast-timer.restart();

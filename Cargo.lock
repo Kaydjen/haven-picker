@@ -1669,6 +1669,7 @@ dependencies = [
 name = "haven-host"
 version = "0.1.0"
 dependencies = [
+ "haven-api",
  "haven-protocol",
  "libc",
  "serde_json",

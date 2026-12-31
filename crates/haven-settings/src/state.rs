@@ -1422,8 +1422,12 @@ impl<H: Host> App<H> {
         view.items.push(heading("About"));
         view.items.push(Item {
             kind: ItemKind::Row,
-            label: format!("haven {}", env!("CARGO_PKG_VERSION")),
+            label: haven_api::build::name(),
             first: true,
+            ..Item::default()
+        });
+        view.items.push(Item {
+            kind: ItemKind::AboutSlint,
             last: true,
             ..Item::default()
         });

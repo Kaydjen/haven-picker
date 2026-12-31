@@ -193,7 +193,7 @@ pub(crate) fn start(
 
     let params = InitializeParams {
         protocol_version: PROTOCOL_VERSION,
-        host_version: env!("CARGO_PKG_VERSION").to_owned(),
+        host_version: haven_api::build::number().to_owned(),
         locale: spec.locale.clone(),
         plugin_dir: spec.dir.to_string_lossy().into_owned(),
         settings: spec.settings.clone(),

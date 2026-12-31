@@ -2,6 +2,7 @@
 //! filter, plus the OS id, hotkeys, issues, actions and configuration types. Depends on `serde` only.
 
 pub mod action;
+pub mod build;
 pub mod config;
 pub mod event;
 pub mod field;

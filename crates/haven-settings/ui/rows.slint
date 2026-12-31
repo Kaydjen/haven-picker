@@ -1,5 +1,6 @@
 // What a page is made of: rows of cards, headings and the few other entries.
 
+import { AboutSlint } from "std-widgets.slint";
 import { Item, Opt, Look, Act, Tip, Body, Dim, Press, Button, Link, Switch, Segmented, Field, Slider, Dropdown, Swatch, Icon, Pictures } from "common.slint";
 import { Recorder } from "hotkey.slint";
 export { Item, Opt }
@@ -505,6 +506,15 @@ export component Entry inherits VerticalLayout {
     in-out property <string> typed;
 
     if item.kind == "row": Row { item: root.item; }
+
+    if item.kind == "aboutslint": Card {
+        last: true;
+        HorizontalLayout {
+            alignment: start;
+            padding-left: 4px;
+            AboutSlint { width: 160px; }
+        }
+    }
 
     if item.kind == "heading": VerticalLayout {
         padding-top: 26px;

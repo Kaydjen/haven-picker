@@ -69,6 +69,8 @@ pub enum ItemKind {
     Button,
     /// The programs that are open and a field for another.
     AddApp,
+    /// The badge of the toolkit the window is made with; its licence asks for it.
+    AboutSlint,
 }
 
 impl ItemKind {
@@ -82,6 +84,7 @@ impl ItemKind {
             Self::Plugin => "plugin",
             Self::Button => "button",
             Self::AddApp => "addapp",
+            Self::AboutSlint => "aboutslint",
         }
     }
 }
