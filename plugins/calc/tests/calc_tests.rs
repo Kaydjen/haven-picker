@@ -318,3 +318,16 @@ fn a_percent_before_a_sign_is_a_percent() {
     assert_eq!(eval_one("10 % 3").title, "1");
     assert_eq!(eval_one("10 % (3)").title, "1");
 }
+
+#[test]
+fn commas_without_spaces_separate_arguments() {
+    assert_eq!(eval_one("log(8,2)").title, "3");
+    assert_eq!(eval_one("дщп(8,2)").title, "3");
+    assert_eq!(eval_one("max(3,5,7)").title, "7");
+    assert_eq!(eval_one("min(1,2,3)").title, "1");
+    assert_eq!(eval_one("gcd(12,18,24)").title, "6");
+    // Decimal commas elsewhere stay.
+    assert_eq!(eval_one("sqrt(2,25)").title, "1.5");
+    assert_eq!(eval_one("max(1,5; 2,5)").title, "2.5");
+    assert_eq!(eval_one("1,5 + 2").title, "3.5");
+}

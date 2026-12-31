@@ -400,8 +400,8 @@ fn normalize_decimal_commas(s: &str) -> String {
     out
 }
 
-/// Detects `gcd(12,18)` or `min(3,5)` where a single unspaced `,` sits inside a multi-arg
-/// function call with no `;` and no `, ` separators.
+/// Detects `gcd(12,18)` or `max(3,5,7)`: every `,` inside a multi-arg function call separates
+/// its arguments, unless a `;` or `, ` there does.
 fn is_unspaced_multi_arg_comma(chars: &[char], comma_pos: usize) -> bool {
     let mut depth = 0i32;
     let mut open_pos = None;
@@ -437,13 +437,12 @@ fn is_unspaced_multi_arg_comma(chars: &[char], comma_pos: usize) -> bool {
         .iter()
         .flat_map(|ch| ch.to_lowercase())
         .collect();
-    if !matches!(fn_name.as_str(), "min" | "max" | "gcd" | "lcm" | "ьшт" | "ьфч" | "псв" | "дсь") {
+    if !matches!(fn_name.as_str(), "min" | "max" | "gcd" | "lcm" | "log" | "ьшт" | "ьфч" | "псв" | "дсь" | "дщп") {
         return false;
     }
 
     // Scan the matching paren body at depth 0.
     let mut d = 0i32;
-    let mut comma_count = 0usize;
     let mut has_semi_or_spaced_comma = false;
     let mut k = open + 1;
     while k < chars.len() {
@@ -456,17 +455,12 @@ fn is_unspaced_multi_arg_comma(chars: &[char], comma_pos: usize) -> bool {
                 d -= 1;
             }
             ';' if d == 0 => has_semi_or_spaced_comma = true,
-            ',' if d == 0 => {
-                comma_count += 1;
-                if k + 1 < chars.len() && chars[k + 1] == ' ' {
-                    has_semi_or_spaced_comma = true;
-                }
-            }
+            ',' if d == 0 && chars.get(k + 1) == Some(&' ') => has_semi_or_spaced_comma = true,
             _ => {}
         }
         k += 1;
     }
-    !has_semi_or_spaced_comma && comma_count == 1
+    !has_semi_or_spaced_comma
 }
 
 /// Maps wrong-keyboard-layout Cyrillic function and keyword tokens back to English.
