@@ -1,5 +1,6 @@
 //! Date/time arithmetic and Unix timestamp conversions using pure Rust
-//! civil calendar math (Howard Hinnant's algorithm) and `std::time::SystemTime`.
+//! civil calendar math (Howard Hinnant's algorithm). `today` is the date of the computer's own
+//! time zone; `now` and Unix timestamps are UTC and say so.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -15,11 +16,23 @@ pub fn eval_datetime(query: &str, scoped: bool) -> Vec<CalcRow> {
     let now_utc_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
-    eval_datetime_with_now(query, scoped, now_utc_secs)
+    let local_offset_secs = i64::from(chrono::Local::now().offset().local_minus_utc());
+    eval_datetime_at(query, scoped, now_utc_secs, local_offset_secs)
 }
 
-/// Deterministic entry point for date/time evaluation with an injected UTC unix timestamp.
+/// [`eval_datetime_at`] for a computer whose time zone is UTC.
 pub fn eval_datetime_with_now(query: &str, scoped: bool, now_utc_secs: i64) -> Vec<CalcRow> {
+    eval_datetime_at(query, scoped, now_utc_secs, 0)
+}
+
+/// Deterministic entry point for date/time evaluation with an injected UTC unix timestamp and
+/// the distance of the local time from UTC.
+pub fn eval_datetime_at(
+    query: &str,
+    scoped: bool,
+    now_utc_secs: i64,
+    local_offset_secs: i64,
+) -> Vec<CalcRow> {
     let trimmed = normalize_spaces(query);
     if trimmed.is_empty() {
         return Vec::new();
@@ -36,7 +49,7 @@ pub fn eval_datetime_with_now(query: &str, scoped: bool, now_utc_secs: i64) -> V
     }
 
     // 3. Date arithmetic & date difference (`today + 14 days`, `2026-12-31 - 2026-12-17`).
-    if let Some(row) = try_date_arith(&trimmed, now_utc_secs) {
+    if let Some(row) = try_date_arith(&trimmed, now_utc_secs + local_offset_secs) {
         return vec![row];
     }
 
@@ -606,10 +619,10 @@ fn validate_date(y: i64, m: u32, d: u32) -> Option<CivilDate> {
     })
 }
 
-fn try_date_arith(s: &str, now_utc_secs: i64) -> Option<CalcRow> {
+fn try_date_arith(s: &str, now_local_secs: i64) -> Option<CalcRow> {
     let lower: String = s.chars().flat_map(char::to_lowercase).collect();
     let lower = fold_yo(&lower);
-    let today_days = now_utc_secs.div_euclid(SECS_PER_DAY);
+    let today_days = now_local_secs.div_euclid(SECS_PER_DAY);
 
     let (lhs_date, after) = parse_leading_date(&lower, today_days)?;
     let (sign, rhs) = consume_op(after)?;

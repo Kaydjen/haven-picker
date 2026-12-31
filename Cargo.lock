@@ -1726,6 +1726,7 @@ dependencies = [
 name = "haven-plugin-calc"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "haven-plugin-sdk",
  "serde_json",
 ]

@@ -476,3 +476,17 @@ fn unit_conversions_all_categories_and_disambiguation() {
     assert_eq!(eval_one("1 kWh to kJ").title, "3 600 kJ");
     assert_eq!(eval_one("1 ккал в дж").title, "4 184 J");
 }
+
+#[test]
+fn today_is_the_local_date() {
+    // 2026-12-30 23:30 UTC: already the 31st two hours further east.
+    let now = days_from_civil(2026, 12, 30) * 86_400 + 23 * 3600 + 1800;
+    let title = |q: &str, hours: i64| {
+        calc::datetime::eval_datetime_at(q, false, now, hours * 3600)[0].title.clone()
+    };
+    assert_eq!(title("today + 1d", 0), "2026-12-31 (Thu)");
+    assert_eq!(title("today + 1d", 2), "2027-01-01 (Fri)");
+    assert_eq!(title("tomorrow - 1d", 2), "2026-12-31 (Thu)");
+    // `now` says that it is UTC.
+    assert_eq!(title("now + 10m", 2), "23:40 UTC");
+}
