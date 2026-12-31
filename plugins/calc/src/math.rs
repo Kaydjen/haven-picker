@@ -689,7 +689,7 @@ fn float_or_exact_int(x: f64) -> NumVal {
 fn num_add(a: NumVal, b: NumVal) -> NumVal {
     match (a, b) {
         (NumVal::Int(x), NumVal::Int(y)) => {
-            x.checked_add(y).map_or_else(|| NumVal::Float(x as f64 + y as f64), NumVal::Int)
+            x.checked_add(y).map_or(NumVal::Float(x as f64 + y as f64), NumVal::Int)
         }
         _ => NumVal::Float(a.as_f64() + b.as_f64()),
     }
@@ -698,7 +698,7 @@ fn num_add(a: NumVal, b: NumVal) -> NumVal {
 fn num_sub(a: NumVal, b: NumVal) -> NumVal {
     match (a, b) {
         (NumVal::Int(x), NumVal::Int(y)) => {
-            x.checked_sub(y).map_or_else(|| NumVal::Float(x as f64 - y as f64), NumVal::Int)
+            x.checked_sub(y).map_or(NumVal::Float(x as f64 - y as f64), NumVal::Int)
         }
         _ => NumVal::Float(a.as_f64() - b.as_f64()),
     }
@@ -707,7 +707,7 @@ fn num_sub(a: NumVal, b: NumVal) -> NumVal {
 fn num_mul(a: NumVal, b: NumVal) -> NumVal {
     match (a, b) {
         (NumVal::Int(x), NumVal::Int(y)) => {
-            x.checked_mul(y).map_or_else(|| NumVal::Float(x as f64 * y as f64), NumVal::Int)
+            x.checked_mul(y).map_or(NumVal::Float(x as f64 * y as f64), NumVal::Int)
         }
         _ => NumVal::Float(a.as_f64() * b.as_f64()),
     }
@@ -719,7 +719,7 @@ fn num_div(a: NumVal, b: NumVal) -> Option<NumVal> {
             return None;
         }
         if x % y == 0 {
-            Some(x.checked_div(y).map_or_else(|| NumVal::Float(x as f64 / y as f64), NumVal::Int))
+            Some(x.checked_div(y).map_or(NumVal::Float(x as f64 / y as f64), NumVal::Int))
         } else {
             Some(NumVal::Float(x as f64 / y as f64))
         }
@@ -751,7 +751,7 @@ fn num_rem(a: NumVal, b: NumVal) -> Option<NumVal> {
 
 fn num_neg(a: NumVal) -> NumVal {
     match a {
-        NumVal::Int(x) => x.checked_neg().map_or_else(|| NumVal::Float(-(x as f64)), NumVal::Int),
+        NumVal::Int(x) => x.checked_neg().map_or(NumVal::Float(-(x as f64)), NumVal::Int),
         NumVal::Float(x) => NumVal::Float(-x),
     }
 }

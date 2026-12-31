@@ -155,8 +155,8 @@ fn make_entry(
                 target: r.target,
                 store: r.store,
                 summary: None,
-                first_seen: known.map_or_else(
-                    || if ctx.first_build { 0 } else { ctx.now },
+                first_seen: known.map_or(
+                    if ctx.first_build { 0 } else { ctx.now },
                     |old| old.first_seen,
                 ),
                 icon: known.and_then(|old| old.icon.clone()),
